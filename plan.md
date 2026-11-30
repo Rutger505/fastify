@@ -14,12 +14,13 @@ Gaps vs the Spotify app. No separate Library tab: Home stays the library.
 - **Search artists**: search context-resolve already returns artists; only albums/playlists are parsed. Parse artists + show them in results.
 - **Playlist create/rename**: already in the Rust core, wire it into the UI.
 - **Artist follow/unfollow + "Fans also like"**: related-artists data already arrives, not parsed.
-- **Storage overview in settings** (new settings screen): per kind, GB + track count:
-  - Cache: 2 GB LRU (`audio_cache_bytes`), filled by playback + prefetch of next 3 tracks; evicts oldest, lives in Android cacheDir (OS may clear it).
-  - Downloads: pinned collections in `files/downloads`, never evicted.
-  - Covers: Coil disk cache (256 MB).
-  - Clear buttons per kind.
-- **Cache-first instead of manual downloads**: tracks you play should stay on disk without pinning. Make the cache limit a setting (e.g. 2/5/10 GB/unlimited) so normal listening keeps everything. Keep existing pin downloads as is, no more work on them.
+- **Remove manual downloads, cache only**: playing = keeping. One audio cache, no pinning.
+  - Remove pin downloads: `Downloads.kt`, `DownloadService`, `DownloadWorker`, download buttons/state in Collection/Home/Search/Artist screens, manifest entries.
+  - Cache moves from Android cacheDir to filesDir (OS must not clear it).
+  - Hard limit, setting, default 8 GB (~900 tracks at 320 kbps); LRU evicts oldest-played beyond it.
+  - Migration on first start: move existing `files/downloads` tracks into the cache (no re-download), delete the old dir. Log counts.
+  - Prefetch of next 3 tracks stays.
+- **Settings screen** (new): cache limit, storage overview per kind with GB + track count (audio cache; covers = Coil disk cache 256 MB, GB only), clear button per kind.
 
 ## Later
 
@@ -36,8 +37,8 @@ Gaps vs the Spotify app. No separate Library tab: Home stays the library.
 
 ## Not doing
 
-Crossfade, sleep timer, equalizer, playback speed, Android Auto, widgets, notification like button, podcasts, audiobooks, separate Library tab, downloads overview screen.
+Crossfade, sleep timer, equalizer, playback speed, Android Auto, widgets, notification like button, podcasts, audiobooks, separate Library tab, manual/pinned downloads.
 
 ## Already there
 
-Connect, Jam, lyrics, pin downloads (playlist/album/Liked, kept in sync), autoplay after album/playlist ends, Shazam, add to playlist, like.
+Connect, Jam, lyrics, autoplay after album/playlist ends, Shazam, add to playlist, like.
