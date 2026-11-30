@@ -1,5 +1,7 @@
 package com.rutger.fastify.ui.screens
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +22,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
@@ -69,6 +73,14 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
     val tracks = state.data.orEmpty()
     var query by rememberSaveable { mutableStateOf("") }
     var menu by remember { mutableStateOf<TrackMenu?>(null) }
+    val username by c.username.collectAsStateWithLifecycle()
+    // Rename needs ownership: from the collection or the home snapshot (rootlist owner).
+    val owned = collection.kind == CollectionKind.PLAYLIST && username != null &&
+        remember(collection.id, username) { c.library.playlistOwner(collection) == username }
+    // Renamed here: the title shows the new name (the nav entry keeps the old Collection).
+    var title by rememberSaveable(collection.id) { mutableStateOf(collection.title) }
+    var showOptions by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
 
     val rows = remember(tracks) {
         val seen = HashMap<String, Int>()
@@ -134,7 +146,7 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
                         Artwork(collection.imageUrl, 200.dp, liked = collection.kind == CollectionKind.LIKED)
                     }
                     Spacer(Modifier.height(16.dp))
-                    Text(collection.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
+                    Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 16.dp))
                     if (header != null && header.artists.isNotEmpty()) {
                         // Album artists link to their pages.
@@ -167,6 +179,9 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
                     Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (owned) {
+                        IconButton(onClick = { showOptions = true }) { Icon(Icons.Default.MoreVert, "Playlist options") }
+                    }
                     Spacer(Modifier.weight(1f))
                     // This context's shuffle mode (per playlist); Play starts in it.
                     IconButton(onClick = { c.player.toggleShuffle(collection.contextUri(c.username.value)) }) {
@@ -174,7 +189,7 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
                     }
                     Spacer(Modifier.width(4.dp))
                     FilledIconButton(
-                        onClick = { if (shownTracks.isNotEmpty()) c.player.play(shownTracks, contextUri = collection.contextUri(c.username.value), contextTitle = collection.title) },
+                        onClick = { if (shownTracks.isNotEmpty()) c.player.play(shownTracks, contextUri = collection.contextUri(c.username.value), contextTitle = title) },
                         modifier = Modifier.size(56.dp),
                     ) { Icon(Icons.Default.PlayArrow, "Play", modifier = Modifier.size(32.dp)) }
                 }
@@ -202,7 +217,7 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
                 TrackRow(
                     t,
                     playing = playerState.current?.id == t.id,
-                    onClick = { c.player.play(shownTracks, shown.indexOf(row), contextUri = collection.contextUri(c.username.value), contextTitle = collection.title) },
+                    onClick = { c.player.play(shownTracks, shown.indexOf(row), contextUri = collection.contextUri(c.username.value), contextTitle = title) },
                     onMore = { menu = TrackMenu(t, context = collection, occurrence = row.occurrence) },
                     onSwipeQueue = { c.player.addToQueue(t) },
                 )
@@ -211,4 +226,19 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
     }
 
     menu?.let { TrackMenuSheet(it, onDismiss = { menu = null }) }
+    if (showOptions) {
+        FastifySheet(onDismiss = { showOptions = false }) {
+            SheetTitle(title)
+            MenuItem(Icons.Default.Edit, "Rename") {
+                showOptions = false
+                renaming = true
+            }
+        }
+    }
+    if (renaming) {
+        NameDialog("Rename playlist", title, "Rename", onDismiss = { renaming = false }) { name ->
+            c.library.renamePlaylist(collection, name)
+            withContext(Dispatchers.Main) { title = name }
+        }
+    }
 }

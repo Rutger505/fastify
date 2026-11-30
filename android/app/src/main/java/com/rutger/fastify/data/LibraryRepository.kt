@@ -18,7 +18,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
@@ -35,7 +37,7 @@ class LibraryRepository(
     private val store: SnapshotStore,
     private val history: PlayHistory,
 ) {
-    /** Cache keys whose snapshot changed locally (playlist edits, likes): screens re-read them. */
+    /** Cache keys whose snapshot changed locally (playlist edits, likes, home): screens re-read them. */
     private val _changes = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val changes: SharedFlow<String> = _changes
 
@@ -210,7 +212,15 @@ class LibraryRepository(
 
     /** Adds the track unless it's already in the playlist (checked server-side). Returns whether it was added. */
     suspend fun addToPlaylist(playlist: Collection, track: Track): Boolean = withContext(Dispatchers.IO) {
-        val added = timed("add ${track.id} to ${playlist.id}") { core().playlistAdd(playlist.id, listOf(track.id)) } > 0u
+        val start = System.currentTimeMillis()
+        val added = try {
+            core().playlistAdd(playlist.id, listOf(track.id)) > 0u
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            AppLog.w("Library", "add track ${track.id} to playlist ${playlist.id} failed after ${System.currentTimeMillis() - start} ms", e)
+            throw e
+        }
+        AppLog.i("Library", "add track ${track.id} to playlist ${playlist.id}: ${if (added) "added" else "already in it"} in ${System.currentTimeMillis() - start} ms")
         cachedTracks(playlist)?.let { list -> if (list.none { it.id == track.id }) updateSnapshot(playlist.cacheKey, list + track) }
         added
     }
@@ -245,10 +255,86 @@ class LibraryRepository(
         }
     }
 
-    suspend fun setLiked(track: Track, liked: Boolean) = withContext(Dispatchers.IO) {
-        timed("liked=$liked ${track.id}") { core().setLiked(listOf(track.id), liked) }
+    /**
+     * Like or unlike, optimistic: [likedIds] changes right away and rolls back when the core call
+     * fails (rethrown, the caller shows it). [source] is only for the log line.
+     */
+    suspend fun setLiked(track: Track, liked: Boolean, source: String) = withContext(Dispatchers.IO) {
+        val what = if (liked) "like" else "unlike"
+        val wasLiked = likedIds.value?.contains(track.id) == true
+        setLikedId(track.id, liked)
+        val start = System.currentTimeMillis()
+        try {
+            // In tap order: like then a quick unlike must reach Spotify in that order.
+            likeLock.withLock { core().setLiked(listOf(track.id), liked) }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            setLikedId(track.id, wasLiked)
+            AppLog.w("Library", "$what track ${track.id} from $source failed after ${System.currentTimeMillis() - start} ms, rolled back to liked=$wasLiked", e)
+            throw e
+        }
+        AppLog.i("Library", "$what track ${track.id} from $source: ok in ${System.currentTimeMillis() - start} ms")
         val current = cachedTracks(Collection.Liked).orEmpty().filter { it.id != track.id }
         updateSnapshot(Collection.Liked.cacheKey, if (liked) listOf(track) + current else current)
+    }
+
+    private val likeLock = Mutex()
+
+    private fun setLikedId(id: String, liked: Boolean) = _likedIds.update { ids ->
+        when {
+            ids == null -> if (liked) setOf(id) else null
+            liked -> ids + id
+            else -> ids - id
+        }
+    }
+
+    /**
+     * Creates a private playlist (core puts it at the top of the rootlist) and adds it to the home
+     * snapshot right away, so lists show it before the next refresh. Throws the core's error.
+     */
+    suspend fun createPlaylist(name: String, username: String?, source: String): Collection = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val id = try {
+            core().playlistCreate(name)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            AppLog.w("Library", "create playlist from $source failed after ${System.currentTimeMillis() - start} ms", e)
+            throw e
+        }
+        AppLog.i("Library", "create playlist $id from $source: ok in ${System.currentTimeMillis() - start} ms")
+        val playlist = Collection(CollectionKind.PLAYLIST, id, name, username?.let { "By $it" }.orEmpty(), null, owner = username)
+        updateHome { it.copy(playlists = listOf(playlist) + it.playlists.filter { p -> p.id != id }) }
+        playlist
+    }
+
+    /** Renames a playlist; updates its title in the home snapshot. Throws the core's error. */
+    suspend fun renamePlaylist(playlist: Collection, name: String) = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        try {
+            core().playlistRename(playlist.id, name)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            AppLog.w("Library", "rename playlist ${playlist.id} from UI failed after ${System.currentTimeMillis() - start} ms", e)
+            throw e
+        }
+        AppLog.i("Library", "rename playlist ${playlist.id} from UI: ok in ${System.currentTimeMillis() - start} ms")
+        updateHome { h ->
+            h.copy(
+                playlists = h.playlists.map { if (it.id == playlist.id) it.copy(title = name) else it },
+                topSongs = h.topSongs.map { if (it.id == playlist.id) it.copy(title = name) else it },
+            )
+        }
+    }
+
+    /** Owner of a playlist: from the collection itself, else the home snapshot; null = unknown. */
+    fun playlistOwner(playlist: Collection): String? =
+        playlist.owner ?: cachedHome()?.playlists?.firstOrNull { it.id == playlist.id }?.owner
+
+    /** Rewrites the home snapshot (if there is one) and tells the home screen. */
+    private fun updateHome(change: (HomeData) -> HomeData) {
+        val home = cachedHome() ?: return
+        store.write(HOME, HomeData.serializer(), change(home))
+        _changes.tryEmit(HOME)
     }
 
     fun clear() = store.clear()
@@ -320,7 +406,7 @@ class LibraryRepository(
     }
 
     companion object {
-        private const val HOME = "home"
+        const val HOME = "home"
         private const val FOLLOWED_ARTISTS = "followed_artists"
         private val IDS = ListSerializer(String.serializer())
         private const val NEW_RELEASES = "new_releases"

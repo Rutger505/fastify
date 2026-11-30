@@ -50,6 +50,12 @@ open class SwrViewModel<T>(initial: T?, private val load: () -> Flow<Loadable<T>
 
 class HomeViewModel(repo: LibraryRepository) : SwrViewModel<HomeData>(repo.cachedHome(), repo::home) {
     init {
+        // Playlist created/renamed here: show it before the next refresh.
+        viewModelScope.launch {
+            repo.changes.filter { it == LibraryRepository.HOME }.collect {
+                _state.update { s -> s.copy(data = repo.cachedHome() ?: s.data) }
+            }
+        }
         refresh()
     }
 }

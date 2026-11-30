@@ -1,6 +1,8 @@
 package com.rutger.fastify.ui.screens
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -63,6 +65,7 @@ fun HomeScreen() {
     val releases by releasesVm.state.collectAsStateWithLifecycle()
     val playerState by c.player.state.collectAsStateWithLifecycle()
     val home = state.data
+    var creating by remember { mutableStateOf(false) }
 
     PullToRefreshBox(
         isRefreshing = state.refreshing && home != null,
@@ -130,12 +133,20 @@ fun HomeScreen() {
             }
 
             item(key = "h:playlists") { SectionHeader("Your playlists") }
+            item(key = "create") { CreateRow("Create playlist") { creating = true } }
             item(key = "liked") { CollectionRow(Collection.Liked) { nav.openCollection(Collection.Liked) } }
             // Saved Wrapped playlists show under "Your top songs" only.
             val topSongIds = home.topSongs.map { it.id }.toSet()
             items(home.playlists.filter { it.id !in topSongIds }, key = { "p" + it.id }) { playlist ->
                 CollectionRow(playlist, mosaic = true) { nav.openCollection(playlist) }
             }
+        }
+    }
+
+    if (creating) {
+        NameDialog("Create playlist", "", "Create", onDismiss = { creating = false }) { name ->
+            val p = c.library.createPlaylist(name, c.username.value, "home")
+            withContext(Dispatchers.Main) { nav.openCollection(p) }
         }
     }
 }

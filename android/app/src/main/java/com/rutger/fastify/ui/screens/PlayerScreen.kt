@@ -33,8 +33,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Devices
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lyrics
@@ -86,6 +86,7 @@ import com.rutger.fastify.playback.PlayerConnection
 import com.rutger.fastify.playback.PlayerUiState
 import com.rutger.fastify.ui.LocalNavigator
 import com.rutger.fastify.ui.theme.Green
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -396,14 +397,23 @@ fun PlayerScreen(onClose: () -> Unit) {
             }
             if (track != null) {
                 val liked = likedIds?.contains(track.id) == true
+                // Spotify's add button: not liked = like + straight to the add-to-playlist page
+                // (dismissing keeps the like); liked = just the page, its Liked row un-likes.
                 IconButton(onClick = {
-                    c.scope.launch {
-                        runCatching { c.library.setLiked(track, !liked) }
-                            .onFailure { e -> withContext(Dispatchers.Main) { c.app.toast("Like failed: ${e.message}") } }
+                    if (!liked) {
+                        c.scope.launch {
+                            try {
+                                c.library.setLiked(track, true, "player")
+                            } catch (e: Exception) {
+                                if (e is CancellationException) throw e
+                                withContext(Dispatchers.Main) { c.app.toast("Like failed: ${e.javaClass.simpleName}: ${e.message}") }
+                            }
+                        }
                     }
+                    menu = TrackMenu(track, inPlayer = true, addToPlaylist = true)
                 }) {
-                    Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        if (liked) "Remove from Liked Songs" else "Add to Liked Songs",
+                    Icon(if (liked) Icons.Default.CheckCircle else Icons.Default.AddCircleOutline,
+                        if (liked) "In Liked Songs, add to playlist" else "Add to Liked Songs",
                         tint = if (liked) Green else MaterialTheme.colorScheme.onSurface)
                 }
             }

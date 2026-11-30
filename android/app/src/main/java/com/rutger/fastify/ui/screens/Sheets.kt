@@ -2,7 +2,25 @@ package com.rutger.fastify.ui.screens
 
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -78,6 +96,8 @@ data class TrackMenu(
     val inPlayer: Boolean = false,
     /** Row in the play queue: adds "Remove from queue". */
     val queueIndex: Int? = null,
+    /** Open straight on "Add to playlist" (player add button). */
+    val addToPlaylist: Boolean = false,
 )
 
 private enum class MenuPage { Main, AddToPlaylist, Artists }
@@ -136,7 +156,8 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
     val nav = LocalNavigator.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
-    var page by remember { mutableStateOf(MenuPage.Main) }
+    var page by remember { mutableStateOf(if (menu.addToPlaylist) MenuPage.AddToPlaylist else MenuPage.Main) }
+    var creating by remember { mutableStateOf(false) }
     val likedIds by c.library.likedIds.collectAsStateWithLifecycle()
     val username by c.username.collectAsStateWithLifecycle()
 
@@ -173,7 +194,7 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
                 MenuItem(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                     if (liked) "Remove from Liked Songs" else "Add to Liked Songs", tint = if (liked) Green else null) {
                     c.write(context, "Like", if (liked) "Removed from Liked Songs" else "Added to Liked Songs") {
-                        c.library.setLiked(track, !liked)
+                        c.library.setLiked(track, !liked, "track menu")
                     }
                     close()
                 }
@@ -190,7 +211,7 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
                 if (ctx?.kind == CollectionKind.LIKED) {
                     // Liked Songs is a list too: removing from it is unliking.
                     MenuItem(Icons.Default.RemoveCircleOutline, "Remove from Liked Songs") {
-                        c.write(context, "Remove", "Removed from Liked Songs") { c.library.setLiked(track, false) }
+                        c.write(context, "Remove", "Removed from Liked Songs") { c.library.setLiked(track, false, "track menu") }
                         close()
                     }
                 }
@@ -246,6 +267,22 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
                 }
                 checkError?.let { Text(it, modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 LazyColumn(Modifier.fillMaxWidth().height(420.dp)) {
+                    item(key = "new") {
+                        CreateRow("New playlist") { creating = true }
+                    }
+                    item(key = "liked") {
+                        // Liked Songs as a toggle, so the player's add button can be undone here.
+                        val liked = likedIds?.contains(track.id) == true
+                        CollectionRow(Collection.Liked, trailing = {
+                            if (liked) Icon(Icons.Default.CheckCircle, "Liked, tap to remove", tint = Green)
+                            else Icon(Icons.Default.AddCircleOutline, "Not liked, tap to add", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }) {
+                            c.write(context, "Like", if (liked) "Removed from Liked Songs" else "Added to Liked Songs") {
+                                c.library.setLiked(track, !liked, "add sheet")
+                            }
+                            close()
+                        }
+                    }
                     items(playlists, key = { it.id }) { p ->
                         val inIt = p.id in containing
                         CollectionRow(p, trailing = {
@@ -268,9 +305,93 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
                         item { Text("No playlists of your own yet", modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
                 }
+                if (creating) {
+                    NameDialog("New playlist", "", "Create", onDismiss = { creating = false }) { name ->
+                        val p = c.library.createPlaylist(name, username, "add sheet")
+                        // Created: the sheet goes, the add reports on its own (toast with the real error).
+                        c.writeReporting(context, "Add") {
+                            c.library.addToPlaylist(p, track)
+                            "Created ${p.title}, added ${track.title}"
+                        }
+                        withContext(Dispatchers.Main) { close() }
+                    }
+                }
             }
         }
     }
+}
+
+/** "+ <label>" row aligned with [CollectionRow] (create playlist). */
+@Composable
+fun CreateRow(label: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(Modifier.size(56.dp).clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+            Icon(Icons.Default.Add, null, tint = MaterialTheme.colorScheme.onSurface)
+        }
+        Text(label, style = MaterialTheme.typography.bodyLarge)
+    }
+}
+
+/**
+ * Name prompt for create/rename. [action] runs in the app scope (a closing screen doesn't cancel
+ * the write); the dialog stays open while it runs and shows its real error, closes on success.
+ */
+@Composable
+fun NameDialog(title: String, initial: String, confirmLabel: String, onDismiss: () -> Unit, action: suspend (String) -> Unit) {
+    val c = LocalContext.current.container
+    var name by remember { mutableStateOf(TextFieldValue(initial, TextRange(0, initial.length))) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    val trimmed = name.text.trim()
+    val canSubmit = !busy && trimmed.isNotEmpty() && trimmed != initial
+    fun submit() {
+        if (!canSubmit) return
+        busy = true
+        error = null
+        c.scope.launch {
+            val failure = try {
+                action(trimmed)
+                null
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                "${e.javaClass.simpleName}: ${e.message}"
+            }
+            withContext(Dispatchers.Main) {
+                busy = false
+                if (failure == null) onDismiss() else error = "$title failed: $failure"
+            }
+        }
+    }
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text(title) },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it; error = null },
+                    singleLine = true,
+                    enabled = !busy,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                )
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp)) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = ::submit, enabled = canSubmit) {
+                if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Text(confirmLabel)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") } },
+    )
 }
 
 @Composable
