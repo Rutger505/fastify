@@ -7,6 +7,10 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class ArtistRef(val id: String, val name: String)
 
+/** Artist with a picture: search results, "Fans also like". */
+@Serializable
+data class ArtistItem(val id: String, val name: String, val imageUrl: String? = null)
+
 @Serializable
 data class Track(
     val id: String,
@@ -65,6 +69,7 @@ data class SearchResults(
     val tracks: List<Track> = emptyList(),
     val albums: List<Collection> = emptyList(),
     val playlists: List<Collection> = emptyList(),
+    val artists: List<ArtistItem> = emptyList(),
 )
 
 @Serializable
@@ -80,6 +85,10 @@ data class ArtistPageData(
     val appearsOn: List<Collection>,
     /** Total streams per top track id; empty when Spotify didn't provide them. */
     val playcounts: Map<String, Long> = emptyMap(),
+    /** "Fans also like"; empty in snapshots written before this existed. */
+    val related: List<ArtistItem> = emptyList(),
+    /** Followed when fetched; null in snapshots written before this existed (unknown). */
+    val followed: Boolean? = null,
 )
 
 /** Album details the track list doesn't carry: who made it and when. */

@@ -50,7 +50,7 @@ import com.rutger.fastify.ui.LocalNavigator
 import com.rutger.fastify.data.Collection
 import com.rutger.fastify.data.Track
 
-/** Songs shown above the album/playlist shelves. */
+/** Songs shown above the artist/album/playlist shelves. */
 private const val TOP_SONGS = 4
 
 @Composable
@@ -122,9 +122,9 @@ fun SearchScreen() {
             state.loading && results == null -> Box(Modifier.fillMaxWidth().padding(32.dp), Alignment.Center) { CircularProgressIndicator() }
             state.error != null -> ErrorCard("Song search failed", state.error!!)
         }
-        state.catalogError?.let { ErrorCard("Album/playlist search failed", it) }
+        state.catalogError?.let { ErrorCard("Album/playlist/artist search failed", it) }
         if (results != null) {
-            // A few songs first, then the album/playlist shelves, then the rest of the songs.
+            // A few songs first, then the artist/album/playlist shelves, then the rest of the songs.
             val songs = results.tracks.withIndex().toList()
             // Tapping a song plays just that song; autoplay (seeded by it) fills the queue with
             // Spotify's recommendations, like the Spotify app, instead of the other search results.
@@ -136,6 +136,7 @@ fun SearchScreen() {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
                 if (songs.isNotEmpty()) item { SectionHeader("Songs") }
                 items(songs.take(TOP_SONGS), key = { "t" + it.index }) { songRow(it) }
+                if (results.artists.isNotEmpty()) item { ArtistShelf("Artists", results.artists) { saveQuery(); nav.openArtist(it.id) } }
                 if (results.playlists.isNotEmpty()) item { AlbumShelf("Playlists", results.playlists, open) }
                 if (results.albums.isNotEmpty()) item { AlbumShelf("Albums", results.albums, open) }
                 if (songs.size > TOP_SONGS) {

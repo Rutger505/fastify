@@ -3,6 +3,7 @@ package com.rutger.fastify.ui.screens
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.rutger.fastify.data.ArtistPageData
+import com.rutger.fastify.diag.AppLog
 import com.rutger.fastify.data.Collection
 import com.rutger.fastify.data.HomeData
 import com.rutger.fastify.data.LibraryRepository
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -59,10 +61,47 @@ class NewReleasesViewModel(repo: LibraryRepository) :
     }
 }
 
-class ArtistViewModel(repo: LibraryRepository, id: String) :
+class ArtistViewModel(private val repo: LibraryRepository, private val id: String) :
     SwrViewModel<ArtistPageData>(repo.cachedArtist(id), { repo.artist(id) }) {
+    /** Optimistic value while a follow/unfollow call runs. */
+    private val pending = MutableStateFlow<Boolean?>(null)
+    private var followJob: Job? = null
+
+    /** Last follow/unfollow failure ("Follow failed" title + error), cleared on the next attempt. */
+    val followError = MutableStateFlow<Pair<String, String>?>(null)
+
+    /** Pending change, else the followed id set, else the artist snapshot; null = unknown. */
+    val followed: StateFlow<Boolean?> = combine(_state, repo.followedIds, pending) { s, ids, p ->
+        p ?: ids?.contains(id) ?: s.data?.followed
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
     init {
+        viewModelScope.launch { repo.loadFollowedIds() }
         refresh()
+    }
+
+    fun toggleFollow() {
+        val current = followed.value
+        val name = _state.value.data?.name.orEmpty()
+        if (current == null || followJob?.isActive == true) {
+            AppLog.d("Artist", "follow tap on $id ignored: followed=$current, call running=${followJob?.isActive == true}")
+            return
+        }
+        val target = !current
+        followError.value = null
+        pending.value = target
+        followJob = viewModelScope.launch {
+            try {
+                repo.setFollowed(id, name, target)
+                _state.update { it.copy(data = it.data?.copy(followed = target)) }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                AppLog.d("Artist", "follow $id: rolled back to followed=$current")
+                followError.value = (if (target) "Follow failed" else "Unfollow failed") to describe(e)
+            } finally {
+                pending.value = null
+            }
+        }
     }
 }
 
@@ -81,7 +120,7 @@ class CollectionViewModel(
     }
 }
 
-/** `catalogError`: album/playlist search failed while track search worked (or vice versa via [error]). */
+/** `catalogError`: album/playlist/artist search failed while track search worked (or vice versa via [error]). */
 data class SearchState(
     val query: String = "",
     val loading: Boolean = false,
@@ -94,7 +133,7 @@ data class SearchState(
 class SearchViewModel(private val repo: LibraryRepository) : ViewModel() {
     val query = MutableStateFlow("")
 
-    /** Tracks and albums/playlists load in parallel; each shows as soon as it's there. */
+    /** Tracks and albums/playlists/artists load in parallel; each shows as soon as it's there. */
     val state: StateFlow<SearchState> = query
         .drop(1)
         .debounce(250)
@@ -112,7 +151,7 @@ class SearchViewModel(private val repo: LibraryRepository) : ViewModel() {
                     val t = tracks?.getOrNull()
                     val cat = catalog?.getOrNull()
                     val results = if (t == null && cat == null) null
-                    else SearchResults(t?.tracks.orEmpty(), cat?.albums.orEmpty(), cat?.playlists.orEmpty())
+                    else SearchResults(t?.tracks.orEmpty(), cat?.albums.orEmpty(), cat?.playlists.orEmpty(), cat?.artists.orEmpty())
                     send(
                         SearchState(
                             q,

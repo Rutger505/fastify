@@ -1,6 +1,7 @@
 package com.rutger.fastify.data
 
 import com.rutger.fastify.core.AlbumInfo
+import com.rutger.fastify.core.ArtistInfo
 import com.rutger.fastify.core.FastifyCore
 import com.rutger.fastify.core.PlaylistInfo
 import com.rutger.fastify.core.TrackInfo
@@ -22,6 +23,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 
 /**
  * Stale-while-revalidate access to the library. Everything comes from Spotify's internal APIs
@@ -47,6 +49,12 @@ class LibraryRepository(
             }
             return _likedIds
         }
+
+    private val _followedIds = MutableStateFlow(store.read(FOLLOWED_ARTISTS, IDS)?.toSet())
+    private val followedIdsLoaded = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** Ids of followed artists: snapshot, then fresh once per process ([loadFollowedIds]); null = unknown. */
+    val followedIds: StateFlow<Set<String>?> = _followedIds
 
     fun cachedHome(): HomeData? = store.read(HOME, HomeData.serializer())
 
@@ -107,7 +115,49 @@ class LibraryRepository(
             compilations = a.compilations.map { it.toCollection() },
             appearsOn = a.appearsOn.map { it.toCollection(showArtists = true) },
             playcounts = a.topPlaycounts.mapValues { it.value.toLong() },
-        )
+            related = a.related.map { it.toArtistItem() }.distinctBy { it.id },
+            followed = a.followed,
+        ).also { recordFollowed(it.id, it.followed == true) }
+    }
+
+    /** Fetches the followed artist ids once per process; later calls are no-ops. Failures keep the snapshot. */
+    suspend fun loadFollowedIds() = withContext(Dispatchers.IO) {
+        if (!followedIdsLoaded.compareAndSet(false, true)) return@withContext
+        try {
+            val ids = timed("followed artists") { core().followedArtistIds() }.toSet()
+            _followedIds.value = ids
+            store.write(FOLLOWED_ARTISTS, IDS, ids.toList())
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            followedIdsLoaded.set(false)
+            AppLog.w("Library", "followed artists failed, keeping ${_followedIds.value?.size ?: "no"} cached ids", e)
+        }
+    }
+
+    /** Follow or unfollow; throws the core's error. Updates the followed ids and the artist snapshot. */
+    suspend fun setFollowed(artistId: String, name: String, followed: Boolean) = withContext(Dispatchers.IO) {
+        val what = if (followed) "follow" else "unfollow"
+        val start = System.currentTimeMillis()
+        try {
+            if (followed) core().followArtist(artistId) else core().unfollowArtist(artistId)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            AppLog.w("Library", "$what artist $artistId ($name) from UI failed after ${System.currentTimeMillis() - start} ms", e)
+            throw e
+        }
+        AppLog.i("Library", "$what artist $artistId ($name) from UI: ok in ${System.currentTimeMillis() - start} ms")
+        recordFollowed(artistId, followed)
+        cachedArtist(artistId)?.let { store.write("artist_$artistId", ArtistPageData.serializer(), it.copy(followed = followed)) }
+    }
+
+    /** Keep the followed id set in line with what an artist fetch or a follow call just told us. */
+    private fun recordFollowed(artistId: String, followed: Boolean) {
+        val ids = _followedIds.value ?: return
+        if ((artistId in ids) == followed) return
+        AppLog.d("Library", "followed ids: artist $artistId followed=$followed (was ${!followed})")
+        val updated = if (followed) ids + artistId else ids - artistId
+        _followedIds.value = updated
+        store.write(FOLLOWED_ARTISTS, IDS, updated.toList())
     }
 
     /** Lyrics, cached forever per track (including "none"). */
@@ -125,12 +175,13 @@ class LibraryRepository(
     suspend fun search(query: String): SearchResults =
         SearchResults(tracks = timed("search '$query'") { core().searchTracks(query) }.map { it.toTrack() })
 
-    /** Albums + playlists for [query] (separate call: pathfinder, slower than track search). */
+    /** Albums, playlists + artists for [query] (separate call: pathfinder, slower than track search). */
     suspend fun searchCatalog(query: String): SearchResults {
         val r = timed("catalog search '$query'") { core().searchCatalog(query) }
         return SearchResults(
             albums = r.albums.map { it.toCollection(showArtists = true) }.distinctBy { it.id },
             playlists = r.playlists.map { it.toCollection() }.distinctBy { it.id },
+            artists = r.artists.map { it.toArtistItem() }.distinctBy { it.id },
         )
     }
 
@@ -269,6 +320,8 @@ class LibraryRepository(
 
     companion object {
         private const val HOME = "home"
+        private const val FOLLOWED_ARTISTS = "followed_artists"
+        private val IDS = ListSerializer(String.serializer())
         private const val NEW_RELEASES = "new_releases"
         private const val NEW_RELEASE_DAYS = 60
         private const val ARTWORK_PARALLEL = 4
@@ -283,6 +336,8 @@ fun TrackInfo.toTrack() = Track(
     artistRefs = artistRefs.map { ArtistRef(it.id, it.name) },
     albumId = albumId,
 )
+
+fun ArtistInfo.toArtistItem() = ArtistItem(id, name, imageUrl)
 
 /** "By <owner> • N songs"; search results don't know the length. */
 fun PlaylistInfo.toCollection() = Collection(

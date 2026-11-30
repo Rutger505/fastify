@@ -47,6 +47,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,14 +57,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.rutger.fastify.data.ArtistItem
 import com.rutger.fastify.data.Collection
 import com.rutger.fastify.data.CollectionKind
 import com.rutger.fastify.data.Track
@@ -356,6 +360,36 @@ fun AlbumShelf(title: String, albums: List<Collection>, onOpen: (Collection) -> 
     SectionHeader(title, onClick = onTitleClick)
     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp)) {
         items(albums, key = { it.id }) { a -> AlbumCard(a.title, a.subtitle, a.imageUrl, onClick = { onOpen(a) }) }
+    }
+}
+
+/** Round artist avatar with the name under it; tap opens the artist page. */
+@Composable
+fun ArtistCard(artist: ArtistItem, onClick: () -> Unit) {
+    Column(
+        Modifier.width(124.dp).padding(end = 12.dp).clickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        val avatar = Modifier.size(112.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant)
+        if (artist.imageUrl == null) {
+            Box(avatar, contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Person, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(48.dp))
+            }
+        } else {
+            AsyncImage(artist.imageUrl, null, contentScale = ContentScale.Crop, modifier = avatar)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(artist.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+fun ArtistShelf(title: String, artists: List<ArtistItem>, onOpen: (ArtistItem) -> Unit) {
+    if (artists.isEmpty()) return
+    SectionHeader(title)
+    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp)) {
+        items(artists, key = { it.id }) { a -> ArtistCard(a, onClick = { onOpen(a) }) }
     }
 }
 

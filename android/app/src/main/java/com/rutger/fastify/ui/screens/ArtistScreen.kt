@@ -7,7 +7,6 @@ import java.text.NumberFormat
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,13 +16,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -34,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +56,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.rutger.fastify.container
+import com.rutger.fastify.diag.AppLog
 import com.rutger.fastify.ui.LocalNavigator
 
 /** Popular tracks shown at first, and how many more each "Show more" adds. */
@@ -71,16 +76,24 @@ fun ArtistScreen(artistId: String) {
     var menu by remember { mutableStateOf<TrackMenu?>(null) }
     var popularShown by remember { mutableIntStateOf(POPULAR_STEP) }
     val artist = state.data
+    val followed by vm.followed.collectAsStateWithLifecycle()
+    val followError by vm.followError.collectAsStateWithLifecycle()
+    LaunchedEffect(artistId, artist != null, artist?.imageUrl) {
+        if (artist != null) AppLog.d("Artist", "header $artistId: image=${artist.imageUrl ?: "none"}, refreshing=${state.refreshing}")
+    }
 
     PullToRefreshBox(isRefreshing = state.refreshing && artist != null, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
                 // Header: portrait with the name over a dark gradient, like Spotify.
                 Box(Modifier.fillMaxWidth().aspectRatio(1.25f)) {
-                    if (artist?.imageUrl != null) {
-                        AsyncImage(artist.imageUrl, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                    } else {
-                        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant))
+                    val imageUrl = artist?.imageUrl
+                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant))
+                    if (imageUrl != null) {
+                        AsyncImage(
+                            imageUrl, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+                            onError = { AppLog.w("Artist", "header image $imageUrl for $artistId failed: ${it.result.throwable}") },
+                        )
                     }
                     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f)))))
                     IconButton(
@@ -106,13 +119,15 @@ fun ArtistScreen(artistId: String) {
                 if (state.refreshing) item { Box(Modifier.fillMaxWidth().padding(32.dp), Alignment.Center) { CircularProgressIndicator() } }
                 return@LazyColumn
             }
+            followError?.let { (title, err) -> item { ErrorCard(title, err, onRetry = vm::toggleFollow) } }
             val top = artist.topTracks
             item {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    FollowButton(followed, onClick = vm::toggleFollow)
+                    Spacer(Modifier.weight(1f))
                     IconButton(onClick = { c.player.toggleShuffle("spotify:artist:$artistId") }) {
                         Icon(Icons.Default.Shuffle, "Shuffle", tint = if (c.player.shuffleOf("spotify:artist:$artistId", playerState, shuffleOn)) Green else MaterialTheme.colorScheme.onSurface)
                     }
@@ -151,6 +166,7 @@ fun ArtistScreen(artistId: String) {
             item { AlbumShelf("Singles and EPs", artist.singles, nav::openCollection) }
             item { AlbumShelf("Compilations", artist.compilations, nav::openCollection) }
             item { AlbumShelf("Appears on", artist.appearsOn, nav::openCollection) }
+            item { ArtistShelf("Fans also like", artist.related) { nav.openArtist(it.id) } }
             artist.biography?.let { bio ->
                 item {
                     SectionHeader("About")
@@ -162,7 +178,7 @@ fun ArtistScreen(artistId: String) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = if (expanded) Int.MAX_VALUE else 4,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.animateContentSize().clickable { expanded = !expanded }.padding(horizontal = 16.dp),
+                        modifier = Modifier.animateContentSize(fast()).clickable { expanded = !expanded }.padding(horizontal = 16.dp),
                     )
                     Spacer(Modifier.size(8.dp))
                 }
@@ -171,4 +187,19 @@ fun ArtistScreen(artistId: String) {
     }
 
     menu?.let { TrackMenuSheet(it, onDismiss = { menu = null }) }
+}
+
+/** Outlined "Follow", filled "Following" with a check; disabled while the state is unknown. */
+@Composable
+private fun FollowButton(followed: Boolean?, onClick: () -> Unit) {
+    val padding = PaddingValues(horizontal = 16.dp)
+    if (followed == true) {
+        Button(onClick = onClick, contentPadding = padding) {
+            Icon(Icons.Default.Check, null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Following")
+        }
+    } else {
+        OutlinedButton(onClick = onClick, enabled = followed != null, contentPadding = padding) { Text("Follow") }
+    }
 }
