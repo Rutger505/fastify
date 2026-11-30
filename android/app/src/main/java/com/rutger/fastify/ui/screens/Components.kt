@@ -44,7 +44,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowCircleDown
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
@@ -94,20 +93,12 @@ fun Artwork(url: String?, size: Dp, modifier: Modifier = Modifier, liked: Boolea
     }
 }
 
-/** Green "downloaded" arrow, as in Spotify's track rows. */
-@Composable
-fun DownloadedMark(size: Dp = 14.dp) {
-    Icon(Icons.Default.ArrowCircleDown, "Downloaded", tint = Green, modifier = Modifier.size(size))
-    Spacer(Modifier.width(4.dp))
-}
-
 @Composable
 fun TrackRow(
     track: Track,
     playing: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    downloaded: Boolean = false,
     onMore: (() -> Unit)? = null,
     number: Int? = null,
     /** Second line instead of the artists. */
@@ -126,7 +117,7 @@ fun TrackRow(
     val nav = com.rutger.fastify.ui.LocalNavigator.current
     val onClick: () -> Unit = if (playing && openPlayerIfPlaying) { { nav.openPlayer() } } else onClick
     if (onSwipeQueue == null && onSwipeRemove == null) {
-        TrackRowContent(track, playing, onClick, modifier, downloaded, onMore, number, subtitle, trailing, queued)
+        TrackRowContent(track, playing, onClick, modifier, onMore, number, subtitle, trailing, queued)
         return
     }
     val scope = rememberCoroutineScope()
@@ -185,7 +176,7 @@ fun TrackRow(
                         }
                     },
                 ),
-            downloaded, onMore, number, subtitle, trailing, queued,
+            onMore, number, subtitle, trailing, queued,
         )
     }
 }
@@ -196,7 +187,6 @@ private fun TrackRowContent(
     playing: Boolean,
     onClick: () -> Unit,
     modifier: Modifier,
-    downloaded: Boolean,
     onMore: (() -> Unit)?,
     number: Int?,
     subtitle: String?,
@@ -226,7 +216,6 @@ private fun TrackRowContent(
                 if (queued) {
                     Icon(Icons.AutoMirrored.Filled.PlaylistAdd, "Queued by you", tint = Green, modifier = Modifier.size(16.dp).padding(end = 2.dp))
                 }
-                if (downloaded) DownloadedMark()
                 Text(
                     subtitle ?: track.artists,
                     maxLines = 1,
@@ -314,7 +303,6 @@ fun PlaylistArtwork(images: List<String?>, size: Dp, fallback: String?) {
 @Composable
 fun CollectionRow(
     c: Collection,
-    downloaded: Boolean = false,
     /** Own playlists: 2x2 cover mosaic from their first tracks instead of Spotify's image. */
     mosaic: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
@@ -332,9 +320,8 @@ fun CollectionRow(
         }
         Column(Modifier.weight(1f)) {
             Text(c.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
-            if (c.subtitle.isNotEmpty() || downloaded) {
+            if (c.subtitle.isNotEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (downloaded) DownloadedMark()
                     Text(
                         c.subtitle,
                         maxLines = 1,

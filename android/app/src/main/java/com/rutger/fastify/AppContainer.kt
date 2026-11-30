@@ -5,7 +5,7 @@ import com.rutger.fastify.diag.AppLog
 import com.rutger.fastify.diag.NetworkLog
 import com.rutger.fastify.auth.AuthManager
 import com.rutger.fastify.core.FastifyCore
-import com.rutger.fastify.data.Downloads
+import com.rutger.fastify.data.AudioCacheSettings
 import com.rutger.fastify.data.LibraryRepository
 import com.rutger.fastify.data.SnapshotStore
 import com.rutger.fastify.data.Unplayable
@@ -39,7 +39,7 @@ class AppContainer(val app: Application) {
     val core: FastifyCore by lazy {
         // Core lines (Connect, session) into the log file too, before the core's first line.
         com.rutger.fastify.core.setLogSink(com.rutger.fastify.diag.AppLog.CoreSink)
-        FastifyCore(app.filesDir.absolutePath, app.cacheDir.absolutePath, AUDIO_CACHE_BYTES.toULong())
+        FastifyCore(app.filesDir.absolutePath, app.cacheDir.absolutePath, audioCache.limitBytes.toULong())
             // The phone's own Spotify app shows up in Connect under the phone model.
             .also { it.connectSetPhoneApp(android.os.Build.MODEL) }
     }
@@ -67,7 +67,7 @@ class AppContainer(val app: Application) {
     val contextTitles by lazy { ContextTitles(app.getSharedPreferences("context_titles", android.content.Context.MODE_PRIVATE)) }
     val player: PlayerConnection by lazy { PlayerConnection(app, remote, shuffle, contextTitles, unplayable.skipped) { jam } }
     val jam: JamController by lazy { JamController(scope, { core }, { http }) }
-    val downloads by lazy { Downloads(app, scope, { core }, library, foreground, unplayable) }
+    val audioCache by lazy { AudioCacheSettings(app) }
 
     /** MainActivity is started (visible). */
     val foreground = MutableStateFlow(false)
@@ -90,8 +90,8 @@ class AppContainer(val app: Application) {
             launch {
                 NetworkLog.state.collect { n -> n?.let { core.setNetwork(it.available, it.validated) } }
             }
+            audioCache.dropLegacyDownloads()
             if (!auth.isLoggedIn) return@launch
-            downloads.start()
             runCatching { core.connect() }
                 .onSuccess {
                     AppLog.i("Core", "session ready for $it")
@@ -104,6 +104,5 @@ class AppContainer(val app: Application) {
 
     companion object {
         const val TAG = "Fastify"
-        const val AUDIO_CACHE_BYTES = 2L * 1024 * 1024 * 1024
     }
 }

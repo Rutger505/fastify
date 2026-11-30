@@ -11,10 +11,20 @@ desktop client id, the same way librespot does.
 ## Architecture
 
 - **Rust** (`rust/core`) owns the Spotify session, audio keys, CDN downloads, decryption and the
-  audio file cache (2 GB LRU), plus library, search and Connect over the librespot session
+  audio file cache, plus library, search and Connect over the librespot session
   (never the Web API, api.spotify.com: it 429s for this client id). It exposes its API through
   UniFFI (`login`, `connect`, `open_track`, `prefetch`, `playlists`, ...).
   Its key store maps track → (file id, audio key), so cached tracks need no network at all.
+- **Audio cache** (`rust/core/src/audio_cache.rs`): one cache, no downloads/pinning; playing = keeping.
+  librespot's cache in Android's `cacheDir/audio`, limit from Settings (2–32 GB, default 8 GB).
+  Beyond it the least recently *played* files go: every play stamps the file's atime/mtime
+  (librespot's limiter orders by atime at startup; /data is noatime). Limit changes apply live
+  (`set_audio_cache_limit`: rescan + prune, FASTIFY PATCH `Cache::set_size_limit`). Android may clear
+  `cacheDir` when storage runs low: missing files are misses and refetch; startup logs at INFO when
+  files vanished that LRU didn't remove (usage record in `files/audio-cache.json`). Old pinned
+  downloads (`files/downloads`) move into the cache at startup until the dir is gone.
+- **Settings** (Home → gear): cache limit, audio cache size + track count, covers (Coil disk cache,
+  256 MB), clear per kind.
 - **Kotlin** (`android/`) owns the UI (Compose) and playback
   (Media3 ExoPlayer + MediaSessionService). ExoPlayer plays the decrypted Ogg Vorbis stream
   (320 kbps) that Rust hands it through `SpotifyDataSource`.
@@ -27,8 +37,8 @@ desktop client id, the same way librespot does.
 3. **Hot resume.** The last queue and position are restored *paused and prepared* when the
    playback service starts. When the track's audio file and key are on disk, ExoPlayer is ready
    before you tap play, and no session is needed.
-4. **Prefetch.** The next 3 tracks in the queue are downloaded fully (file + key) in the
-   background.
+4. **Prefetch.** The next 3 tracks in the queue are downloaded fully (file + key) into the audio
+   cache in the background.
 5. **Warm session.** The Spotify session connects in parallel with the first frame, not after it.
 6. **Low start threshold.** Playback starts with 250 ms buffered.
 
@@ -131,7 +141,7 @@ rootlist unless saved). Persisted-query hashes are hardcoded and re-scraped from
 
 `diag/AppLog.kt` (Kotlin) and `applog.rs` (core, forwarded into the same file). Share logs (Home → bug icon → Diagnostics) sends every retained file, oldest first, plus logcat.
 
-- INFO, always one line: every external event. Connect requests (`connect request #N <endpoint> from <device> [we: ...] -> handled/ignored/failed; reply ...`), active device changes (old -> new), transfers, play/pause/skip/seek with their source (UI, notification, media button, Connect device, autoplay, focus guard; `PlaySource.with` around the player call, ExoPlayer calls every one a user request), session/dealer/Jam connection changes, network up/down, downloads start/done, errors.
+- INFO, always one line: every external event. Connect requests (`connect request #N <endpoint> from <device> [we: ...] -> handled/ignored/failed; reply ...`), active device changes (old -> new), transfers, play/pause/skip/seek with their source (UI, notification, media button, Connect device, autoplay, focus guard; `PlaySource.with` around the player call, ExoPlayer calls every one a user request), session/dealer/Jam connection changes, network up/down, audio cache changes (cleared outside the app, limit change, clear, migration), errors.
 - DEBUG (`AppLog.d`, `log::debug!`; logcat only): periodic and repeated stuff, per-attempt lines (AP connects, retries), library fetch timings, buffering under 1 s, audio-focus ducks under 10 s, cluster changes that only touch the track or our own play state.
 - Loops (watchers, retries): `AppLog.w(..., repeated = true)`. First one in full, then `(xN more since <time>)` every 10 min; while the network is down only counted, summed up in the "network up" line. librespot warnings get this automatically.
 - Stack traces: once per kind per process, later ones one line.

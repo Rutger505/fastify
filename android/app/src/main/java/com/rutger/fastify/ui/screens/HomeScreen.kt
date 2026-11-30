@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -49,8 +50,6 @@ fun HomeScreen() {
     val state by vm.state.collectAsStateWithLifecycle()
     val releases by releasesVm.state.collectAsStateWithLifecycle()
     val playerState by c.player.state.collectAsStateWithLifecycle()
-    val pinned by c.downloads.collections.collectAsStateWithLifecycle()
-    val pinnedKeys = pinned.map { it.cacheKey }.toSet()
     val home = state.data
 
     PullToRefreshBox(
@@ -63,13 +62,13 @@ fun HomeScreen() {
                 Row(Modifier.padding(start = 16.dp, top = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(greeting(), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     IconButton(onClick = nav::openDiagnostics) { Icon(Icons.Default.BugReport, "Diagnostics") }
+                    IconButton(onClick = nav::openSettings) { Icon(Icons.Default.Settings, "Settings") }
                     IconButton(onClick = {
                         c.player.stopAndClear()
                         c.queueStore.clear()
                         c.library.clear()
                         c.history.clear()
                         c.streams.clear()
-                        c.downloads.clear()
                         c.unplayable.clear()
                         c.forgetUser()
                         c.auth.logout()
@@ -115,23 +114,19 @@ fun HomeScreen() {
             }
 
             item { SectionHeader("Your library") }
-            item { CollectionRow(Collection.Liked, downloaded = Collection.Liked.cacheKey in pinnedKeys) { nav.openCollection(Collection.Liked) } }
+            item { CollectionRow(Collection.Liked) { nav.openCollection(Collection.Liked) } }
             // Saved Wrapped playlists show under "Your top songs" only.
             val topSongIds = home.topSongs.map { it.id }.toSet()
             items(home.playlists.filter { it.id !in topSongIds }, key = { "p" + it.id }) { playlist ->
-                CollectionRow(
-                    playlist,
-                    downloaded = playlist.cacheKey in pinnedKeys,
-                    mosaic = true,
-                ) { nav.openCollection(playlist) }
+                CollectionRow(playlist, mosaic = true) { nav.openCollection(playlist) }
             }
             if (home.topSongs.isNotEmpty()) {
                 item { SectionHeader("Your top songs") }
-                items(home.topSongs, key = { "y" + it.id }) { CollectionRow(it, downloaded = it.cacheKey in pinnedKeys) { nav.openCollection(it) } }
+                items(home.topSongs, key = { "y" + it.id }) { CollectionRow(it) { nav.openCollection(it) } }
             }
             if (home.albums.isNotEmpty()) {
                 item { SectionHeader("Albums") }
-                items(home.albums, key = { "a" + it.id }) { CollectionRow(it, downloaded = it.cacheKey in pinnedKeys) { nav.openCollection(it) } }
+                items(home.albums, key = { "a" + it.id }) { CollectionRow(it) { nav.openCollection(it) } }
             }
         }
     }

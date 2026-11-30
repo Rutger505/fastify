@@ -58,7 +58,6 @@ fun SearchScreen() {
     val c = LocalContext.current.container
     val nav = LocalNavigator.current
     val onOpen = nav::openCollection
-    val downloaded by c.downloads.trackIds.collectAsStateWithLifecycle()
     var menu by remember { mutableStateOf<TrackMenu?>(null) }
     val vm = viewModel { SearchViewModel(c.library) }
     val query by vm.query.collectAsStateWithLifecycle()
@@ -131,7 +130,7 @@ fun SearchScreen() {
             // Spotify's recommendations, like the Spotify app, instead of the other search results.
             val songRow: @Composable (IndexedValue<Track>) -> Unit = { (_, t) ->
                 TrackRow(t, playing = playerState.current?.id == t.id, onClick = { saveQuery(); c.player.play(listOf(t), 0) },
-                    downloaded = t.id in downloaded, onMore = { menu = TrackMenu(t) }, onSwipeQueue = { c.player.addToQueue(t) })
+                    onMore = { menu = TrackMenu(t) }, onSwipeQueue = { c.player.addToQueue(t) })
             }
             val open = { col: Collection -> saveQuery(); onOpen(col) }
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {

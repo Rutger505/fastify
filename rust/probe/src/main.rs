@@ -5,7 +5,8 @@
 //!   fastify-probe <data-dir> raw <path>  # raw spclient GET
 //!   fastify-probe <data-dir> artist|album|lyrics <id>
 //!   fastify-probe <data-dir> plcreate <name> | plrename <playlist> <name> | pladd <playlist> <track> | plrm <playlist> <track> <occurrence> | plrmall <playlist> <track> | plhas <pl1,pl2,..> <track>
-//!   fastify-probe <data-dir> like|unlike <track> | download <track>
+//!   fastify-probe <data-dir> like|unlike <track> | prefetch <track>
+//!   fastify-probe <data-dir> cache [clear|<limit MB>]  # audio cache stats / clear / set limit (probe starts at 512 MB)
 //!   fastify-probe <data-dir> target <name> [secs] [track]  # act as a Connect player, print commands
 //!     (PROBE_NO_ACTIVATE=1: refuse loads/resumes, never becomes the active device)
 //!   fastify-probe <data-dir> jam get|start|preview <invite>|join <invite> [control]|leave <id>|queueonly <id> <bool>|watch [secs]
@@ -186,11 +187,16 @@ async fn main() {
         "plhas" => println!("{:?}", core.clone().playlists_containing(args[3].split(',').map(String::from).collect(), args[4].clone()).await.map_err(|e| e.to_string())),
         "plrm" => println!("{:?}", core.clone().playlist_remove(args[3].clone(), args[4].clone(), args[5].parse().unwrap()).await.map_err(|e| e.to_string())),
         "like" | "unlike" => println!("{:?}", core.clone().set_liked(vec![args[3].clone()], cmd == "like").await.map_err(|e| e.to_string())),
-        "download" => {
+        "prefetch" => {
             let t = Instant::now();
-            let r = core.clone().download(args[3].clone()).await.map_err(|e| e.to_string());
-            println!("{r:?} in {} ms; downloaded={} all={:?} size={}", t.elapsed().as_millis(), core.is_track_downloaded(args[3].clone()), core.downloaded_tracks(), core.downloads_size());
+            let r = core.clone().prefetch(args[3].clone()).await.map_err(|e| e.to_string());
+            println!("{r:?} in {} ms; cached={} {:?}", t.elapsed().as_millis(), core.is_track_cached(args[3].clone()), core.audio_cache_stats());
         }
+        "cache" => match args.get(3).map(String::as_str) {
+            None => println!("{:?}", core.audio_cache_stats()),
+            Some("clear") => println!("{:?}", core.clear_audio_cache().map_err(|e| e.to_string())),
+            Some(mb) => println!("{:?}", core.set_audio_cache_limit(mb.parse::<u64>().expect("limit in MB") << 20).map_err(|e| e.to_string())),
+        },
         "new" => {
             let t = Instant::now();
             match core.clone().new_releases(60).await {
@@ -433,7 +439,7 @@ async fn target(core: Arc<FastifyCore>, name: String, secs: u64, track: Option<S
         // while another device plays without stopping it).
         let refuse = std::env::var("PROBE_NO_ACTIVATE").is_ok_and(|v| v == "1")
             && matches!(req.command, R::Load { .. } | R::Resume);
-        core.connect_reply(req.id, !refuse);
+        core.connect_reply(req.id, !refuse, if refuse { "PROBE_NO_ACTIVATE".into() } else { String::new() });
     }
     watcher.abort();
     core.connect_set_player(None);

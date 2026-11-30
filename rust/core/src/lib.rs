@@ -4,6 +4,7 @@
 //! never the Web API), audio keys, CDN downloads, decryption and the audio file cache.
 
 mod applog;
+mod audio_cache;
 mod catalog;
 mod connect;
 mod edit;
@@ -18,6 +19,7 @@ mod stream;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use librespot_audio::{AudioDecrypt, AudioFile};
@@ -69,6 +71,14 @@ pub struct CatalogSearch {
     pub playlists: Vec<PlaylistInfo>,
 }
 
+/// Audio cache usage (Settings). One file per track.
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct AudioCacheStats {
+    pub files: u64,
+    pub bytes: u64,
+    pub limit_bytes: u64,
+}
+
 #[derive(uniffi::Record)]
 pub struct AccessToken {
     pub token: String,
@@ -82,8 +92,11 @@ pub struct FastifyCore {
     keys: KeyStore,
     session: Mutex<Option<Session>>,
     device_id: String,
-    /// Downloaded tracks: encrypted audio files outside the LRU cache, never evicted.
-    downloads: PathBuf,
+    /// The audio dir of `cache` (cacheDir/audio).
+    audio_dir: PathBuf,
+    audio_limit: AtomicU64,
+    /// Last known audio cache usage, to tell at startup whether Android cleared it.
+    audio_record: audio_cache::Record,
     connect: connect::Hub,
     reconnect: reconnect::Reconnect,
 }
@@ -91,7 +104,8 @@ pub struct FastifyCore {
 #[uniffi::export]
 impl FastifyCore {
     /// `files_dir`: persistent storage (credentials, key index).
-    /// `cache_dir`: audio file cache, bounded by `audio_cache_bytes`.
+    /// `cache_dir`: audio file cache (Android may clear it), bounded by `audio_cache_bytes`:
+    /// least recently played files are evicted beyond it.
     #[uniffi::constructor]
     pub fn new(
         files_dir: String,
@@ -101,16 +115,27 @@ impl FastifyCore {
         applog::init();
         let files = PathBuf::from(files_dir);
         let audio = PathBuf::from(cache_dir).join("audio");
+        let keys = KeyStore::open(files.join("keys"))?;
+        let audio_record = audio_cache::Record::new(files.join("audio-cache.json"));
+        // Before migration and the limiter's prune touch the dir.
+        audio_cache::check_shrink(&audio_record, audio_cache::scan(&audio), audio_cache_bytes);
+        Self::migrate_downloads(&files.join("downloads"), &audio, &keys);
+        // Scans the dir (incl. migrated files) and prunes to the limit.
         let cache = Cache::new(
             Some(files.join("credentials")),
             None,
-            Some(audio),
+            Some(audio.clone()),
             Some(audio_cache_bytes),
         )
         .map_err(CoreError::other)?;
-        let keys = KeyStore::open(files.join("keys"))?;
-        let downloads = files.join("downloads");
-        std::fs::create_dir_all(&downloads)?;
+        let usage = audio_cache::scan(&audio);
+        audio_record.save(usage);
+        log::debug!(
+            "audio cache: {} files, {} MB, limit {} MB",
+            usage.files,
+            usage.mb(),
+            audio_cache_bytes / (1024 * 1024)
+        );
         let device_id = keys.device_id()?;
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -124,7 +149,9 @@ impl FastifyCore {
             keys,
             session: Mutex::new(None),
             device_id,
-            downloads,
+            audio_dir: audio,
+            audio_limit: AtomicU64::new(audio_cache_bytes),
+            audio_record,
             connect: connect::Hub::new(),
             reconnect: reconnect::Reconnect::new(),
         }))
@@ -166,12 +193,6 @@ impl FastifyCore {
             self.rt.spawn(retire(s));
         }
         self.keys.clear()?;
-        // Downloads can't be decrypted without the keys.
-        if let Ok(dir) = std::fs::read_dir(&self.downloads) {
-            for e in dir.flatten() {
-                let _ = std::fs::remove_file(e.path());
-            }
-        }
         let creds = self.cache_credentials_path();
         if let Some(p) = creds {
             let _ = std::fs::remove_file(p);
@@ -548,93 +569,53 @@ impl FastifyCore {
             .await
     }
 
-    /// Download a track for offline use (kept outside the LRU audio cache). No-op when already
-    /// downloaded. Returns once the file is complete on disk.
-    pub async fn download(self: Arc<Self>, track_id: String) -> Result<(), CoreError> {
-        let target = self
-            .download_path(&track_id)
-            .ok_or_else(|| CoreError::other(format!("bad track id {track_id}")))?;
-        if self.is_track_downloaded(track_id.clone()) {
-            return Ok(());
+    /// Audio cache usage and limit. Also refreshes the usage record.
+    pub fn audio_cache_stats(&self) -> AudioCacheStats {
+        let usage = audio_cache::scan(&self.audio_dir);
+        self.audio_record.save(usage);
+        self.stats(usage)
+    }
+
+    /// New audio cache limit (Settings): applies right away, pruning least recently played files
+    /// beyond it. The caller persists it and passes it to the next constructor.
+    pub fn set_audio_cache_limit(&self, bytes: u64) -> Result<AudioCacheStats, CoreError> {
+        let old = self.audio_limit.swap(bytes, Ordering::SeqCst);
+        let before = audio_cache::scan(&self.audio_dir);
+        let res = self.cache.set_size_limit(bytes);
+        let after = audio_cache::scan(&self.audio_dir);
+        self.audio_record.save(after);
+        if let Err(e) = res {
+            log::warn!("audio cache: limit {} -> {} MB: prune failed: {e}", old >> 20, bytes >> 20);
+            return Err(CoreError::other(format!("prune failed: {e}")));
         }
-        let this = self.clone();
-        self.rt
-            .spawn(async move {
-                let tmp = target.with_extension("part");
-                // Fast path: the file is already in the LRU cache, copy it without a session.
-                if let Some(cached) = this
-                    .keys
-                    .get(&track_id)
-                    .and_then(|e| this.cache.file_path(e.file_id()))
-                    .filter(|p| p.exists())
-                {
-                    std::fs::copy(&cached, &tmp)?;
-                } else {
-                    let session = this.session().await?;
-                    let entry = this.resolve(&session, &track_id).await?;
-                    let mut file =
-                        AudioFile::open(&session, entry.file_id(), entry.bytes_per_second())
-                            .await
-                            .map_err(CoreError::from)?;
-                    if let Ok(ctl) = file.get_stream_loader_controller() {
-                        ctl.set_stream_mode();
-                    }
-                    let out = tmp.clone();
-                    // Raw (still encrypted) bytes, same format as librespot's cache files.
-                    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-                        let mut w = std::io::BufWriter::new(std::fs::File::create(&out)?);
-                        std::io::copy(&mut file, &mut w)?;
-                        std::io::Write::flush(&mut w)
-                    })
-                    .await
-                    .map_err(CoreError::other)??;
-                }
-                std::fs::rename(&tmp, &target)?;
-                Ok(())
-            })
-            .await
-            .map_err(CoreError::other)?
+        log::info!(
+            "audio cache limit {} -> {} MB: {} files removed, now {} files, {} MB",
+            old >> 20,
+            bytes >> 20,
+            before.files.saturating_sub(after.files),
+            after.files,
+            after.mb()
+        );
+        Ok(self.stats(after))
     }
 
-    pub fn is_track_downloaded(&self, track_id: String) -> bool {
-        self.keys.get(&track_id).is_some()
-            && self.download_path(&track_id).is_some_and(|p| p.exists())
-    }
-
-    /// Ids of all downloaded tracks.
-    pub fn downloaded_tracks(&self) -> Vec<String> {
-        std::fs::read_dir(&self.downloads)
-            .map(|dir| {
-                dir.flatten()
-                    .filter_map(|e| {
-                        let name = e.file_name().into_string().ok()?;
-                        name.strip_suffix(".ogg").map(str::to_owned)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    pub fn remove_download(&self, track_id: String) -> Result<(), CoreError> {
-        if let Some(p) = self.download_path(&track_id) {
-            match std::fs::remove_file(p) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                _ => {}
-            }
+    /// Deletes every cached audio file (keys stay: tracks refetch the file only).
+    pub fn clear_audio_cache(&self) -> Result<AudioCacheStats, CoreError> {
+        let cleared = audio_cache::clear(&self.audio_dir).inspect_err(|e| {
+            log::warn!("audio cache: clearing {:?} failed: {e}", self.audio_dir)
+        })?;
+        // Rescan so the limiter forgets the deleted files.
+        if let Err(e) = self.cache.set_size_limit(self.audio_limit.load(Ordering::SeqCst)) {
+            log::warn!("audio cache: rescan after clear failed: {e}");
         }
-        Ok(())
-    }
-
-    /// Bytes used by downloads.
-    pub fn downloads_size(&self) -> u64 {
-        std::fs::read_dir(&self.downloads)
-            .map(|dir| {
-                dir.flatten()
-                    .filter_map(|e| e.metadata().ok())
-                    .map(|m| m.len())
-                    .sum()
-            })
-            .unwrap_or(0)
+        let after = audio_cache::scan(&self.audio_dir);
+        self.audio_record.save(after);
+        log::info!(
+            "audio cache cleared: {} files, {} MB removed",
+            cleared.files,
+            cleared.mb()
+        );
+        Ok(self.stats(after))
     }
 
     /// Metadata for track ids (e.g. local play history), in order.
@@ -648,9 +629,6 @@ impl FastifyCore {
 
     /// True when the track can start without any network (audio file and key on disk).
     pub fn is_track_cached(&self, track_id: String) -> bool {
-        if self.is_track_downloaded(track_id.clone()) {
-            return true;
-        }
         self.keys
             .get(&track_id)
             .and_then(|e| self.cache.file_path(e.file_id()))
@@ -704,6 +682,7 @@ impl FastifyCore {
                 .map_err(CoreError::other)?;
                 // The cache write happens in a spawned task right after completion.
                 tokio::time::sleep(Duration::from_millis(200)).await;
+                this.audio_record.save(audio_cache::scan(&this.audio_dir));
                 Ok(())
             })
             .await
@@ -776,23 +755,48 @@ impl FastifyCore {
             .map(|p| p.join("credentials").join("credentials.json"))
     }
 
-    fn download_path(&self, track_id: &str) -> Option<PathBuf> {
-        // Base62 ids are alphanumeric; reject anything else to keep paths safe.
-        (!track_id.is_empty() && track_id.chars().all(|c| c.is_ascii_alphanumeric()))
-            .then(|| self.downloads.join(format!("{track_id}.ogg")))
-    }
-
     fn open_cached(&self, track_id: &str) -> Result<Option<TrackStream>, CoreError> {
         let Some(entry) = self.keys.get(track_id) else {
             return Ok(None);
         };
-        let downloaded = self
-            .download_path(track_id)
-            .and_then(|p| std::fs::File::open(p).ok());
-        let Some(file) = downloaded.or_else(|| self.cache.file(entry.file_id())) else {
+        // Missing (evicted, or cleared by Android): a miss, open_track streams it again.
+        let Some(file) = audio_cache::open_played(&self.cache, entry.file_id()) else {
+            log::debug!("{track_id}: key known, audio file not cached");
             return Ok(None);
         };
         TrackStream::new(AudioFile::Cached(file), entry.key(), true).map(Some)
+    }
+
+    fn stats(&self, usage: audio_cache::Usage) -> AudioCacheStats {
+        AudioCacheStats {
+            files: usage.files,
+            bytes: usage.bytes,
+            limit_bytes: self.audio_limit.load(Ordering::SeqCst),
+        }
+    }
+
+    /// Old pinned downloads (files/downloads) -> audio cache, once. Failures only cost the
+    /// files (they refetch when played); the app starts either way.
+    fn migrate_downloads(downloads: &std::path::Path, audio: &std::path::Path, keys: &KeyStore) {
+        if !downloads.exists() {
+            return;
+        }
+        let paths = match Cache::new(None, None, Some(audio), None) {
+            Ok(c) => c,
+            Err(e) => {
+                log::warn!("downloads migration: no cache at {audio:?}: {e}");
+                return;
+            }
+        };
+        match audio_cache::migrate_downloads(downloads, keys, |f| paths.file_path(f)) {
+            Ok(m) => log::info!(
+                "downloads migrated into the audio cache: {} moved, {} already cached, {} dropped (no key/unfinished)",
+                m.moved,
+                m.duplicate,
+                m.dropped
+            ),
+            Err(e) => log::warn!("downloads migration failed (retried next start): {e}"),
+        }
     }
 
     /// Live session, connecting with stored credentials if needed (on demand: user actions,

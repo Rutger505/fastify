@@ -4,7 +4,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.rutger.fastify.data.ArtistPageData
 import com.rutger.fastify.data.Collection
-import com.rutger.fastify.data.Downloads
 import com.rutger.fastify.data.HomeData
 import com.rutger.fastify.data.LibraryRepository
 import com.rutger.fastify.data.Loadable
@@ -69,25 +68,16 @@ class ArtistViewModel(repo: LibraryRepository, id: String) :
 
 class CollectionViewModel(
     private val repo: LibraryRepository,
-    private val downloads: Downloads,
     private val collection: Collection,
 ) : SwrViewModel<List<Track>>(repo.cachedTracks(collection), { repo.tracks(collection) }) {
     init {
         // Local edits (remove from playlist, like) rewrite the snapshot: show them right away.
         viewModelScope.launch {
             repo.changes.filter { it == collection.cacheKey }.collect {
-                val tracks = repo.cachedTracks(collection)
-                _state.update { it.copy(data = tracks) }
-                if (tracks != null) downloads.sync(collection, tracks)
+                _state.update { it.copy(data = repo.cachedTracks(collection)) }
             }
         }
         refresh()
-    }
-
-    override fun onLoaded(value: Loadable<List<Track>>) {
-        super.onLoaded(value)
-        // Fresh list from the network: keep a downloaded collection in sync.
-        if (!value.refreshing && value.error == null) value.data?.let { downloads.sync(collection, it) }
     }
 }
 

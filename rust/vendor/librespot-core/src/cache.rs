@@ -221,12 +221,17 @@ impl FsSizeLimiter {
                 first = false;
             }
 
-            let res = fs::remove_file(&file);
-            if let Err(e) = res {
-                warn!("Could not remove file {file:?} from cache dir: {e}");
-                last_error = Some(e);
-            } else {
-                count += 1;
+            match fs::remove_file(&file) {
+                Ok(()) => count += 1,
+                // FASTIFY PATCH: already gone (Android clears cacheDir when storage runs low).
+                // Nothing to free; upstream failed save_file over it.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    debug!("Cache file {file:?} was already removed");
+                }
+                Err(e) => {
+                    warn!("Could not remove file {file:?} from cache dir: {e}");
+                    last_error = Some(e);
+                }
             }
         }
 
@@ -427,6 +432,25 @@ impl Cache {
             }
         }
         Err(CacheError::Path.into())
+    }
+
+    /// FASTIFY PATCH: change the audio size limit at runtime (Settings). Rescans the audio dir
+    /// (files deleted behind the limiter's back, e.g. cleared by Android or the app, stop
+    /// counting) and prunes to the new limit, least recently used first. Without a limiter
+    /// (no audio dir or no limit at construction) this is a no-op.
+    pub fn set_size_limit(&self, limit: u64) -> Result<(), Error> {
+        let (Some(fs_limiter), Some(location)) =
+            (self.size_limiter.as_deref(), self.audio_location.as_ref())
+        else {
+            return Ok(());
+        };
+        {
+            let mut limiter = fs_limiter.limiter.lock().expect(CACHE_LIMITER_POISON_MSG);
+            let mut fresh = SizeLimiter::new(limit);
+            FsSizeLimiter::init_dir(&mut fresh, location);
+            *limiter = fresh;
+        }
+        fs_limiter.prune()
     }
 
     pub fn remove_file(&self, file: FileId) -> Result<(), Error> {

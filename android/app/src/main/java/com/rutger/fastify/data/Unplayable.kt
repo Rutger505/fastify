@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Tracks the core can't play (no Ogg Vorbis file, [CoreException.Unplayable]), remembered per
- * track id so playback, prefetch and downloads don't retry them. Entries expire after 30 days in
+ * track id so playback and prefetch don't retry them. Entries expire after 30 days in
  * case Spotify adds a file.
  */
 class Unplayable(private val prefs: SharedPreferences) {

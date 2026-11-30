@@ -19,13 +19,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.ArrowCircleDown
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.outlined.ArrowCircleDown
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
@@ -34,7 +31,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -66,18 +62,13 @@ private data class ShownRow(val track: Track, val occurrence: Int)
 fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFocused: () -> Unit = {}) {
     val c = LocalContext.current.container
     val nav = LocalNavigator.current
-    val vm = viewModel(key = collection.cacheKey) { CollectionViewModel(c.library, c.downloads, collection) }
+    val vm = viewModel(key = collection.cacheKey) { CollectionViewModel(c.library, collection) }
     val state by vm.state.collectAsStateWithLifecycle()
     val playerState by c.player.state.collectAsStateWithLifecycle()
     val shuffleOn by c.shuffle.on.collectAsStateWithLifecycle()
-    val downloadedIds by c.downloads.trackIds.collectAsStateWithLifecycle()
-    val pinned by c.downloads.collections.collectAsStateWithLifecycle()
-    val progress by c.downloads.progress.collectAsStateWithLifecycle()
-    val isPinned = pinned.any { it.cacheKey == collection.cacheKey }
     val tracks = state.data.orEmpty()
     var query by rememberSaveable { mutableStateOf("") }
     var menu by remember { mutableStateOf<TrackMenu?>(null) }
-    var confirmRemoveDownload by remember { mutableStateOf(false) }
 
     val rows = remember(tracks) {
         val seen = HashMap<String, Int>()
@@ -172,38 +163,10 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
                 }
             }
             item {
-                val p = progress[collection.cacheKey]
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = {
-                        if (isPinned) confirmRemoveDownload = true
-                        else if (tracks.isNotEmpty()) c.downloads.pin(collection, tracks)
-                    }) {
-                        if (isPinned && p != null && !p.complete) {
-                            CircularProgressIndicator(
-                                progress = { if (p.total > 0) p.done.toFloat() / p.total else 0f },
-                                modifier = Modifier.size(24.dp), color = Green, strokeWidth = 3.dp,
-                            )
-                        } else if (isPinned) {
-                            Icon(Icons.Default.ArrowCircleDown, "Remove download", tint = Green, modifier = Modifier.size(30.dp))
-                        } else {
-                            Icon(Icons.Outlined.ArrowCircleDown, "Download", modifier = Modifier.size(30.dp))
-                        }
-                    }
-                    if (isPinned && p != null) {
-                        Text(
-                            when {
-                                !p.complete -> "Downloading ${p.done} of ${p.total}"
-                                p.failed > 0 -> "Downloaded, ${p.failed} failed (tap to retry)"
-                                else -> "Downloaded"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (p.complete && p.failed == 0) Green else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = if (p.complete && p.failed > 0) Modifier.clickable { c.downloads.retryFailed() } else Modifier,
-                        )
-                    }
                     Spacer(Modifier.weight(1f))
                     // This context's shuffle mode (per playlist); Play starts in it.
                     IconButton(onClick = { c.player.toggleShuffle(collection.contextUri(c.username.value)) }) {
@@ -240,7 +203,6 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
                     t,
                     playing = playerState.current?.id == t.id,
                     onClick = { c.player.play(shownTracks, shown.indexOf(row), contextUri = collection.contextUri(c.username.value), contextTitle = collection.title) },
-                    downloaded = t.id in downloadedIds,
                     onMore = { menu = TrackMenu(t, context = collection, occurrence = row.occurrence) },
                     onSwipeQueue = { c.player.addToQueue(t) },
                 )
@@ -249,19 +211,4 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
     }
 
     menu?.let { TrackMenuSheet(it, onDismiss = { menu = null }) }
-
-    if (confirmRemoveDownload) {
-        AlertDialog(
-            onDismissRequest = { confirmRemoveDownload = false },
-            title = { Text("Remove from downloads?") },
-            text = { Text("You won't be able to play this offline anymore.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    c.downloads.unpin(collection)
-                    confirmRemoveDownload = false
-                }) { Text("Remove") }
-            },
-            dismissButton = { TextButton(onClick = { confirmRemoveDownload = false }) { Text("Cancel") } },
-        )
-    }
 }

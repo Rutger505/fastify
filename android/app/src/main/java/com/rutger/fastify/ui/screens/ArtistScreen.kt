@@ -68,7 +68,6 @@ fun ArtistScreen(artistId: String) {
     val state by vm.state.collectAsStateWithLifecycle()
     val playerState by c.player.state.collectAsStateWithLifecycle()
     val shuffleOn by c.shuffle.on.collectAsStateWithLifecycle()
-    val downloaded by c.downloads.trackIds.collectAsStateWithLifecycle()
     var menu by remember { mutableStateOf<TrackMenu?>(null) }
     var popularShown by remember { mutableIntStateOf(POPULAR_STEP) }
     val artist = state.data
@@ -128,7 +127,7 @@ fun ArtistScreen(artistId: String) {
                 itemsIndexed(shown, key = { _, t -> "top" + t.id }) { i, t ->
                     TrackRow(
                         t, playing = playerState.current?.id == t.id, onClick = { c.player.play(top, i, contextUri = "spotify:artist:$artistId", contextTitle = artist?.name) },
-                        downloaded = t.id in downloaded, onMore = { menu = TrackMenu(t) }, number = i + 1,
+                        onMore = { menu = TrackMenu(t) }, number = i + 1,
                         trailing = artist.playcounts[t.id]?.let { streamsFormat.format(it) },
                         modifier = Modifier.animateItem(fast(), fast(), fast()),
                         onSwipeQueue = { c.player.addToQueue(t) },

@@ -61,10 +61,10 @@ class Diagnostics(private val c: AppContainer) {
         probe("New releases (followed artists)") {
             c.core.newReleases(60u).let { "${it.size} releases, newest: " + it.take(3).joinToString { a -> "${a.name} (${a.releaseDate})" } }
         }
-        probe("Downloads") {
-            val pinned = c.downloads.collections.value
-            "${pinned.size} collections, ${c.core.downloadedTracks().size} tracks, ${c.core.downloadsSize() / 1_048_576u} MB, " +
-                "${c.downloads.active.value} in progress: " + pinned.joinToString { it.title }
+        probe("Storage") {
+            val a = c.core.audioCacheStats()
+            val covers = coil3.SingletonImageLoader.get(c.app).diskCache?.size ?: 0L
+            "audio ${a.files} tracks, ${a.bytes / 1_048_576u} of ${a.limitBytes / 1_048_576u} MB; covers ${covers / 1_048_576} MB"
         }
         return results
     }

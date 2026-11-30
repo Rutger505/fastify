@@ -70,6 +70,7 @@ import com.rutger.fastify.ui.screens.MiniPlayer
 import com.rutger.fastify.ui.screens.NewReleasesScreen
 import com.rutger.fastify.ui.screens.PlayerScreen
 import com.rutger.fastify.ui.screens.SearchScreen
+import com.rutger.fastify.ui.screens.SettingsScreen
 import kotlinx.serialization.json.Json
 
 private val navJson = Json { ignoreUnknownKeys = true }
@@ -103,6 +104,7 @@ class Navigator(private val nav: NavHostController) {
     fun openPlayer() = nav.navigate("player")
     fun openLyrics() = nav.navigate("lyrics")
     fun openDiagnostics() = nav.navigate("diagnostics")
+    fun openSettings() = nav.navigate("settings")
     fun back() = nav.popBackStack()
 
     /** Bumped on a Search tab double-tap; SearchScreen clears + focuses its field when it changes. */
@@ -245,6 +247,7 @@ fun FastifyNavHost() {
             ) {
                 composable("home") { HomeScreen() }
                 composable("diagnostics") { DiagnosticsScreen(onBack = { nav.popBackStack() }) }
+                composable("settings") { SettingsScreen(onBack = { nav.popBackStack() }) }
                 composable("search") { SearchScreen() }
                 composable("shazam") { ShazamScreen(shazam) }
                 composable("new") { NewReleasesScreen() }
