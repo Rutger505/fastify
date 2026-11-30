@@ -285,7 +285,7 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
                     }
                     items(playlists, key = { it.id }) { p ->
                         val inIt = p.id in containing
-                        CollectionRow(p, trailing = {
+                        CollectionRow(p, mosaic = true, trailing = {
                             if (inIt) Icon(Icons.Default.CheckCircle, "In playlist, tap to remove", tint = Green)
                             else Icon(Icons.Default.AddCircleOutline, "Not in playlist, tap to add", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }) {
