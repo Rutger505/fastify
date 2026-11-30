@@ -16,7 +16,7 @@ Gaps vs the Spotify app. No separate Library tab: Home stays the library.
 - **Artist follow/unfollow + "Fans also like"**: related-artists data already arrives, not parsed.
 - **Remove manual downloads, cache only**: playing = keeping. One audio cache, no pinning.
   - Remove pin downloads: `Downloads.kt`, `DownloadService`, `DownloadWorker`, download buttons/state in Collection/Home/Search/Artist screens, manifest entries.
-  - Cache moves from Android cacheDir to filesDir (OS must not clear it).
+  - Cache stays in Android cacheDir: OS may reclaim space when storage runs low (Rutger's choice). Handle missing files gracefully (refetch, log at INFO with count when the dir was cleared).
   - Hard limit, setting, default 8 GB (~900 tracks at 320 kbps); LRU evicts oldest-played beyond it.
   - Migration on first start: move existing `files/downloads` tracks into the cache (no re-download), delete the old dir. Log counts.
   - Prefetch of next 3 tracks stays.
