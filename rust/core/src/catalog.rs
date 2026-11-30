@@ -26,8 +26,8 @@ pub struct ArtistPage {
     pub top_playcounts: HashMap<String, u64>,
     /// "Fans also like", in Spotify's order. Empty when pathfinder failed.
     pub related: Vec<ArtistInfo>,
-    /// The user follows this artist (collection2 set "artist").
-    pub followed: bool,
+    /// The user follows this artist (collection2 set "artist"). None when both sources failed.
+    pub followed: Option<bool>,
     pub albums: Vec<AlbumInfo>,
     pub singles: Vec<AlbumInfo>,
     pub compilations: Vec<AlbumInfo>,
@@ -157,9 +157,12 @@ pub async fn artist(session: &Session, id: &str) -> Result<ArtistPage, CoreError
         log::warn!("artist {base62_id}: no image in ARTIST_V4 nor the overview");
     }
     let followed = match (&followed_set, overview.as_ref().and_then(|o| o.saved)) {
-        (Some(set), _) => set.contains(&uri),
-        (None, Some(saved)) => saved,
-        (None, None) => false,
+        (Some(set), _) => Some(set.contains(&uri)),
+        (None, Some(saved)) => Some(saved),
+        (None, None) => {
+            log::warn!("artist {base62_id}: followed state unknown (followed artists and overview both failed)");
+            None
+        }
     };
     let (top_playcounts, related) = overview
         .map(|o| (o.playcounts, o.related))
@@ -171,7 +174,7 @@ pub async fn artist(session: &Session, id: &str) -> Result<ArtistPage, CoreError
         .find(|t| !t.is_empty());
 
     log::debug!(
-        "artist {}: {} top, {} related, followed={followed}, {} albums, {} singles, {} compilations, {} appears on",
+        "artist {}: {} top, {} related, followed={followed:?}, {} albums, {} singles, {} compilations, {} appears on",
         a.name(),
         top_tracks.len(),
         related.len(),

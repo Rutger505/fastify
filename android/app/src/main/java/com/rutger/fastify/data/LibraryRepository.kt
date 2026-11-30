@@ -116,8 +116,9 @@ class LibraryRepository(
             appearsOn = a.appearsOn.map { it.toCollection(showArtists = true) },
             playcounts = a.topPlaycounts.mapValues { it.value.toLong() },
             related = a.related.map { it.toArtistItem() }.distinctBy { it.id },
-            followed = a.followed,
-        ).also { recordFollowed(it.id, it.followed == true) }
+            // Core null = both sources failed: fall back to the cached followed ids, don't record.
+            followed = a.followed ?: _followedIds.value?.contains(a.id),
+        ).also { page -> a.followed?.let { recordFollowed(page.id, it) } }
     }
 
     /** Fetches the followed artist ids once per process; later calls are no-ops. Failures keep the snapshot. */
