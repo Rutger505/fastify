@@ -340,15 +340,14 @@ fun CollectionRow(
     }
 }
 
-/** Square cover with title + subtitle, for horizontal shelves (releases, recently played). */
+/** Square cover with title + subtitle, for horizontal shelves (releases, top songs, albums). */
 @Composable
-fun AlbumCard(title: String, subtitle: String, imageUrl: String?, onClick: () -> Unit, highlighted: Boolean = false) {
+fun AlbumCard(title: String, subtitle: String, imageUrl: String?, onClick: () -> Unit) {
     Column(Modifier.width(144.dp).padding(end = 12.dp).clickable(onClick = onClick)) {
         Artwork(imageUrl, 132.dp)
         Spacer(Modifier.height(6.dp))
         Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            color = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+            fontWeight = FontWeight.Medium)
         Text(subtitle, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
