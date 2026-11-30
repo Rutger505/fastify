@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use crate::CoreError;
 use crate::library::{
-    AlbumInfo, TrackInfo, album_info, base62, best_image, collection_set, extended, hydrate_albums,
+    AlbumInfo, ArtistInfo, TrackInfo, album_info, base62, best_image, collection_set, extended, hydrate_albums,
     hydrate_tracks, id_from_uri, parse_id,
 };
 
@@ -24,6 +24,10 @@ pub struct ArtistPage {
     pub top_tracks: Vec<TrackInfo>,
     /// Total streams per top track id. Empty when pathfinder failed (the page still works).
     pub top_playcounts: HashMap<String, u64>,
+    /// "Fans also like", in Spotify's order. Empty when pathfinder failed.
+    pub related: Vec<ArtistInfo>,
+    /// The user follows this artist (collection2 set "artist").
+    pub followed: bool,
     pub albums: Vec<AlbumInfo>,
     pub singles: Vec<AlbumInfo>,
     pub compilations: Vec<AlbumInfo>,
@@ -109,19 +113,26 @@ pub async fn artist(session: &Session, id: &str) -> Result<ArtistPage, CoreError
     let appears_ids = group_ids(&a.appears_on_group, MAX_APPEARS_ON);
 
     let base62_id = parse_id(id)?.to_base62().map_err(CoreError::from)?;
-    let playcounts = async {
-        // Optional extra: never fail the artist page over it.
+    let overview = async {
+        // Optional extras (play counts, related, avatar fallback): never fail the page over them.
         Ok::<_, CoreError>(
-            crate::pathfinder::artist_playcounts(session, &base62_id)
+            crate::pathfinder::artist_overview(session, &base62_id)
                 .await
-                .unwrap_or_else(|e| {
-                    log::warn!("artist {base62_id}: play counts failed: {e}");
-                    HashMap::new()
-                }),
+                .inspect_err(|e| log::warn!("artist {base62_id}: overview failed: {e}"))
+                .ok(),
         )
     };
-    let (top_playcounts, top_tracks, mut albums, mut singles, mut compilations, mut appears_on) = tokio::try_join!(
-        playcounts,
+    let followed_set = async {
+        Ok::<_, CoreError>(
+            collection_set(session, "artist")
+                .await
+                .inspect_err(|e| log::warn!("artist {base62_id}: followed artists failed: {e}"))
+                .ok(),
+        )
+    };
+    let (overview, followed_set, top_tracks, mut albums, mut singles, mut compilations, mut appears_on) = tokio::try_join!(
+        overview,
+        followed_set,
         hydrate_tracks(session, &top_ids),
         hydrate_albums(session, &album_ids),
         hydrate_albums(session, &single_ids),
@@ -137,17 +148,22 @@ pub async fn artist(session: &Session, id: &str) -> Result<ArtistPage, CoreError
         sort_releases(list);
     }
 
-    let image_url = a
-        .portrait_group
-        .as_ref()
-        .and_then(|g| best_image(&g.image))
-        .or_else(|| best_image(&a.portrait))
-        .or_else(|| {
-            a.biography
-                .iter()
-                .flat_map(|b| b.portrait_group.iter())
-                .find_map(|g| best_image(&g.image))
-        });
+    let image_url = artist_image(&a).or_else(|| {
+        let avatar = overview.as_ref().and_then(|o| o.avatar_url.clone());
+        log::debug!("artist {base62_id}: no ARTIST_V4 portrait, overview avatar={}", avatar.is_some());
+        avatar
+    });
+    if image_url.is_none() {
+        log::warn!("artist {base62_id}: no image in ARTIST_V4 nor the overview");
+    }
+    let followed = match (&followed_set, overview.as_ref().and_then(|o| o.saved)) {
+        (Some(set), _) => set.contains(&uri),
+        (None, Some(saved)) => saved,
+        (None, None) => false,
+    };
+    let (top_playcounts, related) = overview
+        .map(|o| (o.playcounts, o.related))
+        .unwrap_or_default();
     let biography = a
         .biography
         .iter()
@@ -155,9 +171,10 @@ pub async fn artist(session: &Session, id: &str) -> Result<ArtistPage, CoreError
         .find(|t| !t.is_empty());
 
     log::debug!(
-        "artist {}: {} top, {} albums, {} singles, {} compilations, {} appears on",
+        "artist {}: {} top, {} related, followed={followed}, {} albums, {} singles, {} compilations, {} appears on",
         a.name(),
         top_tracks.len(),
+        related.len(),
         albums.len(),
         singles.len(),
         compilations.len(),
@@ -170,11 +187,27 @@ pub async fn artist(session: &Session, id: &str) -> Result<ArtistPage, CoreError
         biography,
         top_tracks,
         top_playcounts,
+        related,
+        followed,
         albums,
         singles,
         compilations,
         appears_on,
     })
+}
+
+/// ARTIST_V4 portrait: portrait_group, then portrait, then the biography's portraits.
+fn artist_image(a: &metadata::Artist) -> Option<String> {
+    a.portrait_group
+        .as_ref()
+        .and_then(|g| best_image(&g.image))
+        .or_else(|| best_image(&a.portrait))
+        .or_else(|| {
+            a.biography
+                .iter()
+                .flat_map(|b| b.portrait_group.iter())
+                .find_map(|g| best_image(&g.image))
+        })
 }
 
 pub async fn album(session: &Session, id: &str) -> Result<AlbumPage, CoreError> {
@@ -202,20 +235,31 @@ pub async fn album(session: &Session, id: &str) -> Result<AlbumPage, CoreError> 
 /// Latest releases per followed artist that are checked. Spotify lists groups newest first.
 const NEW_PER_GROUP: usize = 3;
 
-/// Albums, singles and EPs by followed artists released in the last `days` days, newest first.
-pub async fn new_releases(session: &Session, days: u32) -> Result<Vec<AlbumInfo>, CoreError> {
-    let artists: Vec<String> = collection_set(session, "artist")
+/// Followed artists (collection2 set "artist"), base62 ids, most recently followed first.
+pub async fn followed_artist_ids(session: &Session) -> Result<Vec<String>, CoreError> {
+    Ok(collection_set(session, "artist")
         .await?
         .iter()
-        .filter_map(|u| id_from_uri(u, "artist").map(|id| format!("spotify:artist:{id}")))
+        .filter_map(|u| id_from_uri(u, "artist").map(str::to_owned))
+        .collect())
+}
+
+/// Albums, singles and EPs by followed artists released in the last `days` days, newest first.
+pub async fn new_releases(session: &Session, days: u32) -> Result<Vec<AlbumInfo>, CoreError> {
+    let artists: Vec<String> = followed_artist_ids(session)
+        .await?
+        .into_iter()
+        .map(|id| format!("spotify:artist:{id}"))
         .collect();
     let data = extended(session, &artists, ExtensionKind::ARTIST_V4).await?;
     let mut ids = Vec::new();
+    let mut missing = 0;
     for uri in &artists {
         let Some(a) = data
             .get(uri)
             .and_then(|b| metadata::Artist::parse_from_bytes(b).ok())
         else {
+            missing += 1;
             continue;
         };
         ids.extend(group_ids(&a.album_group, NEW_PER_GROUP));
@@ -235,6 +279,9 @@ pub async fn new_releases(session: &Session, days: u32) -> Result<Vec<AlbumInfo>
         })
         .collect();
     albums.sort_by(|a, b| b.release_date.cmp(&a.release_date));
+    if missing > 0 {
+        log::warn!("new releases: no ARTIST_V4 metadata for {missing} of {} followed artists", artists.len());
+    }
     log::debug!(
         "new releases: {} artists, {} candidates, {} in the last {days} days",
         artists.len(),

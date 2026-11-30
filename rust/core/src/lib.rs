@@ -48,7 +48,7 @@ pub struct JamEvent {
     pub reason: String,
 }
 use keystore::{KeyEntry, KeyStore};
-pub use library::{AlbumInfo, ArtistRef, PlaylistInfo, TrackInfo};
+pub use library::{AlbumInfo, ArtistInfo, ArtistRef, PlaylistInfo, TrackInfo};
 pub use stream::TrackStream;
 
 uniffi::setup_scaffolding!();
@@ -64,11 +64,12 @@ const FORMAT_PREFERENCE: [AudioFileFormat; 3] = [
     AudioFileFormat::OGG_VORBIS_96,
 ];
 
-/// Album + playlist search results (pathfinder).
+/// Album, playlist + artist search results (pathfinder).
 #[derive(uniffi::Record)]
 pub struct CatalogSearch {
     pub albums: Vec<AlbumInfo>,
     pub playlists: Vec<PlaylistInfo>,
+    pub artists: Vec<ArtistInfo>,
 }
 
 /// Audio cache usage (Settings). One file per track.
@@ -451,13 +452,10 @@ impl FastifyCore {
             .await
     }
 
-    /// Albums + playlists matching `query` (pathfinder; track search is [Self::search_tracks]).
+    /// Albums, playlists + artists matching `query` (pathfinder; track search is [Self::search_tracks]).
     pub async fn search_catalog(self: Arc<Self>, query: String) -> Result<CatalogSearch, CoreError> {
-        self.with_session(|s| async move {
-            let (albums, playlists) = pathfinder::search_catalog(&s, &query, 10).await?;
-            Ok(CatalogSearch { albums, playlists })
-        })
-        .await
+        self.with_session(|s| async move { pathfinder::search_catalog(&s, &query, 10).await })
+            .await
     }
 
     /// The user's Wrapped "Your Top Songs <year>" playlists, newest first.
@@ -566,6 +564,23 @@ impl FastifyCore {
         liked: bool,
     ) -> Result<(), CoreError> {
         self.with_session(move |s| async move { edit::set_liked(&s, &track_ids, liked).await })
+            .await
+    }
+
+    /// Base62 ids of followed artists, most recently followed first.
+    pub async fn followed_artist_ids(self: Arc<Self>) -> Result<Vec<String>, CoreError> {
+        self.with_session(|s| async move { catalog::followed_artist_ids(&s).await })
+            .await
+    }
+
+    /// Follow an artist (collection2 set "artist"; also what [Self::new_releases] reads).
+    pub async fn follow_artist(self: Arc<Self>, artist_id: String) -> Result<(), CoreError> {
+        self.with_session(move |s| async move { edit::set_followed(&s, &artist_id, true).await })
+            .await
+    }
+
+    pub async fn unfollow_artist(self: Arc<Self>, artist_id: String) -> Result<(), CoreError> {
+        self.with_session(move |s| async move { edit::set_followed(&s, &artist_id, false).await })
             .await
     }
 

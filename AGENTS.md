@@ -31,5 +31,5 @@ Cache-first Spotify client for Android: Kotlin/Compose app (`android/`) + libres
 ## Spotify pitfalls
 
 - Desktop client id `65b708073fc0480ea92a077233ca87bd` (`KEYMASTER_CLIENT_ID`). **Web API (api.spotify.com) always 429s: never use it.**
-- Library/search in `rust/core/src/library.rs` over the librespot session: playlists = rootlist, tracks = `get_playlist`, liked + albums = POST `/collection/v2/paging` (fallback context-resolve `spotify:user:<u>:collection`), metadata = extended-metadata `TRACK_V4`/`ALBUM_V4`, search = context-resolve `spotify:search:<q+words>`. Covers: `https://i.scdn.co/image/<hex id>`.
+- Library/search in `rust/core/src/library.rs` over the librespot session: playlists = rootlist, tracks = `get_playlist`, liked + albums = POST `/collection/v2/paging` set `collection` (fallback context-resolve `spotify:user:<u>:collection`), followed artists = set `artist`; writes (like, follow) = POST `/collection/v2/write`, metadata = extended-metadata `TRACK_V4`/`ALBUM_V4`, search = context-resolve `spotify:search:<q+words>` (tracks; albums/playlists/artists via pathfinder `searchDesktop`). Covers: `https://i.scdn.co/image/<hex id>`.
 - Recently played is Fastify's own history (`filesDir/history.json`).

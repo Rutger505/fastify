@@ -21,6 +21,14 @@ pub struct ArtistRef {
     pub name: String,
 }
 
+/// An artist as a tile: search results, "Fans also like".
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct ArtistInfo {
+    pub id: String,
+    pub name: String,
+    pub image_url: Option<String>,
+}
+
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct TrackInfo {
     pub id: String,

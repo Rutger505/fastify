@@ -125,8 +125,10 @@ them), UI in `JamSheet` (player bottom bar, Group icon), state in `JamController
 
 ## Pathfinder (web GraphQL)
 
-`rust/core/src/pathfinder.rs`, only for what spclient lacks: artist play counts, album/playlist
-search (`searchDesktop`; context-resolve search is tracks only) and the Wrapped "Your Top Songs
+`rust/core/src/pathfinder.rs`, only for what spclient lacks: the artist overview
+(`queryArtistOverview`: top track play counts, "Fans also like", avatar when ARTIST_V4 has no
+portrait, followed flag as fallback), album/playlist/artist search (`searchDesktop`; context-resolve
+search is tracks only) and the Wrapped "Your Top Songs
 <year>" playlists (found by search: owner `spotify` + format `wrapped-<year>-...`; not in the
 rootlist unless saved). Persisted-query hashes are hardcoded and re-scraped from the web player
 (entry bundles, then lazy chunks) when rejected. Probe: `fastify-probe <dir> pf <op> '<vars json>'`,

@@ -1,6 +1,7 @@
 //! Spotify's web GraphQL API ("pathfinder"), used only for data no spclient endpoint carries:
-//! play counts of an artist's top tracks, album/playlist search (context-resolve search is tracks
-//! only) and the personal Wrapped "Your Top Songs <year>" playlists (not in the rootlist unless saved).
+//! the artist overview (top track play counts, "Fans also like", avatar fallback, followed flag),
+//! album/playlist/artist search (context-resolve search is tracks only) and the personal Wrapped
+//! "Your Top Songs <year>" playlists (not in the rootlist unless saved).
 //!
 //! Queries are persisted: the client sends an operation name plus the sha256 of the query text.
 //! Spotify changes those hashes when it redeploys the web player, so when the server rejects a
@@ -18,8 +19,8 @@ use hyper_util::rt::TokioExecutor;
 use librespot_core::Session;
 use serde_json::{Value, json};
 
-use crate::CoreError;
-use crate::library::{AlbumInfo, ArtistRef, PlaylistInfo};
+use crate::library::{AlbumInfo, ArtistInfo, ArtistRef, PlaylistInfo};
+use crate::{CatalogSearch, CoreError};
 
 const ENDPOINT: &str = "https://api-partner.spotify.com/pathfinder/v2/query";
 const WEB_PLAYER: &str = "https://open.spotify.com/";
@@ -246,31 +247,53 @@ async fn query_with(
     }
 }
 
-/// Play counts of an artist's top tracks, keyed by base62 track id.
-pub async fn artist_playcounts(
-    session: &Session,
-    artist_id: &str,
-) -> Result<HashMap<String, u64>, CoreError> {
+/// What the artist page takes from `queryArtistOverview` (all optional extras next to ARTIST_V4).
+#[derive(Debug, Default)]
+pub struct ArtistOverview {
+    /// Total streams per top track, keyed by base62 track id.
+    pub playcounts: HashMap<String, u64>,
+    /// `visuals.avatarImage`, largest source.
+    pub avatar_url: Option<String>,
+    /// "Fans also like" (`relatedContent.relatedArtists`), in Spotify's order.
+    pub related: Vec<ArtistInfo>,
+    /// Whether the user follows the artist (`saved`). None when the field is missing.
+    pub saved: Option<bool>,
+}
+
+pub async fn artist_overview(session: &Session, artist_id: &str) -> Result<ArtistOverview, CoreError> {
     let data = query(
         session,
         "queryArtistOverview",
         json!({ "uri": format!("spotify:artist:{artist_id}"), "locale": "" }),
     )
     .await?;
-    let items = data
-        .pointer("/artistUnion/discography/topTracks/items")
+    let o = parse_artist_overview(&data);
+    log::debug!(
+        "artist {artist_id} overview: {} play counts, avatar={}, {} related, saved={:?}",
+        o.playcounts.len(),
+        o.avatar_url.is_some(),
+        o.related.len(),
+        o.saved
+    );
+    Ok(o)
+}
+
+fn parse_artist_overview(data: &Value) -> ArtistOverview {
+    let Some(a) = data.get("artistUnion") else {
+        let keys: Vec<&str> = data.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+        log::warn!("artist overview: no artistUnion in data (keys {keys:?})");
+        return ArtistOverview::default();
+    };
+    let tops = a
+        .pointer("/discography/topTracks/items")
         .and_then(Value::as_array)
-        .cloned()
+        .map(Vec::as_slice)
         .unwrap_or_default();
-    let counts: HashMap<String, u64> = items
+    let playcounts: HashMap<String, u64> = tops
         .iter()
         .filter_map(|i| {
             let t = i.get("track")?;
-            let id = t
-                .get("uri")?
-                .as_str()?
-                .strip_prefix("spotify:track:")?
-                .to_owned();
+            let id = t.get("uri")?.as_str()?.strip_prefix("spotify:track:")?.to_owned();
             // Spotify sends the count as a string.
             let count = match t.get("playcount")? {
                 Value::String(s) => s.parse().ok()?,
@@ -280,27 +303,59 @@ pub async fn artist_playcounts(
             Some((id, count))
         })
         .collect();
-    log::debug!("artist {artist_id}: {} play counts", counts.len());
-    Ok(counts)
+    if playcounts.len() < tops.len() {
+        log::debug!("artist overview: {} of {} top tracks without a play count", tops.len() - playcounts.len(), tops.len());
+    }
+    let related_items = a
+        .pointer("/relatedContent/relatedArtists/items")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let related: Vec<ArtistInfo> = related_items.iter().filter_map(artist).collect();
+    if related.len() < related_items.len() {
+        log::warn!(
+            "artist overview: {} of {} related artists unparseable",
+            related_items.len() - related.len(),
+            related_items.len()
+        );
+    }
+    ArtistOverview {
+        playcounts,
+        avatar_url: largest_source(a.pointer("/visuals/avatarImage/sources")),
+        related,
+        saved: a.get("saved").and_then(Value::as_bool),
+    }
 }
 
-/// Albums + playlists for a search query (`searchDesktop`, like the web player's search page).
-pub async fn search_catalog(
-    session: &Session,
-    query: &str,
-    limit: u32,
-) -> Result<(Vec<AlbumInfo>, Vec<PlaylistInfo>), CoreError> {
+/// Albums, playlists and artists for a search query (`searchDesktop`, like the web player's
+/// search page).
+pub async fn search_catalog(session: &Session, query: &str, limit: u32) -> Result<CatalogSearch, CoreError> {
     let data = search_desktop(session, query, limit).await?;
-    let items = |path: &str| {
-        data.pointer(path)
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|i| i.get("data")).collect::<Vec<_>>())
-            .unwrap_or_default()
-    };
-    let albums: Vec<AlbumInfo> = items("/searchV2/albumsV2/items").into_iter().filter_map(album).collect();
-    let playlists: Vec<PlaylistInfo> = items("/searchV2/playlists/items").into_iter().filter_map(|p| playlist(p).map(|(p, _)| p)).collect();
-    log::debug!("search '{query}': {} albums, {} playlists", albums.len(), playlists.len());
-    Ok((albums, playlists))
+    let r = parse_search(&data);
+    log::debug!(
+        "search '{query}': {} albums, {} playlists, {} artists",
+        r.albums.len(),
+        r.playlists.len(),
+        r.artists.len()
+    );
+    Ok(r)
+}
+
+fn parse_search(data: &Value) -> CatalogSearch {
+    // Only `data` of the expected typename parses; others (NotFound, restricted) are counted.
+    fn parse<T>(data: &Value, kind: &str, path: &str, f: impl Fn(&Value) -> Option<T>) -> Vec<T> {
+        let items = data.pointer(path).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        let out: Vec<T> = items.iter().filter_map(|i| i.get("data")).filter_map(f).collect();
+        if out.len() < items.len() {
+            log::debug!("search: skipped {} of {} {kind} results (unparseable)", items.len() - out.len(), items.len());
+        }
+        out
+    }
+    CatalogSearch {
+        albums: parse(data, "album", "/searchV2/albumsV2/items", album),
+        playlists: parse(data, "playlist", "/searchV2/playlists/items", |p| playlist(p).map(|(p, _)| p)),
+        artists: parse(data, "artist", "/searchV2/artists/items", artist),
+    }
 }
 
 /// The user's Wrapped "Your Top Songs <year>" playlists, newest first. Spotify only finds them by
@@ -353,6 +408,15 @@ fn largest_source(sources: Option<&Value>) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Artist object as in search results and relatedArtists: uri, profile.name, visuals.avatarImage.
+fn artist(a: &Value) -> Option<ArtistInfo> {
+    Some(ArtistInfo {
+        id: a.get("uri")?.as_str()?.strip_prefix("spotify:artist:")?.to_owned(),
+        name: a.pointer("/profile/name")?.as_str()?.to_owned(),
+        image_url: largest_source(a.pointer("/visuals/avatarImage/sources")),
+    })
+}
+
 fn album(a: &Value) -> Option<AlbumInfo> {
     let id = a.get("uri")?.as_str()?.strip_prefix("spotify:album:")?.to_owned();
     let artist_refs: Vec<ArtistRef> = a
@@ -394,4 +458,53 @@ fn playlist(p: &Value) -> Option<(PlaylistInfo, String)> {
         length: 0,
     };
     Some((info, p.get("format").and_then(Value::as_str).unwrap_or("").to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Trimmed real responses (2026-11-30), personal fields removed.
+    const OVERVIEW: &str = include_str!("../testdata/artist_overview.json");
+    const SEARCH: &str = include_str!("../testdata/search_desktop.json");
+
+    #[test]
+    fn overview() {
+        let o = parse_artist_overview(&serde_json::from_str(OVERVIEW).unwrap());
+        assert_eq!(o.saved, Some(false));
+        assert_eq!(
+            o.avatar_url.as_deref(),
+            Some("https://i.scdn.co/image/ab6761610000e5eb2cb57b092374b2f975ee9adc")
+        );
+        assert_eq!(o.playcounts.len(), 2);
+        assert!(o.playcounts["5lRzWDEe7UuedU2QPsFg0K"] > 0);
+        // The third related entry has no uri: skipped (and logged).
+        assert_eq!(o.related.len(), 2);
+        assert_eq!(o.related[0].id, "4LG4Bs1Gadht7TCrMytQUO");
+        assert_eq!(o.related[0].name, "The Shins");
+        assert!(o.related[0].image_url.as_deref().unwrap().contains("e5eb"));
+    }
+
+    #[test]
+    fn overview_without_artist() {
+        let o = parse_artist_overview(&json!({ "artistUnion": null }));
+        assert!(o.related.is_empty() && o.avatar_url.is_none() && o.saved.is_none());
+    }
+
+    #[test]
+    fn search() {
+        let r = parse_search(&serde_json::from_str(SEARCH).unwrap());
+        assert_eq!(r.albums.len(), 1);
+        assert_eq!(r.playlists.len(), 1);
+        // NotFound wrapper skipped.
+        assert_eq!(r.artists.len(), 2);
+        assert_eq!(
+            r.artists[0],
+            ArtistInfo {
+                id: "0OdUWJ0sBjDrqHygGUXeCF".into(),
+                name: "Band of Horses".into(),
+                image_url: Some("https://i.scdn.co/image/ab6761610000e5eb2cb57b092374b2f975ee9adc".into()),
+            }
+        );
+    }
 }

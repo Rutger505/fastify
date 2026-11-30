@@ -6,6 +6,7 @@
 //!   fastify-probe <data-dir> artist|album|lyrics <id>
 //!   fastify-probe <data-dir> plcreate <name> | plrename <playlist> <name> | pladd <playlist> <track> | plrm <playlist> <track> <occurrence> | plrmall <playlist> <track> | plhas <pl1,pl2,..> <track>
 //!   fastify-probe <data-dir> like|unlike <track> | prefetch <track>
+//!   fastify-probe <data-dir> follow|unfollow <artist> | following   # followed artists (collection2 "artist")
 //!   fastify-probe <data-dir> cache [clear|<limit MB>]  # audio cache stats / clear / set limit (probe starts at 512 MB)
 //!   fastify-probe <data-dir> target <name> [secs] [track]  # act as a Connect player, print commands
 //!     (PROBE_NO_ACTIVATE=1: refuse loads/resumes, never becomes the active device)
@@ -114,7 +115,7 @@ async fn main() {
         "run" => run(core).await,
         "jam" => jam(core, &args[3..]).await,
         "meta" => {
-            // meta track|album <base62 id>: raw /metadata/4 protobuf as JSON (files, dates, label, restrictions).
+            // meta track|album|artist <base62 id>: raw /metadata/4 protobuf as JSON (files, dates, label, restrictions).
             use protobuf::Message;
             let (kind, id) = (args[3].as_str(), args[4].as_str());
             const B62: &str = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -123,6 +124,7 @@ async fn main() {
             let json = match kind {
                 "track" => protobuf_json_mapping::print_to_string(&librespot_protocol::metadata::Track::parse_from_bytes(&bytes).expect("parse")),
                 "album" => protobuf_json_mapping::print_to_string(&librespot_protocol::metadata::Album::parse_from_bytes(&bytes).expect("parse")),
+                "artist" => protobuf_json_mapping::print_to_string(&librespot_protocol::metadata::Artist::parse_from_bytes(&bytes).expect("parse")),
                 other => panic!("unknown kind {other}"),
             };
             println!("{}", json.expect("json"));
@@ -141,6 +143,7 @@ async fn main() {
                 Ok(r) => {
                     for a in r.albums { println!("album {} {} - {} [{} {:?}] {:?}", a.id, a.name, a.artists, a.album_type, a.year, a.image_url) }
                     for p in r.playlists { println!("playlist {} {} by {} {:?}", p.id, p.name, p.owner, p.image_url) }
+                    for a in r.artists { println!("artist {} {} {:?}", a.id, a.name, a.image_url) }
                 }
                 Err(e) => println!("ERR {e}"),
             }
@@ -160,7 +163,8 @@ async fn main() {
             let id = args.get(3).expect("artist id").clone();
             match core.clone().artist(id).await {
                 Ok(a) => {
-                    println!("{} img={:?}", a.name, a.image_url);
+                    println!("{} img={:?} followed={}", a.name, a.image_url, a.followed);
+                    println!("related ({}): {:?}", a.related.len(), a.related.iter().take(6).map(|r| format!("{} {} img={}", r.id, r.name, r.image_url.is_some())).collect::<Vec<_>>());
                     println!("bio: {:?}", a.biography.map(|b| b.chars().take(120).collect::<String>()));
                     println!("top: {}", tracks(&a.top_tracks));
                     println!("top ids: {}", a.top_tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>().join(" "));
@@ -186,6 +190,15 @@ async fn main() {
         "plrmall" => println!("{:?}", core.clone().playlist_remove_all(args[3].clone(), args[4].clone()).await.map_err(|e| e.to_string())),
         "plhas" => println!("{:?}", core.clone().playlists_containing(args[3].split(',').map(String::from).collect(), args[4].clone()).await.map_err(|e| e.to_string())),
         "plrm" => println!("{:?}", core.clone().playlist_remove(args[3].clone(), args[4].clone(), args[5].parse().unwrap()).await.map_err(|e| e.to_string())),
+        "follow" | "unfollow" => {
+            let id = args[3].clone();
+            let r = if cmd == "follow" { core.clone().follow_artist(id).await } else { core.clone().unfollow_artist(id).await };
+            println!("{:?}", r.map_err(|e| e.to_string()));
+        }
+        "following" => match core.clone().followed_artist_ids().await {
+            Ok(ids) => println!("{} followed: {}", ids.len(), ids.join(" ")),
+            Err(e) => println!("ERR {e}"),
+        },
         "like" | "unlike" => println!("{:?}", core.clone().set_liked(vec![args[3].clone()], cmd == "like").await.map_err(|e| e.to_string())),
         "prefetch" => {
             let t = Instant::now();

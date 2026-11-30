@@ -1,0 +1,129 @@
+{
+ "artistUnion": {
+  "__typename": "Artist",
+  "id": "0OdUWJ0sBjDrqHygGUXeCF",
+  "uri": "spotify:artist:0OdUWJ0sBjDrqHygGUXeCF",
+  "saved": false,
+  "profile": {
+   "name": "Band of Horses"
+  },
+  "visuals": {
+   "avatarImage": {
+    "extractedColors": {
+     "colorRaw": {
+      "hex": "#535353"
+     }
+    },
+    "sources": [
+     {
+      "height": 640,
+      "url": "https://i.scdn.co/image/ab6761610000e5eb2cb57b092374b2f975ee9adc",
+      "width": 640
+     },
+     {
+      "height": 160,
+      "url": "https://i.scdn.co/image/ab6761610000f1782cb57b092374b2f975ee9adc",
+      "width": 160
+     },
+     {
+      "height": 320,
+      "url": "https://i.scdn.co/image/ab676161000051742cb57b092374b2f975ee9adc",
+      "width": 320
+     }
+    ]
+   }
+  },
+  "discography": {
+   "topTracks": {
+    "items": [
+     {
+      "uid": "9c2dbd0687a86efd54d8",
+      "track": {
+       "uri": "spotify:track:5lRzWDEe7UuedU2QPsFg0K",
+       "name": "The Funeral",
+       "playcount": "499226135"
+      }
+     },
+     {
+      "uid": "088aab106450c01863d0",
+      "track": {
+       "uri": "spotify:track:2IvNxLl01CTAfCOA103Tgx",
+       "name": "No One's Gonna Love You",
+       "playcount": "139406551"
+      }
+     }
+    ]
+   }
+  },
+  "relatedContent": {
+   "relatedArtists": {
+    "totalCount": 40,
+    "items": [
+     {
+      "id": "4LG4Bs1Gadht7TCrMytQUO",
+      "profile": {
+       "name": "The Shins"
+      },
+      "uri": "spotify:artist:4LG4Bs1Gadht7TCrMytQUO",
+      "visuals": {
+       "avatarImage": {
+        "sources": [
+         {
+          "height": 640,
+          "url": "https://i.scdn.co/image/ab6761610000e5eb6c87e9e995eedad42e73dcc4",
+          "width": 640
+         },
+         {
+          "height": 160,
+          "url": "https://i.scdn.co/image/ab6761610000f1786c87e9e995eedad42e73dcc4",
+          "width": 160
+         },
+         {
+          "height": 320,
+          "url": "https://i.scdn.co/image/ab676161000051746c87e9e995eedad42e73dcc4",
+          "width": 320
+         }
+        ]
+       }
+      }
+     },
+     {
+      "id": "1og8fy01lbguVA5plZZRtd",
+      "profile": {
+       "name": "James Mercer"
+      },
+      "uri": "spotify:artist:1og8fy01lbguVA5plZZRtd",
+      "visuals": {
+       "avatarImage": {
+        "sources": [
+         {
+          "height": 640,
+          "url": "https://i.scdn.co/image/ab6761610000e5eb6e130397ba6cdab0ca1449c8",
+          "width": 640
+         },
+         {
+          "height": 160,
+          "url": "https://i.scdn.co/image/ab6761610000f1786e130397ba6cdab0ca1449c8",
+          "width": 160
+         },
+         {
+          "height": 320,
+          "url": "https://i.scdn.co/image/ab676161000051746e130397ba6cdab0ca1449c8",
+          "width": 320
+         }
+        ]
+       }
+      }
+     },
+     {
+      "id": "x",
+      "profile": {
+       "name": "Broken"
+      },
+      "visuals": null
+     }
+    ]
+   }
+  }
+ }
+}

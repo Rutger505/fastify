@@ -1,4 +1,5 @@
-//! Library writes: playlist add/remove (playlist4 ListChanges) and Liked Songs (collection2v2).
+//! Library writes: playlist add/remove (playlist4 ListChanges), Liked Songs and followed artists
+//! (collection2v2).
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -290,10 +291,10 @@ pub async fn playlist_remove(
 
 /// WriteRequest { username = 1; set = 2; repeated CollectionItem items = 3 },
 /// CollectionItem { uri = 1; added_at = 2; is_removed = 3 }
-fn encode_write_request(username: &str, uris: &[String], removed: bool) -> Vec<u8> {
+fn encode_write_request(username: &str, set: &str, uris: &[String], removed: bool) -> Vec<u8> {
     let mut b = Vec::new();
     put_str(&mut b, 1, username);
-    put_str(&mut b, 2, "collection");
+    put_str(&mut b, 2, set);
     let now = now_secs();
     for uri in uris {
         let mut item = Vec::new();
@@ -311,17 +312,15 @@ fn encode_write_request(username: &str, uris: &[String], removed: bool) -> Vec<u
     b
 }
 
-/// Add tracks to (or remove them from) Liked Songs.
-pub async fn set_liked(
+/// Add uris to (or remove them from) a collection2 set: "collection" (Liked Songs, saved
+/// albums), "artist" (followed artists).
+async fn collection_write(
     session: &Session,
-    track_ids: &[String],
-    liked: bool,
+    set: &str,
+    uris: &[String],
+    removed: bool,
 ) -> Result<(), CoreError> {
-    let uris: Vec<String> = track_ids
-        .iter()
-        .map(|id| format!("spotify:track:{id}"))
-        .collect();
-    let body = encode_write_request(&session.username(), &uris, !liked);
+    let body = encode_write_request(&session.username(), set, uris, removed);
     let mut headers = HeaderMap::new();
     let ct = HeaderValue::from_static("application/vnd.collection-v2.spotify.proto");
     headers.insert(header::CONTENT_TYPE, ct.clone());
@@ -335,6 +334,32 @@ pub async fn set_liked(
             Some(&body),
         )
         .await?;
+    Ok(())
+}
+
+/// Add tracks to (or remove them from) Liked Songs.
+pub async fn set_liked(
+    session: &Session,
+    track_ids: &[String],
+    liked: bool,
+) -> Result<(), CoreError> {
+    let uris: Vec<String> = track_ids
+        .iter()
+        .map(|id| format!("spotify:track:{id}"))
+        .collect();
+    collection_write(session, "collection", &uris, !liked).await?;
     log::info!("liked={liked} for {} tracks", uris.len());
+    Ok(())
+}
+
+/// Follow or unfollow an artist (collection2 set "artist", the list new releases come from).
+pub async fn set_followed(session: &Session, artist_id: &str, followed: bool) -> Result<(), CoreError> {
+    let id = parse_id(artist_id)?.to_base62().map_err(CoreError::from)?;
+    let uri = format!("spotify:artist:{id}");
+    if let Err(e) = collection_write(session, "artist", std::slice::from_ref(&uri), !followed).await {
+        log::warn!("follow artist {id} (followed={followed}) failed: {e}");
+        return Err(e);
+    }
+    log::info!("followed={followed} for artist {id}");
     Ok(())
 }
