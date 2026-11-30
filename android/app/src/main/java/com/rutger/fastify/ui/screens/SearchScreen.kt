@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -70,12 +71,15 @@ fun SearchScreen() {
 
     // Double-tap on Search: clear the field and focus it for a fresh query; not when returning from a page opened here.
     val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
     var handledTick by rememberSaveable { mutableStateOf(-1) }
     LaunchedEffect(nav.searchFocusTick) {
         if (nav.searchFocusTick != handledTick) {
             handledTick = nav.searchFocusTick
             if (nav.searchFocusTick > 0) vm.query.value = ""
             runCatching { focus.requestFocus() }
+            // requestFocus is a no-op when the field kept focus after the keyboard was closed (back).
+            if (nav.searchFocusTick > 0) keyboard?.show()
         }
     }
 
