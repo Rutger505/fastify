@@ -105,7 +105,7 @@ class Navigator(private val nav: NavHostController) {
     fun openDiagnostics() = nav.navigate("diagnostics")
     fun back() = nav.popBackStack()
 
-    /** Bumped on a Search tab double-tap; SearchScreen focuses its field when it changes. */
+    /** Bumped on a Search tab double-tap; SearchScreen clears + focuses its field when it changes. */
     var searchFocusTick by mutableIntStateOf(0)
         internal set
 

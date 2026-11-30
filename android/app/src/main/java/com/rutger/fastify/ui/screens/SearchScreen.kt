@@ -68,12 +68,13 @@ fun SearchScreen() {
     // Save the query once it led somewhere: keyboard search or tapping a result.
     val saveQuery = { c.searchHistory.record(query) }
 
-    // Focus only after a double-tap on Search, not when returning from a page opened here.
+    // Double-tap on Search: clear the field and focus it for a fresh query; not when returning from a page opened here.
     val focus = remember { FocusRequester() }
     var handledTick by rememberSaveable { mutableStateOf(-1) }
     LaunchedEffect(nav.searchFocusTick) {
         if (nav.searchFocusTick != handledTick) {
             handledTick = nav.searchFocusTick
+            if (nav.searchFocusTick > 0) vm.query.value = ""
             runCatching { focus.requestFocus() }
         }
     }
