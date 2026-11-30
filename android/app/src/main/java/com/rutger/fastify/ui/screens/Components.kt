@@ -11,7 +11,14 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.platform.LocalContext
+import com.rutger.fastify.container
+import com.rutger.fastify.diag.AppLog
+import kotlinx.coroutines.CancellationException
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -246,6 +253,29 @@ private fun TrackRowContent(
     }
 }
 
+/**
+ * 2x2 cover urls for playlist [c]: cached ones on the first frame, otherwise fetched while this
+ * composable is on screen (off-screen rows don't queue, so visible playlists go first).
+ */
+@Composable
+fun rememberPlaylistArtwork(c: Collection): List<String?>? {
+    val library = LocalContext.current.container.library
+    val live by library.playlistArtwork.collectAsStateWithLifecycle()
+    val cached = remember(c.id) { library.cachedPlaylistArtwork(c) }
+    val images = live[c.id] ?: cached
+    LaunchedEffect(c.id) {
+        if (images != null) return@LaunchedEffect
+        try {
+            library.loadPlaylistArtwork(c)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.w("Library", "playlist cover ${c.id} failed: ${e.message}", repeated = true)
+        }
+    }
+    return images
+}
+
 @Composable
 fun PlaylistArtwork(images: List<String?>, size: Dp, fallback: String?) {
     if (images.isEmpty()) {
@@ -285,7 +315,8 @@ fun PlaylistArtwork(images: List<String?>, size: Dp, fallback: String?) {
 fun CollectionRow(
     c: Collection,
     downloaded: Boolean = false,
-    playlistArtwork: List<String?>? = null,
+    /** Own playlists: 2x2 cover mosaic from their first tracks instead of Spotify's image. */
+    mosaic: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
@@ -294,8 +325,8 @@ fun CollectionRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (c.kind == CollectionKind.PLAYLIST && playlistArtwork != null) {
-            PlaylistArtwork(playlistArtwork, 56.dp, c.imageUrl)
+        if (mosaic && c.kind == CollectionKind.PLAYLIST) {
+            PlaylistArtwork(rememberPlaylistArtwork(c).orEmpty(), 56.dp, c.imageUrl)
         } else {
             Artwork(c.imageUrl, 56.dp, liked = c.kind == CollectionKind.LIKED)
         }

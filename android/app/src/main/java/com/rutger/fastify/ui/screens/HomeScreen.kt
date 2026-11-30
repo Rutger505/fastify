@@ -52,19 +52,6 @@ fun HomeScreen() {
     val pinned by c.downloads.collections.collectAsStateWithLifecycle()
     val pinnedKeys = pinned.map { it.cacheKey }.toSet()
     val home = state.data
-    var playlistArtwork by remember { mutableStateOf<Map<String, List<String?>>>(emptyMap()) }
-    LaunchedEffect(home?.playlists) {
-        val playlists = home?.playlists.orEmpty()
-        playlistArtwork = playlists.mapNotNull { playlist ->
-            c.library.cachedPlaylistArtwork(playlist)?.let { playlist.id to it }
-        }.toMap()
-        playlists.forEach { playlist ->
-            if (playlist.id !in playlistArtwork) {
-                runCatching { c.library.playlistArtwork(playlist) }
-                    .onSuccess { images -> playlistArtwork = playlistArtwork + (playlist.id to images) }
-            }
-        }
-    }
 
     PullToRefreshBox(
         isRefreshing = state.refreshing && home != null,
@@ -135,7 +122,7 @@ fun HomeScreen() {
                 CollectionRow(
                     playlist,
                     downloaded = playlist.cacheKey in pinnedKeys,
-                    playlistArtwork = playlistArtwork[playlist.id] ?: emptyList(),
+                    mosaic = true,
                 ) { nav.openCollection(playlist) }
             }
             if (home.topSongs.isNotEmpty()) {

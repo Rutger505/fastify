@@ -16,6 +16,9 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
@@ -57,16 +60,32 @@ class LibraryRepository(
 
     fun cachedTracks(c: Collection): List<Track>? = store.read(c.cacheKey, TRACKS)
 
-    fun cachedPlaylistArtwork(c: Collection): List<String?>? =
-        store.read(playlistArtworkKey(c), TRACKS)?.map { it.imageUrl }
+    private val _playlistArtwork = MutableStateFlow<Map<String, List<String?>>>(emptyMap())
 
-    /** First four album covers for playlist artwork. Loads only these tracks when no full snapshot exists. */
-    suspend fun playlistArtwork(c: Collection): List<String?> = withContext(Dispatchers.IO) {
-        val firstTracks = store.read(playlistArtworkKey(c), TRACKS)
-            ?: cachedTracks(c)?.take(4)
-            ?: timed("playlist cover ${c.id}") { core().playlistCoverTracks(c.id) }.map { it.toTrack() }
+    /** 2x2 cover urls fetched this process, by playlist id. Rows observe this for late arrivals. */
+    val playlistArtwork: StateFlow<Map<String, List<String?>>> = _playlistArtwork
+
+    /** Caps concurrent cover fetches; only composed (visible) rows wait for a permit. */
+    private val artworkPermits = Semaphore(ARTWORK_PARALLEL)
+
+    /** Cover urls from the artwork snapshot (memory after the first read), or null. */
+    fun cachedPlaylistArtwork(c: Collection): List<String?>? =
+        _playlistArtwork.value[c.id] ?: store.read(playlistArtworkKey(c), TRACKS)?.map { it.imageUrl }
+
+    /**
+     * First four album covers for playlist artwork: snapshot, else the cached track list, else only
+     * these four tracks from the network. Cancelled when the caller (a row) leaves the screen.
+     */
+    suspend fun loadPlaylistArtwork(c: Collection): List<String?> = withContext(Dispatchers.IO) {
+        cachedPlaylistArtwork(c)?.let { return@withContext it }
+        val firstTracks = cachedTracks(c)?.take(4)
+            ?: artworkPermits.withPermit {
+                timed("playlist cover ${c.id}") { core().playlistCoverTracks(c.id) }.map { it.toTrack() }
+            }
         store.write(playlistArtworkKey(c), TRACKS, firstTracks)
-        firstTracks.map { it.imageUrl }
+        val urls = firstTracks.map { it.imageUrl }
+        _playlistArtwork.update { it + (c.id to urls) }
+        urls
     }
 
     fun tracks(c: Collection): Flow<Loadable<List<Track>>> = swr(c.cacheKey, TRACKS) { fetchTracks(c) }
@@ -252,6 +271,7 @@ class LibraryRepository(
         private const val HOME = "home"
         private const val NEW_RELEASES = "new_releases"
         private const val NEW_RELEASE_DAYS = 60
+        private const val ARTWORK_PARALLEL = 4
         private val TRACKS = ListSerializer(Track.serializer())
         private fun playlistArtworkKey(c: Collection) = "playlist_artwork_${c.id}"
         private val COLLECTIONS = ListSerializer(Collection.serializer())

@@ -93,13 +93,7 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
     }
     val shownTracks = remember(shown) { shown.map { it.track } }
     val header = if (collection.kind == CollectionKind.ALBUM) remember(state.data) { c.library.albumHeader(collection.id) } else null
-    var playlistArtwork by remember(collection.cacheKey) { mutableStateOf(c.library.cachedPlaylistArtwork(collection)) }
-    LaunchedEffect(collection.cacheKey, tracks) {
-        if (collection.kind == CollectionKind.PLAYLIST && playlistArtwork == null) {
-            runCatching { c.library.playlistArtwork(collection) }
-                .onSuccess { playlistArtwork = it }
-        }
-    }
+    val playlistArtwork = if (collection.kind == CollectionKind.PLAYLIST) rememberPlaylistArtwork(collection) else null
     val coverImages = playlistArtwork ?: tracks.take(4).map { it.imageUrl }
 
     val listState = rememberLazyListState()
