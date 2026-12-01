@@ -4,7 +4,7 @@ Cache-first Spotify client for Android: Kotlin/Compose app (`android/`) + libres
 
 ## Rules
 
-- **Main only**: commit + push to main. No branches, PRs or worktrees.
+- **Merge to main**: no PRs, never commit on `main` itself: branch in a worktree `../fastify-<name>`, commit there, then in the main checkout `git pull --ff-only && git merge --no-ff <branch> && git push`.
 - **License GPL-3.0** (LICENSE); `rust/core/src/shazam/` is ported from SongRec (GPL-3.0).
 - **Errors**: show real errors in the UI (status, message), no polished copy.
 - **Logging**: follow README "Logging" (INFO one line per external event incl. play/skip source, loops `repeated = true`, periodic/per-attempt = DEBUG, no silent drops).
