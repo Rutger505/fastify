@@ -12,6 +12,7 @@ mod error;
 mod keystore;
 mod jam;
 mod library;
+mod normalisation;
 mod pathfinder;
 mod reconnect;
 mod shazam;
@@ -40,6 +41,7 @@ pub use connect::{
 };
 pub use error::CoreError;
 pub use jam::{JamInfo, JamMember, JamPreview};
+pub use normalisation::{NormalisationData, NormalisationGain, NormalisationLevel, is_album_context, normalisation_gain};
 
 /// A Jam push: read the Jam again. reason: Spotify's (YOU_WERE_KICKED, SESSION_DELETED, ...).
 #[derive(uniffi::Record, Clone, Debug)]

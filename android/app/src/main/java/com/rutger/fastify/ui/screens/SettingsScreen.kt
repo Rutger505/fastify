@@ -18,6 +18,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,6 +40,7 @@ import coil3.SingletonImageLoader
 import com.rutger.fastify.AppContainer
 import com.rutger.fastify.container
 import com.rutger.fastify.core.AudioCacheStats
+import com.rutger.fastify.core.NormalisationLevel
 import com.rutger.fastify.data.AudioCacheSettings
 import com.rutger.fastify.diag.AppLog
 import java.util.Locale
@@ -150,6 +152,8 @@ fun SettingsScreen(onBack: () -> Unit) {
                 onClear = vm::clearCovers,
             )
 
+            NormalisationSection(c)
+
             SectionHeader("Audio cache limit")
             Text(
                 "Played tracks stay cached; beyond the limit the least recently played go first. Android may also clear it when storage runs low.",
@@ -175,6 +179,49 @@ fun SettingsScreen(onBack: () -> Unit) {
             }
         }
     }
+}
+
+/** Volume normalisation: on/off + level. Applies from the next audio buffer, no restart. */
+@Composable
+private fun NormalisationSection(c: AppContainer) {
+    val settings = c.normalisation.settings
+    val value by settings.value.collectAsStateWithLifecycle()
+    SectionHeader("Playback")
+    Row(
+        Modifier.fillMaxWidth()
+            .selectable(value.enabled, role = Role.Switch) { settings.set(enabled = !value.enabled) }
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Normalize volume", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                "Same loudness for every track (album gain when playing an album). Loud may be limited by a track's peak.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = value.enabled, onCheckedChange = null, modifier = Modifier.padding(start = 12.dp))
+    }
+    Column(Modifier.selectableGroup().padding(vertical = 4.dp)) {
+        for (level in NormalisationLevel.entries) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .selectable(value.level == level, enabled = value.enabled, role = Role.RadioButton) { settings.set(level = level) }
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected = value.level == level, onClick = null, enabled = value.enabled)
+                Text(level.label(), modifier = Modifier.padding(start = 12.dp))
+            }
+        }
+    }
+}
+
+private fun NormalisationLevel.label() = when (this) {
+    NormalisationLevel.QUIET -> "Quiet (−5 dB)"
+    NormalisationLevel.NORMAL -> "Normal (default)"
+    NormalisationLevel.LOUD -> "Loud (+3 dB)"
 }
 
 /** One cache kind: size line + a clear button that needs a second tap within 3 s. */

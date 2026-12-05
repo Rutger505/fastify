@@ -5,6 +5,7 @@ use librespot_audio::{AudioDecrypt, AudioFile};
 use librespot_core::audio_key::AudioKey;
 
 use crate::CoreError;
+use crate::normalisation::NormalisationData;
 
 /// Spotify prefixes Ogg files with a 0xa7-byte header; the real Ogg stream starts after it.
 const SPOTIFY_OGG_HEADER_END: u64 = 0xa7;
@@ -44,6 +45,16 @@ impl TrackStream {
     /// Whether this stream is served entirely from disk.
     pub fn is_cached(&self) -> bool {
         self.cached
+    }
+
+    /// Volume normalisation data from the Spotify header (before the Ogg stream). Cached files
+    /// keep the whole file, header included. None: values not usable (non-finite). Blocks until
+    /// the first bytes are there when streaming.
+    pub fn normalisation(&self) -> Result<Option<NormalisationData>, CoreError> {
+        let mut inner = self.inner.lock().map_err(CoreError::other)?;
+        let data = NormalisationData::read_from(&mut *inner)?;
+        log::debug!("normalisation header (cached {}): {data:?}", self.cached);
+        Ok(data)
     }
 
     /// Read up to `max` bytes at `offset` (relative to the Ogg stream). Empty result = end.

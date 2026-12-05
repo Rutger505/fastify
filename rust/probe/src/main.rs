@@ -7,6 +7,7 @@
 //!   fastify-probe <data-dir> plcreate <name> | plrename <playlist> <name> | pladd <playlist> <track> | plrm <playlist> <track> <occurrence> | plrmall <playlist> <track> | plhas <pl1,pl2,..> <track>
 //!   fastify-probe <data-dir> like|unlike <track> | prefetch <track>
 //!   fastify-probe <data-dir> follow|unfollow <artist> | following   # followed artists (collection2 "artist")
+//!   fastify-probe <data-dir> norm <track>...  # normalisation header (cached or streamed) + gains per level
 //!   fastify-probe <data-dir> cache [clear|<limit MB>]  # audio cache stats / clear / set limit (probe starts at 512 MB)
 //!   fastify-probe <data-dir> target <name> [secs] [track]  # act as a Connect player, print commands
 //!     (PROBE_NO_ACTIVATE=1: refuse loads/resumes, never becomes the active device)
@@ -205,6 +206,26 @@ async fn main() {
             let r = core.clone().prefetch(args[3].clone()).await.map_err(|e| e.to_string());
             println!("{r:?} in {} ms; cached={} {:?}", t.elapsed().as_millis(), core.is_track_cached(args[3].clone()), core.audio_cache_stats());
         }
+        "norm" => for id in &args[3..] {
+            let cached = core.is_track_cached(id.clone());
+            let c = core.clone();
+            let id2 = id.clone();
+            let r = tokio::task::spawn_blocking(move || c.open_track(id2).and_then(|s| s.normalisation()))
+                .await
+                .expect("join");
+            match r {
+                Ok(Some(d)) => {
+                    let g = |album, level| fastify_core::normalisation_gain(d, album, level);
+                    use fastify_core::NormalisationLevel::*;
+                    println!(
+                        "{id} cached={cached} {d:?}\n  track: quiet {:?}\n         normal {:?}\n         loud {:?}\n  album normal {:?}",
+                        g(false, Quiet), g(false, Normal), g(false, Loud), g(true, Normal),
+                    );
+                }
+                Ok(None) => println!("{id} cached={cached} header values not finite"),
+                Err(e) => println!("{id} ERR {e}"),
+            }
+        },
         "cache" => match args.get(3).map(String::as_str) {
             None => println!("{:?}", core.audio_cache_stats()),
             Some("clear") => println!("{:?}", core.clear_audio_cache().map_err(|e| e.to_string())),
