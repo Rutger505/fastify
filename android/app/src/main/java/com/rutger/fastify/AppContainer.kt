@@ -52,7 +52,7 @@ class AppContainer(val app: Application) {
             .build()
     }
 
-    val auth by lazy { AuthManager(app, { http }, { core }) }
+    val auth by lazy { AuthManager(app, { http }, { core }, foreground, NetworkLog.state) }
     val history by lazy { PlayHistory(File(app.filesDir, "history.json")) }
     val searchHistory by lazy { SearchHistory(File(app.filesDir, "search_history.json")) }
     val shazamHistory by lazy { ShazamHistory(File(app.filesDir, "shazam_history.json"), File(app.filesDir, "shazam_seen")) }
