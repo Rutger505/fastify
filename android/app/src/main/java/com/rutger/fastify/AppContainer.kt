@@ -7,6 +7,7 @@ import com.rutger.fastify.auth.AuthManager
 import com.rutger.fastify.core.FastifyCore
 import com.rutger.fastify.data.AudioCacheSettings
 import com.rutger.fastify.data.LibraryRepository
+import com.rutger.fastify.data.NormalisationSettings
 import com.rutger.fastify.data.SnapshotStore
 import com.rutger.fastify.data.Unplayable
 import com.rutger.fastify.data.PlayHistory
@@ -14,6 +15,7 @@ import com.rutger.fastify.data.SearchHistory
 import com.rutger.fastify.data.ShazamHistory
 import com.rutger.fastify.playback.ConnectRemote
 import com.rutger.fastify.playback.JamController
+import com.rutger.fastify.playback.Normalisation
 import com.rutger.fastify.playback.PlayerConnection
 import com.rutger.fastify.playback.Prefetcher
 import com.rutger.fastify.playback.QueueStore
@@ -61,7 +63,8 @@ class AppContainer(val app: Application) {
     val queueStore by lazy { QueueStore(File(app.filesDir, "queue.json")) }
     val shuffle by lazy { ShuffleStore(app.getSharedPreferences("shuffle", android.content.Context.MODE_PRIVATE)) }
     val unplayable by lazy { Unplayable(app.getSharedPreferences("unplayable", android.content.Context.MODE_PRIVATE)) }
-    val streams by lazy { StreamPool(unplayable) { core } }
+    val streams by lazy { StreamPool(unplayable, normalisation) { core } }
+    val normalisation by lazy { Normalisation(NormalisationSettings(app)) }
     val prefetcher by lazy { Prefetcher(scope, unplayable) { core } }
     val remote: ConnectRemote by lazy { ConnectRemote({ core }, { player.localState.value }) }
     val contextTitles by lazy { ContextTitles(app.getSharedPreferences("context_titles", android.content.Context.MODE_PRIVATE)) }
