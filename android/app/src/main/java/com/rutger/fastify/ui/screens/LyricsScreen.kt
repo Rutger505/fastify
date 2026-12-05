@@ -1,6 +1,7 @@
 package com.rutger.fastify.ui.screens
 
 import com.rutger.fastify.ui.fastScrollToItem
+import com.rutger.fastify.ui.KeepScreenOn
 import com.rutger.fastify.ui.fast
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
@@ -54,6 +55,7 @@ internal sealed interface LyricsState {
 /** Full-screen lyrics for the current track. Synced lyrics follow playback; tap a line to seek. */
 @Composable
 fun LyricsScreen(onClose: () -> Unit) {
+    KeepScreenOn("lyrics")
     val c = LocalContext.current.container
     val player = c.player
     val playerState by player.state.collectAsStateWithLifecycle()

@@ -1,5 +1,6 @@
 package com.rutger.fastify.ui.screens
 
+import com.rutger.fastify.ui.KeepScreenOn
 import com.rutger.fastify.ui.fast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animate
@@ -322,6 +323,7 @@ private fun contextArtistId(uri: String?): String? = uri?.takeIf { it.startsWith
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlayerScreen(onClose: () -> Unit) {
+    KeepScreenOn("player")
     val c = LocalContext.current.container
     val player = c.player
     val nav = LocalNavigator.current
