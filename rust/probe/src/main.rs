@@ -222,7 +222,7 @@ async fn main() {
             Err(e) => println!("ERR {e}"),
         },
         "playlists" => match core.clone().playlists().await {
-            Ok(p) => for x in p { println!("{} {} owner={} len={}", x.id, x.name, x.owner, x.length) },
+            Ok(p) => for x in p { println!("{} {} owner={} name={:?} len={}", x.id, x.name, x.owner, x.owner_name, x.length) },
             Err(e) => println!("ERR {e}"),
         },
         "pltracks" => match core.clone().playlist_tracks(args[3].clone()).await {

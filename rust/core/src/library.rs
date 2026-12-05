@@ -48,7 +48,7 @@ pub struct PlaylistInfo {
     pub name: String,
     /// Owner's username (decides editability).
     pub owner: String,
-    /// Owner's display name when known (search), else empty: show `owner`.
+    /// Owner's display name (profile nickname) when known, else empty: show `owner`.
     pub owner_name: String,
     pub image_url: Option<String>,
     pub length: u32,
@@ -300,7 +300,87 @@ pub async fn rootlist(session: &Session) -> Result<Vec<PlaylistInfo>, CoreError>
         from += n;
     }
     log::debug!("rootlist: {} playlists", out.len());
+    let owners: HashSet<&str> = out.iter().map(|p| p.owner.as_str()).collect();
+    let names = display_names(session, owners.into_iter()).await;
+    for p in &mut out {
+        if let Some(name) = names.get(&p.owner) {
+            p.owner_name = name.clone();
+        }
+    }
     Ok(out)
+}
+
+/// Display names fetched this process, by username.
+fn display_name_cache() -> &'static std::sync::Mutex<HashMap<String, String>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, String>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// `name` from a user-profile-view response; None when missing or empty.
+fn profile_display_name(json: &[u8]) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_slice(json).ok()?;
+    let name = v.get("name")?.as_str()?.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// Display names (profile nickname) for usernames, fetched in parallel and cached for the
+/// process. Failures are logged and left out (callers fall back to the username), and retried
+/// on the next call.
+pub async fn display_names<'a>(
+    session: &Session,
+    usernames: impl Iterator<Item = &'a str>,
+) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let mut set = tokio::task::JoinSet::new();
+    for user in usernames.filter(|u| !u.is_empty()) {
+        if let Some(name) = display_name_cache().lock().unwrap().get(user) {
+            out.insert(user.to_owned(), name.clone());
+            continue;
+        }
+        let (session, user) = (session.clone(), user.to_owned());
+        set.spawn(async move {
+            let r = session
+                .spclient()
+                .get_user_profile(&user, Some(0), Some(0))
+                .await;
+            (user, r)
+        });
+    }
+    let (mut fetched, mut failed) = (0, 0);
+    while let Some(joined) = set.join_next().await {
+        let (user, r) = match joined {
+            Ok(v) => v,
+            Err(e) => {
+                log::warn!("display name task: {e}");
+                failed += 1;
+                continue;
+            }
+        };
+        match r.map(|b| profile_display_name(&b)) {
+            Ok(Some(name)) => {
+                log::debug!("display name {user} -> {name}");
+                display_name_cache()
+                    .lock()
+                    .unwrap()
+                    .insert(user.clone(), name.clone());
+                out.insert(user, name);
+                fetched += 1;
+            }
+            Ok(None) => {
+                log::warn!("display name of {user}: profile has no name");
+                failed += 1;
+            }
+            Err(e) => {
+                log::warn!("display name of {user}: {e}");
+                failed += 1;
+            }
+        }
+    }
+    if fetched + failed > 0 {
+        log::info!("display names: fetched {fetched}, failed {failed}");
+    }
+    out
 }
 
 pub async fn playlist_tracks(session: &Session, id: &str) -> Result<Vec<TrackInfo>, CoreError> {
@@ -736,6 +816,15 @@ fn decode_page_response(data: &[u8]) -> Result<(Vec<CollectionItem>, String), St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_name() {
+        let json = br#"{"uri":"spotify:user:rutger.pronk14","name":"Rutger007","followers_count":8}"#;
+        assert_eq!(profile_display_name(json).as_deref(), Some("Rutger007"));
+        assert_eq!(profile_display_name(br#"{"uri":"spotify:user:x","name":" "}"#), None);
+        assert_eq!(profile_display_name(br#"{"uri":"spotify:user:x"}"#), None);
+        assert_eq!(profile_display_name(b"not json"), None);
+    }
 
     #[test]
     fn page_roundtrip() {

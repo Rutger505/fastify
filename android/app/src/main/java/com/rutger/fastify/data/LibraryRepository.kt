@@ -249,7 +249,7 @@ class LibraryRepository(
         val r = timed("catalog search '$query'") { core().searchCatalog(query) }
         return SearchResults(
             albums = r.albums.map { it.toCollection(showArtists = true) }.distinctBy { it.id },
-            playlists = r.playlists.map { it.toCollection() }.distinctBy { it.id },
+            playlists = r.playlists.map { it.toCollection(showOwner = true) }.distinctBy { it.id },
             artists = r.artists.map { it.toArtistItem() }.distinctBy { it.id },
         )
     }
@@ -368,7 +368,9 @@ class LibraryRepository(
             throw e
         }
         AppLog.i("Library", "create playlist $id from $source: ok in ${System.currentTimeMillis() - start} ms")
-        val playlist = Collection(CollectionKind.PLAYLIST, id, name, username?.let { "By $it" }.orEmpty(), null, owner = username)
+        // Display name from another own playlist in the snapshot (the core fetched it); the next home fetch fills it anyway.
+        val ownerName = cachedHome()?.playlists?.firstOrNull { it.owner == username }?.ownerName
+        val playlist = Collection(CollectionKind.PLAYLIST, id, name, "", null, owner = username, ownerName = ownerName)
         updateHome { it.copy(playlists = listOf(playlist) + it.playlists.filter { p -> p.id != id }) }
         playlist
     }
@@ -493,16 +495,20 @@ fun TrackInfo.toTrack() = Track(
 
 fun ArtistInfo.toArtistItem() = ArtistItem(id, name, imageUrl)
 
-/** "By <owner> • N songs"; search results don't know the length. */
-fun PlaylistInfo.toCollection() = Collection(
+/** Subtitle "N songs" (home, like Spotify: no owner) or "By <owner> • N songs" ([showOwner], search); search results don't know the length. */
+fun PlaylistInfo.toCollection(showOwner: Boolean = false) = Collection(
     CollectionKind.PLAYLIST, id, name.ifEmpty { "Untitled" },
     listOfNotNull(
-        (ownerName.ifEmpty { owner }).takeIf(String::isNotEmpty)?.let { "By $it" },
+        ownerLabel().takeIf { showOwner }?.let { "By $it" },
         length.takeIf { it > 0u }?.let { "$it songs" },
     ).joinToString(" • "),
     imageUrl,
     owner = owner.takeIf(String::isNotEmpty),
+    ownerName = ownerLabel(),
 )
+
+/** Display name, else username (profile lookup failed); null when neither is known. */
+private fun PlaylistInfo.ownerLabel(): String? = ownerName.ifEmpty { owner }.takeIf(String::isNotEmpty)
 
 private val typeLabels = mapOf("album" to "Album", "single" to "Single", "ep" to "EP", "compilation" to "Compilation")
 
