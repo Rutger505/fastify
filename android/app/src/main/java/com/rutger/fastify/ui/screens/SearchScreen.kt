@@ -89,7 +89,12 @@ fun SearchScreen() {
             placeholder = { Text("What do you want to listen to?") },
             leadingIcon = { Icon(Icons.Default.Search, null) },
             trailingIcon = {
-                if (query.isNotEmpty()) IconButton(onClick = { vm.query.value = "" }) { Icon(Icons.Default.Clear, "Clear") }
+                if (query.isNotEmpty()) IconButton(onClick = {
+                    vm.query.value = ""
+                    // Refocus for a new query; show() covers a field that kept focus with the keyboard closed.
+                    runCatching { focus.requestFocus() }
+                    keyboard?.show()
+                }) { Icon(Icons.Default.Clear, "Clear") }
             },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
