@@ -281,6 +281,11 @@ fun contextTitle(c: com.rutger.fastify.AppContainer, uri: String?, track: com.ru
     uri ?: return album
     if (uri.endsWith(":collection") || uri == "spotify:collection:tracks") return com.rutger.fastify.data.Collection.Liked.title
     c.contextTitles.get(uri)?.let { return it }
+    // Started elsewhere (Spotify desktop over Connect): no stored title.
+    com.rutger.fastify.data.Collection.artistLikedId(uri)?.let { artistId ->
+        val name = c.library.cachedArtist(artistId)?.name ?: track?.artistRefs?.firstOrNull { it.id == artistId }?.name
+        return listOfNotNull(com.rutger.fastify.data.Collection.Liked.title, name).joinToString(" • ")
+    }
     val id = uri.substringAfterLast(':')
     if (uri.startsWith("spotify:album:") && track?.albumId == id) return album
     if (uri.startsWith("spotify:artist:")) track?.artistRefs?.firstOrNull { it.id == id }?.let { return it.name }
@@ -296,6 +301,10 @@ fun contextTitle(c: com.rutger.fastify.AppContainer, uri: String?, track: com.ru
 fun contextCollection(c: com.rutger.fastify.AppContainer, uri: String?, track: com.rutger.fastify.data.Track?): com.rutger.fastify.data.Collection? {
     uri ?: return track?.albumCollection()
     if (uri.endsWith(":collection") || uri == "spotify:collection:tracks") return com.rutger.fastify.data.Collection.Liked
+    com.rutger.fastify.data.Collection.artistLikedId(uri)?.let { artistId ->
+        val name = c.library.cachedArtist(artistId)?.name ?: track?.artistRefs?.firstOrNull { it.id == artistId }?.name.orEmpty()
+        return com.rutger.fastify.data.Collection.artistLiked(artistId, name)
+    }
     val id = uri.substringAfterLast(':')
     val kind = when {
         uri.startsWith("spotify:playlist:") -> com.rutger.fastify.data.CollectionKind.PLAYLIST

@@ -208,7 +208,7 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
                         close()
                     }
                 }
-                if (ctx?.kind == CollectionKind.LIKED) {
+                if (ctx?.kind == CollectionKind.LIKED || ctx?.kind == CollectionKind.ARTIST_LIKED) {
                     // Liked Songs is a list too: removing from it is unliking.
                     MenuItem(Icons.Default.RemoveCircleOutline, "Remove from Liked Songs") {
                         c.write(context, "Remove", "Removed from Liked Songs") { c.library.setLiked(track, false, "track menu") }

@@ -56,6 +56,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.rutger.fastify.container
+import com.rutger.fastify.data.Collection
 import com.rutger.fastify.diag.AppLog
 import com.rutger.fastify.ui.LocalNavigator
 
@@ -78,6 +79,7 @@ fun ArtistScreen(artistId: String) {
     val artist = state.data
     val followed by vm.followed.collectAsStateWithLifecycle()
     val followError by vm.followError.collectAsStateWithLifecycle()
+    val liked by vm.liked.collectAsStateWithLifecycle()
     LaunchedEffect(artistId, artist != null, artist?.imageUrl) {
         if (artist != null) AppLog.d("Artist", "header $artistId: image=${artist.imageUrl ?: "none"}, refreshing=${state.refreshing}")
     }
@@ -134,6 +136,15 @@ fun ArtistScreen(artistId: String) {
                     FilledIconButton(onClick = { if (top.isNotEmpty()) c.player.play(top, contextUri = "spotify:artist:$artistId", contextTitle = artist.name) }, modifier = Modifier.size(56.dp)) {
                         Icon(Icons.Default.PlayArrow, "Play", modifier = Modifier.size(32.dp))
                     }
+                }
+            }
+            // This artist's tracks in Liked Songs (own + features); hidden when none or not loaded.
+            val likedCount = liked?.size ?: 0
+            if (likedCount > 0) {
+                item(key = "liked") {
+                    val songs = if (likedCount == 1) "1 song" else "$likedCount songs"
+                    val entry = Collection.artistLiked(artistId, artist.name)
+                    CollectionRow(entry.copy(subtitle = "You've liked $songs • By ${artist.name}")) { nav.openCollection(entry) }
                 }
             }
             if (top.isNotEmpty()) {

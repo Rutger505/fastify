@@ -29,7 +29,12 @@ data class Track(
 }
 
 @Serializable
-enum class CollectionKind { LIKED, PLAYLIST, ALBUM }
+enum class CollectionKind {
+    LIKED, PLAYLIST, ALBUM,
+
+    /** Liked Songs filtered to one artist (id = artist id): derived from the Liked snapshot, never stored. */
+    ARTIST_LIKED,
+}
 
 @Serializable
 data class Collection(
@@ -48,10 +53,19 @@ data class Collection(
         CollectionKind.PLAYLIST -> "spotify:playlist:$id"
         CollectionKind.ALBUM -> "spotify:album:$id"
         CollectionKind.LIKED -> username?.let { "spotify:user:$it:collection" }
+        // Spotify's own context for an artist's liked songs; autoplay accepts it.
+        CollectionKind.ARTIST_LIKED -> username?.let { "spotify:user:$it:collection:artist:$id" }
     }
 
     companion object {
         val Liked = Collection(CollectionKind.LIKED, "liked", "Liked Songs", "Your favourites", null)
+
+        fun artistLiked(artistId: String, artistName: String) =
+            Collection(CollectionKind.ARTIST_LIKED, artistId, "Liked Songs", artistName, null)
+
+        /** Artist id in an artist's liked songs context uri (`spotify:user:<u>:collection:artist:<id>`). */
+        fun artistLikedId(contextUri: String): String? =
+            contextUri.takeIf { it.startsWith("spotify:user:") }?.substringAfter(":collection:artist:", "")?.takeIf { it.isNotEmpty() }
     }
 }
 

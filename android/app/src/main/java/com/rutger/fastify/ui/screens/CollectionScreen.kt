@@ -79,6 +79,8 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
         remember(collection.id, username) { c.library.playlistOwner(collection) == username }
     // Renamed here: the title shows the new name (the nav entry keeps the old Collection).
     var title by rememberSaveable(collection.id) { mutableStateOf(collection.title) }
+    // Player header: an artist's liked songs say whose ("Liked Songs • Daft Punk").
+    val playTitle = if (collection.kind == CollectionKind.ARTIST_LIKED) "$title • ${collection.subtitle}" else title
     var showOptions by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
 
@@ -143,7 +145,7 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
                     if (collection.kind == CollectionKind.PLAYLIST) {
                         PlaylistArtwork(coverImages, 200.dp, collection.imageUrl)
                     } else {
-                        Artwork(collection.imageUrl, 200.dp, liked = collection.kind == CollectionKind.LIKED)
+                        Artwork(collection.imageUrl, 200.dp, liked = collection.kind == CollectionKind.LIKED || collection.kind == CollectionKind.ARTIST_LIKED)
                     }
                     Spacer(Modifier.height(16.dp))
                     Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
@@ -189,7 +191,7 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
                     }
                     Spacer(Modifier.width(4.dp))
                     FilledIconButton(
-                        onClick = { if (shownTracks.isNotEmpty()) c.player.play(shownTracks, contextUri = collection.contextUri(c.username.value), contextTitle = title) },
+                        onClick = { if (shownTracks.isNotEmpty()) c.player.play(shownTracks, contextUri = collection.contextUri(c.username.value), contextTitle = playTitle) },
                         modifier = Modifier.size(56.dp),
                     ) { Icon(Icons.Default.PlayArrow, "Play", modifier = Modifier.size(32.dp)) }
                 }
@@ -217,7 +219,7 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
                 TrackRow(
                     t,
                     playing = playerState.current?.id == t.id,
-                    onClick = { c.player.play(shownTracks, shown.indexOf(row), contextUri = collection.contextUri(c.username.value), contextTitle = title) },
+                    onClick = { c.player.play(shownTracks, shown.indexOf(row), contextUri = collection.contextUri(c.username.value), contextTitle = playTitle) },
                     onMore = { menu = TrackMenu(t, context = collection, occurrence = row.occurrence) },
                     onSwipeQueue = { c.player.addToQueue(t) },
                 )

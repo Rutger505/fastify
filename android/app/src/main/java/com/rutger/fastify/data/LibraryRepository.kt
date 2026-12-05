@@ -14,6 +14,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -68,7 +71,48 @@ class LibraryRepository(
         timed("new releases") { core().newReleases(NEW_RELEASE_DAYS.toUInt()) }.map { it.toCollection(showArtists = true) }
     }
 
-    fun cachedTracks(c: Collection): List<Track>? = store.read(c.cacheKey, TRACKS)
+    fun cachedTracks(c: Collection): List<Track>? =
+        if (c.kind == CollectionKind.ARTIST_LIKED) likedByArtist(c.id) else store.read(c.cacheKey, TRACKS)
+
+    /** Liked snapshot, unless it predates [Track.artistRefs] (can't filter by artist: treat as missing). */
+    private fun cachedLikedWithArtists(): List<Track>? =
+        cachedTracks(Collection.Liked)?.takeIf { list -> list.isEmpty() || list.any { it.artistRefs.isNotEmpty() } }
+
+    /**
+     * Liked Songs where [artistId] is one of the track's artists (own tracks + features), newest
+     * like first. Filters the Liked snapshot, no network; null = no usable snapshot.
+     */
+    fun likedByArtist(artistId: String): List<Track>? {
+        val liked = cachedLikedWithArtists() ?: return null
+        return liked.filter { t -> t.artistRefs.any { it.id == artistId } }
+            .also { AppLog.d("Library", "liked by artist $artistId: ${it.size} of ${liked.size} liked tracks") }
+    }
+
+    /** [likedByArtist], again on every Liked Songs change (like/unlike here or elsewhere, refresh). */
+    fun observeLikedByArtist(artistId: String): Flow<List<Track>?> =
+        merge(likedIds, changes.filter { it == Collection.Liked.cacheKey })
+            .map { likedByArtist(artistId) }
+            .flowOn(Dispatchers.IO)
+
+    private val likedLoaded = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * Artist page without a usable Liked snapshot: fetch Liked Songs once per process so the
+     * "Liked Songs" entry can show. No-op when the snapshot is there. Failures are logged only.
+     */
+    suspend fun loadLikedIfMissing() = withContext(Dispatchers.IO) {
+        if (cachedLikedWithArtists() != null || !likedLoaded.compareAndSet(false, true)) return@withContext
+        AppLog.i("Library", "no usable Liked Songs snapshot for the artist page: fetching it")
+        try {
+            refreshLiked()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            likedLoaded.set(false)
+            AppLog.w("Library", "liked songs for the artist page failed", e)
+        }
+    }
+
+    private suspend fun refreshLiked() = updateSnapshot(Collection.Liked.cacheKey, fetchTracks(Collection.Liked))
 
     private val _playlistArtwork = MutableStateFlow<Map<String, List<String?>>>(emptyMap())
 
@@ -98,7 +142,29 @@ class LibraryRepository(
         urls
     }
 
-    fun tracks(c: Collection): Flow<Loadable<List<Track>>> = swr(c.cacheKey, TRACKS) { fetchTracks(c) }
+    /**
+     * [revalidate] false: an artist's liked songs come from the Liked snapshot only (fetched when
+     * there's none); other kinds always revalidate.
+     */
+    fun tracks(c: Collection, revalidate: Boolean = true): Flow<Loadable<List<Track>>> =
+        if (c.kind == CollectionKind.ARTIST_LIKED) artistLikedTracks(c.id, revalidate) else swr(c.cacheKey, TRACKS) { fetchTracks(c) }
+
+    private fun artistLikedTracks(artistId: String, revalidate: Boolean) = flow {
+        val cached = likedByArtist(artistId)
+        if (cached != null && !revalidate) {
+            emit(Loadable(cached, refreshing = false))
+            return@flow
+        }
+        emit(Loadable(cached, refreshing = true))
+        try {
+            refreshLiked()
+            emit(Loadable(likedByArtist(artistId), refreshing = false))
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            AppLog.w("Library", "refresh liked songs for artist $artistId failed", e, repeated = true)
+            emit(Loadable(cached, refreshing = false, error = "${e.javaClass.simpleName}: ${e.message}"))
+        }
+    }.flowOn(Dispatchers.IO)
 
     fun albumHeader(albumId: String): AlbumHeader? = store.read("albumheader_$albumId", AlbumHeader.serializer())
 
@@ -392,6 +458,7 @@ class LibraryRepository(
                     AlbumHeader(a.id, a.artistRefs.map { ArtistRef(it.id, it.name) }, a.year, a.albumType))
                 page.tracks
             }
+            CollectionKind.ARTIST_LIKED -> error("artist liked songs are filtered from Liked Songs, never fetched")
         }
     }.map { it.toTrack() }.also { tracks ->
         if (c.kind == CollectionKind.LIKED) _likedIds.value = tracks.mapTo(HashSet()) { it.id }
