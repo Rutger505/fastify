@@ -3,19 +3,29 @@ package com.rutger.fastify.auth
 import android.content.Context
 import android.net.Uri
 import android.util.Base64
-import android.util.Log
 import com.rutger.fastify.core.FastifyCore
+import com.rutger.fastify.diag.AppLog
+import com.rutger.fastify.diag.NetworkLog
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketTimeoutException
 import java.security.MessageDigest
 import java.security.SecureRandom
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -30,11 +40,18 @@ import okhttp3.Request
  * The access token is only used for the first librespot login (never for the Web API, which
  * 429s for this client id); librespot then stores reusable credentials so later launches skip
  * OAuth entirely.
+ *
+ * The redirect arrives while the Custom Tab is on top, and a backgrounded app can't reach the
+ * network (Doze / data saver block it), so the token request waits for [foreground] and [network]
+ * and retries network errors.
  */
 class AuthManager(
     context: Context,
     private val http: () -> OkHttpClient,
     private val core: () -> FastifyCore,
+    /** MainActivity is started (visible). */
+    private val foreground: StateFlow<Boolean>,
+    private val network: StateFlow<NetworkLog.State?>,
 ) {
     private val prefs = context.getSharedPreferences("auth", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
@@ -64,7 +81,9 @@ class AuthManager(
             withContext(Dispatchers.Main) { openBrowser(url) }
             awaitCode(server, state)
         }
-        val tokens = requestToken(
+        AppLog.i("Auth", "OAuth redirect received (foreground=${foreground.value}, network=${network.value})")
+        awaitForegroundAndNetwork()
+        val tokens = requestTokenWithRetry(
             FormBody.Builder()
                 .add("grant_type", "authorization_code")
                 .add("code", code)
@@ -75,9 +94,9 @@ class AuthManager(
         )
         val refresh = tokens.refreshToken ?: error("Spotify returned no refresh token")
         store(tokens.accessToken, tokens.expiresIn, refresh)
-        com.rutger.fastify.diag.AppLog.i("Auth", "OAuth ok, scopes granted: ${tokens.scope}")
+        AppLog.i("Auth", "OAuth ok, scopes granted: ${tokens.scope}")
         core().login(tokens.accessToken)
-        com.rutger.fastify.diag.AppLog.i("Auth", "librespot login ok")
+        AppLog.i("Auth", "librespot login ok")
         _loggedIn.value = true
     }
 
@@ -95,14 +114,86 @@ class AuthManager(
             .apply()
     }
 
+    private fun networkUsable(): Boolean = network.value?.available == true
+
+    private suspend fun awaitNetwork(timeout: Duration): Boolean =
+        withTimeoutOrNull(timeout) { network.first { it?.available == true } } != null
+
+    /**
+     * The redirect page links (and auto-navigates) to fastify://auth, which brings MainActivity
+     * back; Android unblocks the network once we're visible. Bounded: the code expires, so on
+     * timeout the request is tried anyway and fails with a real error.
+     */
+    private suspend fun awaitForegroundAndNetwork() {
+        if (foreground.value && networkUsable()) return
+        AppLog.d("Auth", "waiting for foreground + network before the token request")
+        val started = TimeSource.Monotonic.markNow()
+        val ready = withTimeoutOrNull(READY_TIMEOUT) {
+            combine(foreground, network) { fg, net -> fg && net?.available == true }.first { it }
+        }
+        if (ready == null) {
+            AppLog.w(
+                "Auth",
+                "not foreground + online after $READY_TIMEOUT (foreground=${foreground.value}, " +
+                    "network=${network.value}); requesting token anyway",
+            )
+        } else {
+            AppLog.d("Auth", "foreground + network after ${started.elapsedNow().inWholeMilliseconds} ms")
+        }
+    }
+
+    /**
+     * Retries network errors ([IOException]: DNS, connect, timeouts) with backoff, waiting for
+     * the network in between. HTTP errors ([TokenEndpointException], e.g. invalid_grant) and bad
+     * responses fail right away. The last error is rethrown unchanged so the UI shows it.
+     */
+    private suspend fun requestTokenWithRetry(body: FormBody): TokenResponse {
+        val started = TimeSource.Monotonic.markNow()
+        var backoff = RETRY_BACKOFF
+        var attempt = 1
+        while (true) {
+            AppLog.d("Auth", "token request attempt $attempt/$TOKEN_ATTEMPTS (network=${network.value})")
+            try {
+                val tokens = requestToken(body)
+                AppLog.i("Auth", "token request ok (attempt $attempt/$TOKEN_ATTEMPTS)")
+                return tokens
+            } catch (e: IOException) {
+                val elapsed = started.elapsedNow()
+                if (attempt >= TOKEN_ATTEMPTS || elapsed >= TOKEN_DEADLINE) {
+                    AppLog.w(
+                        "Auth",
+                        "token request failed after $attempt attempt(s), ${elapsed.inWholeSeconds} s: " +
+                            "${e.javaClass.simpleName}: ${e.message}",
+                        e,
+                    )
+                    throw e
+                }
+                AppLog.d("Auth", "token request attempt $attempt failed: ${e.javaClass.simpleName}: ${e.message}; retry in $backoff")
+                delay(backoff)
+                if (!networkUsable()) {
+                    val online = awaitNetwork((TOKEN_DEADLINE - started.elapsedNow()).coerceAtLeast(Duration.ZERO))
+                    AppLog.d("Auth", "network before retry: ${if (online) "up" else "still down, trying anyway"}")
+                }
+                backoff *= 2
+                attempt++
+            } catch (e: TokenEndpointException) {
+                AppLog.w("Auth", "token request failed (attempt $attempt/$TOKEN_ATTEMPTS): ${e.message}")
+                throw e
+            }
+        }
+    }
+
     private fun requestToken(body: FormBody): TokenResponse {
         val request = Request.Builder().url(TOKEN_URL).post(body).build()
         http().newCall(request).execute().use { resp ->
             val text = resp.body.string()
-            if (!resp.isSuccessful) error("token endpoint ${resp.code}: $text")
+            if (!resp.isSuccessful) throw TokenEndpointException(resp.code, text)
             return json.decodeFromString(TokenResponse.serializer(), text)
         }
     }
+
+    /** Non-2xx from the token endpoint; [body] is Spotify's error JSON (no tokens). */
+    class TokenEndpointException(val code: Int, val body: String) : Exception("token endpoint $code: $body")
 
     /** Accept loopback connections until the /login redirect arrives. */
     private fun awaitCode(server: ServerSocket, expectedState: String): String {
@@ -143,13 +234,18 @@ class AuthManager(
     )
 
     companion object {
-        private const val TAG = "FastifyAuth"
         /** Spotify desktop client (librespot's KEYMASTER_CLIENT_ID). */
         const val CLIENT_ID = "65b708073fc0480ea92a077233ca87bd"
         private const val REDIRECT_PORT = 8898
         private const val REDIRECT_URI = "http://127.0.0.1:8898/login"
         private const val AUTHORIZE_URL = "https://accounts.spotify.com/authorize"
         private const val TOKEN_URL = "https://accounts.spotify.com/api/token"
+        /** Wait for foreground + network after the redirect; well within the code's lifetime. */
+        private val READY_TIMEOUT = 5.minutes
+        private const val TOKEN_ATTEMPTS = 4
+        private val RETRY_BACKOFF = 1.seconds
+        /** No new attempt after this (each attempt is also capped by OkHttp's 30 s call timeout). */
+        private val TOKEN_DEADLINE = 60.seconds
         val SCOPES = listOf(
             "streaming",
             "user-read-private",
@@ -170,7 +266,8 @@ class AuthManager(
             <!doctype html><html><head><meta name="viewport" content="width=device-width">
             <meta http-equiv="refresh" content="0;url=fastify://auth"></head>
             <body style="background:#121212;color:#fff;font-family:sans-serif;text-align:center;padding-top:30vh">
-            <h2>Logged in ⚡</h2><p><a style="color:#1ed760" href="fastify://auth">Back to Fastify</a></p>
+            <h2>Approved ⚡</h2><p>Return to Fastify to finish logging in.</p>
+            <p><a style="color:#1ed760" href="fastify://auth">Back to Fastify</a></p>
             </body></html>
         """.trimIndent()
         private val FAILURE_HTML = """
