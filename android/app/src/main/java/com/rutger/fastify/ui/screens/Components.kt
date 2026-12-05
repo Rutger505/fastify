@@ -320,7 +320,7 @@ fun CollectionRow(
         if (mosaic && c.kind == CollectionKind.PLAYLIST) {
             PlaylistArtwork(rememberPlaylistArtwork(c).orEmpty(), 56.dp, c.imageUrl)
         } else {
-            Artwork(c.imageUrl, 56.dp, liked = c.kind == CollectionKind.LIKED)
+            Artwork(c.imageUrl, 56.dp, liked = c.kind == CollectionKind.LIKED || c.kind == CollectionKind.ARTIST_LIKED)
         }
         Column(Modifier.weight(1f)) {
             Text(c.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)

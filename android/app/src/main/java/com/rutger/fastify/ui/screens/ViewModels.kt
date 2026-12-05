@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.rutger.fastify.data.ArtistPageData
 import com.rutger.fastify.diag.AppLog
 import com.rutger.fastify.data.Collection
+import com.rutger.fastify.data.CollectionKind
 import com.rutger.fastify.data.HomeData
 import com.rutger.fastify.data.LibraryRepository
 import com.rutger.fastify.data.Loadable
@@ -81,8 +82,12 @@ class ArtistViewModel(private val repo: LibraryRepository, private val id: Strin
         p ?: ids?.contains(id) ?: s.data?.followed
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    /** This artist's tracks in Liked Songs (newest like first), live; null = Liked Songs not loaded. */
+    val liked: StateFlow<List<Track>?> = repo.observeLikedByArtist(id).stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
     init {
         viewModelScope.launch { repo.loadFollowedIds() }
+        viewModelScope.launch { repo.loadLikedIfMissing() }
         refresh()
     }
 
@@ -111,14 +116,20 @@ class ArtistViewModel(private val repo: LibraryRepository, private val id: Strin
     }
 }
 
-class CollectionViewModel(
+class CollectionViewModel private constructor(
     private val repo: LibraryRepository,
     private val collection: Collection,
-) : SwrViewModel<List<Track>>(repo.cachedTracks(collection), { repo.tracks(collection) }) {
+    opened: java.util.concurrent.atomic.AtomicBoolean,
+) : SwrViewModel<List<Track>>(repo.cachedTracks(collection), { repo.tracks(collection, revalidate = opened.getAndSet(true)) }) {
+    // First load may skip the network (artist's liked songs: cached filter); pull-to-refresh doesn't.
+    constructor(repo: LibraryRepository, collection: Collection) : this(repo, collection, java.util.concurrent.atomic.AtomicBoolean(false))
+
     init {
         // Local edits (remove from playlist, like) rewrite the snapshot: show them right away.
+        // An artist's liked songs are derived from the Liked snapshot.
+        val key = if (collection.kind == CollectionKind.ARTIST_LIKED) Collection.Liked.cacheKey else collection.cacheKey
         viewModelScope.launch {
-            repo.changes.filter { it == collection.cacheKey }.collect {
+            repo.changes.filter { it == key }.collect {
                 _state.update { it.copy(data = repo.cachedTracks(collection)) }
             }
         }
