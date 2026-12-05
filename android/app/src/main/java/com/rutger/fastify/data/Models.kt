@@ -45,6 +45,8 @@ data class Collection(
     val imageUrl: String?,
     /** Playlist owner's username, to know which playlists can be edited. */
     val owner: String? = null,
+    /** Playlist owner's display name (profile nickname), shown in the opened playlist. */
+    val ownerName: String? = null,
 ) {
     val cacheKey: String get() = "${kind.name.lowercase()}_$id"
 

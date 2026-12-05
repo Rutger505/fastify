@@ -165,6 +165,9 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
                     }
                     val subtitle = if (header != null) {
                         listOfNotNull(header.type.replaceFirstChar { it.uppercase() }.takeIf { it.isNotEmpty() }, header.year?.toString())
+                    } else if (collection.kind == CollectionKind.PLAYLIST) {
+                        // Subtitle already holds the song count; show the owner like Spotify (older snapshots: username).
+                        listOfNotNull((collection.ownerName ?: collection.owner)?.let { "By $it" })
                     } else {
                         listOf(collection.subtitle)
                     }
