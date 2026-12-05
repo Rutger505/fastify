@@ -34,6 +34,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -42,6 +44,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -192,6 +195,7 @@ fun ShazamScreen(vm: ShazamViewModel) {
     var menu by remember { mutableStateOf<TrackMenu?>(null) }
     var showVersions by remember(state) { mutableStateOf(false) }
     var denied by remember { mutableStateOf(false) }
+    var stealthHelp by remember { mutableStateOf(false) }
     val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         denied = !ok
         if (ok) vm.start()
@@ -208,10 +212,15 @@ fun ShazamScreen(vm: ShazamViewModel) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
         item {
             Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                FilledTonalButton(onClick = onButton, contentPadding = ButtonDefaults.ButtonWithIconContentPadding) {
-                    Icon(if (listening) Icons.Default.Stop else Icons.Default.GraphicEq, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (listening) "Stop" else "Herkennen")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FilledTonalButton(onClick = onButton, contentPadding = ButtonDefaults.ButtonWithIconContentPadding) {
+                        Icon(if (listening) Icons.Default.Stop else Icons.Default.GraphicEq, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (listening) "Stop" else "Herkennen")
+                    }
+                    IconButton(onClick = { stealthHelp = true }) {
+                        Icon(Icons.Outlined.Info, "Stealth mode", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 when (val s = state) {
                     is ShazamState.Listening -> {
@@ -289,6 +298,26 @@ fun ShazamScreen(vm: ShazamViewModel) {
     }
 
     menu?.let { TrackMenuSheet(it, onDismiss = { menu = null }) }
+    if (stealthHelp) StealthHelpDialog(onDismiss = { stealthHelp = false })
+}
+
+/** Keep in sync with ShazamViewModel.start/vibrate, the tab double-tap in Nav.kt and [StealthLoader]. */
+@Composable
+private fun StealthHelpDialog(onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Stealth mode") },
+        text = {
+            Text(
+                "Start: double-tap the Herkennen tab in the bottom bar. A fake loading screen covers the app while it listens.\n\n" +
+                    "1 short vibration: song found.\n" +
+                    "2 short vibrations: no match or failed.\n" +
+                    "Either way Home opens afterwards; a found song is in the Herkennen list.\n\n" +
+                    "Cancel: back gesture. No vibration, Home doesn't open.",
+            )
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } },
+    )
 }
 
 /**
