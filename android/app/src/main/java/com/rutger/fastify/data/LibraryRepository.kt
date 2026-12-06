@@ -41,6 +41,7 @@ import kotlinx.serialization.builtins.serializer
 class LibraryRepository(
     private val core: () -> FastifyCore,
     private val store: SnapshotStore,
+    private val contextHistory: () -> ContextHistory,
 ) {
     /** Cache keys whose snapshot changed locally (playlist edits, likes, home): screens re-read them. */
     private val _changes = MutableSharedFlow<String>(extraBufferCapacity = 16)
@@ -508,13 +509,59 @@ class LibraryRepository(
             albums = albums.await().map { it.toLibraryCollection() },
             madeForYou = madeForYou.await(),
         )
-        played.await().fold(
+        val withPlayed = played.await().fold(
             onSuccess = { home.copy(played = resolvePlayed(it, home)) },
             onFailure = {
                 AppLog.w("Library", "recently played failed: ${it.message}")
                 home.copy(played = cachedHome()?.played.orEmpty(), playedError = "${it.javaClass.simpleName}: ${it.message}")
             },
         )
+        // Recently played often comes from the last snapshot (no header fetch), whose owner names
+        // may be usernames (lookup failed back then): resolve those, also for Fastify's own history.
+        val history = contextHistory()
+        val names = fetchOwnerNames(withPlayed.allCollections() + history.items.value.map { it.collection }, "home")
+        history.updateOwnerNames(names)
+        withPlayed.withOwnerNames(names)
+    }
+
+    /**
+     * Display names for owners of [collections] that only show a username ([Collection.ownerNameMissing]).
+     * Failures are logged (with [why]) and left out: callers keep showing the username.
+     */
+    private suspend fun fetchOwnerNames(collections: List<Collection>, why: String): Map<String, String> {
+        val owners = collections.filter { it.ownerNameMissing }.mapNotNullTo(LinkedHashSet()) { it.owner }
+        if (owners.isEmpty()) return emptyMap()
+        AppLog.d("Library", "owner names ($why): resolving ${owners.joinToString()}")
+        val names = try {
+            timed("owner names") { core().displayNames(owners.toList()) }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            AppLog.w("Library", "owner names ($why) failed for ${owners.joinToString()}: ${e.javaClass.simpleName}: ${e.message}")
+            return emptyMap()
+        }
+        val unresolved = owners - names.keys
+        if (unresolved.isNotEmpty()) AppLog.w("Library", "owner names ($why): no name for ${unresolved.joinToString()}, showing username")
+        return names
+    }
+
+    /**
+     * Owner display name for an opened playlist: its own, else a resolved one from the home snapshot,
+     * else fetched (home snapshot + played history get it too). Null: unknown, show the username.
+     */
+    suspend fun ownerName(playlist: Collection): String? = withContext(Dispatchers.IO) {
+        val owner = playlistOwner(playlist) ?: return@withContext playlist.ownerName
+        val c = if (playlist.owner == null) playlist.copy(owner = owner) else playlist
+        if (!c.ownerNameMissing) return@withContext c.ownerName
+        cachedHome()?.allCollections()?.firstOrNull { it.owner == owner && !it.ownerNameMissing }?.ownerName?.let {
+            AppLog.d("Library", "owner name of ${c.cacheKey}: $owner -> $it from home snapshot")
+            return@withContext it
+        }
+        val names = fetchOwnerNames(listOf(c), "playlist ${c.cacheKey}")
+        if (names.isNotEmpty()) {
+            updateHome { it.withOwnerNames(names) }
+            contextHistory().updateOwnerNames(names)
+        }
+        names[owner]
     }
 
     /**
@@ -604,11 +651,14 @@ fun PlaylistInfo.toCollection(showOwner: Boolean = false) = Collection(
     ).joinToString(" • "),
     imageUrl,
     owner = owner.takeIf(String::isNotEmpty),
-    ownerName = ownerLabel(),
+    ownerName = ownerDisplayName(),
 )
 
-/** Display name, else username (profile lookup failed); null when neither is known. */
+/** Display name, else username (profile lookup failed); null when neither is known. For subtitles/creator. */
 private fun PlaylistInfo.ownerLabel(): String? = ownerName.ifEmpty { owner }.takeIf(String::isNotEmpty)
+
+/** Display name only: null when the lookup failed, so [Collection.ownerNameMissing] retries it later. */
+private fun PlaylistInfo.ownerDisplayName(): String? = ownerName.takeIf(String::isNotEmpty)
 
 private val typeLabels = mapOf("album" to "Album", "single" to "Single", "ep" to "EP", "compilation" to "Compilation")
 
@@ -622,7 +672,7 @@ fun PlaylistInfo.toLibraryCollection() = Collection(
     librarySubtitle("Playlist", ownerLabel(), length),
     imageUrl,
     owner = owner.takeIf(String::isNotEmpty),
-    ownerName = ownerLabel(),
+    ownerName = ownerDisplayName(),
     creator = ownerLabel(),
 )
 

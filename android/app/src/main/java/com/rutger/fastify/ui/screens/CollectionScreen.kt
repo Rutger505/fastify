@@ -43,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -88,6 +89,10 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
     // Someone else's playlist in the library: "Remove from library" (unfollow).
     val followed = collection.kind == CollectionKind.PLAYLIST && !owned &&
         remember(collection.id) { c.library.inLibrary(collection) }
+    // Owner display name; resolved here when the collection only knows the username (stale snapshot, failed lookup).
+    val ownerName by produceState(collection.ownerName?.takeIf { it != collection.owner }, collection.cacheKey) {
+        if (collection.kind == CollectionKind.PLAYLIST) c.library.ownerName(collection)?.let { value = it }
+    }
     var showOptions by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var collaborators by remember { mutableStateOf(false) }
@@ -179,7 +184,7 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
                         listOfNotNull(header.type.replaceFirstChar { it.uppercase() }.takeIf { it.isNotEmpty() }, header.year?.toString())
                     } else if (collection.kind == CollectionKind.PLAYLIST) {
                         // Subtitle already holds the song count; show the owner like Spotify (older snapshots: username).
-                        listOfNotNull((collection.ownerName ?: collection.owner)?.let { "By $it" })
+                        listOfNotNull((ownerName ?: collection.owner)?.let { "By $it" })
                     } else {
                         listOf(collection.subtitle)
                     }
