@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -83,6 +84,7 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
     val playTitle = if (collection.kind == CollectionKind.ARTIST_LIKED) "$title • ${collection.subtitle}" else title
     var showOptions by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
+    var collaborators by remember { mutableStateOf(false) }
 
     val rows = remember(tracks) {
         val seen = HashMap<String, Int>()
@@ -235,7 +237,14 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
                 showOptions = false
                 renaming = true
             }
+            MenuItem(Icons.Default.Group, "Collaborators") {
+                showOptions = false
+                collaborators = true
+            }
         }
+    }
+    if (collaborators) {
+        CollaboratorsSheet(collection.id, onDismiss = { collaborators = false })
     }
     if (renaming) {
         NameDialog("Rename playlist", title, "Rename", onDismiss = { renaming = false }) { name ->
