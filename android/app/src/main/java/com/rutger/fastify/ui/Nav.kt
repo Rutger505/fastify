@@ -253,7 +253,7 @@ fun FastifyNavHost() {
             ) {
                 composable("home") { HomeScreen() }
                 composable("diagnostics") { DiagnosticsScreen(onBack = { nav.popBackStack() }) }
-                composable("settings") { SettingsScreen(onBack = { nav.popBackStack() }) }
+                composable("settings") { SettingsScreen(onBack = { nav.popBackStack() }, onDiagnostics = { nav.navigate("diagnostics") }) }
                 composable("search") { SearchScreen() }
                 composable("shazam") { ShazamScreen(shazam) }
                 composable("new") { NewReleasesScreen() }

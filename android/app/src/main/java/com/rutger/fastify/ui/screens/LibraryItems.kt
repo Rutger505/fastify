@@ -45,7 +45,7 @@ fun LibraryRow(c: Collection, trailing: (@Composable () -> Unit)? = null, onClic
     CollectionRow(c, mosaic = c.kind == CollectionKind.PLAYLIST && c.owner != "spotify", trailing = trailing, onClick = onClick)
 }
 
-/** Round accent play button (top "Jump back in" row). */
+/** Round accent play button (top recently played row on Home). */
 @Composable
 fun PlayCircle(onClick: () -> Unit) {
     Box(
