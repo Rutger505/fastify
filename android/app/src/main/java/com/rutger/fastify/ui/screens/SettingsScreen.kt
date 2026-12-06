@@ -1,5 +1,6 @@
 package com.rutger.fastify.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,6 +13,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -123,7 +125,7 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
 }
 
 @Composable
-fun SettingsScreen(onBack: () -> Unit) {
+fun SettingsScreen(onBack: () -> Unit, onDiagnostics: () -> Unit) {
     val c = LocalContext.current.container
     val vm = viewModel { SettingsViewModel(c) }
     val state by vm.state.collectAsStateWithLifecycle()
@@ -135,7 +137,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             if (state.busy) CircularProgressIndicator(Modifier.padding(16.dp))
         }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-            state.error?.let { (title, msg) -> ErrorCard(title, msg) }
+            state.error?.let { (title, msg) -> ErrorCard(title, msg, onDiagnostics = onDiagnostics) }
 
             SectionHeader("Storage")
             val audio = state.audio
@@ -176,6 +178,18 @@ fun SettingsScreen(onBack: () -> Unit) {
                         )
                     }
                 }
+            }
+
+            SectionHeader("Debug")
+            Row(
+                Modifier.fillMaxWidth().clickable(onClick = onDiagnostics).padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Diagnostics", style = MaterialTheme.typography.bodyLarge)
+                    Text("Checks, version, share logs", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
             AccountSection(c)

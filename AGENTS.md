@@ -9,7 +9,7 @@ Cache-first Spotify client for Android: Kotlin/Compose app (`android/`) + libres
 - **Errors**: show real errors in the UI (status, message), no polished copy.
 - **Logging**: follow README "Logging" (INFO one line per external event incl. play/skip source, loops `repeated = true`, periodic/per-attempt = DEBUG, no silent drops).
 - **Animations** max 150 ms: `fast()` / `ANIM_MS` from `ui/Motion.kt` for every animationSpec, never Compose/Material defaults. Transitions slide (also predictive back), no scaling. README "UI rules".
-- **No USB/adb to the phone.** Logs come from in-app Share logs (Home → bug icon → Diagnostics).
+- **No USB/adb to the phone.** Logs come from in-app Share logs (Home → Settings → Diagnostics).
 - **Connect/Jam tests**: never start/stop Rutger's PC playback or a real Jam on his account without asking; use two probe dirs (README "Spotify Connect").
 
 ## Layout
@@ -33,4 +33,4 @@ Cache-first Spotify client for Android: Kotlin/Compose app (`android/`) + libres
 - Desktop client id `65b708073fc0480ea92a077233ca87bd` (`KEYMASTER_CLIENT_ID`). **Web API (api.spotify.com) always 429s: never use it.**
 - Library/search in `rust/core/src/library.rs` over the librespot session: playlists = rootlist, tracks = `get_playlist`, liked + albums = POST `/collection/v2/paging` set `collection` (fallback context-resolve `spotify:user:<u>:collection`), followed artists = set `artist`; writes (like, follow) = POST `/collection/v2/write`, metadata = extended-metadata `TRACK_V4`/`ALBUM_V4`, search = context-resolve `spotify:search:<q+words>` (tracks; albums/playlists/artists via pathfinder `searchDesktop`). Covers: `https://i.scdn.co/image/<hex id>`.
 - Collaborators in `rust/core/src/collab.rs`: collaborative = playlist4 `UPDATE_LIST_ATTRIBUTES` (`/playlist/v2/playlist/<id>/changes`); members = GET `/playlist-permission/v1/playlist/<id>/permission/members` (`memberPermissions`, owner not in it); invite = POST `.../permission-grant` `{"permission":{"permissionLevel":"CONTRIBUTOR"},"ttlMs":…}` → `token` → `open.spotify.com/playlist/<id>?pt=<token>`, no token when base level already CONTRIBUTOR (collaborative on: plain link); remove = DELETE `.../permission/member/user/<u>` (200 also for non-members); members can't be added directly (403), only via invite. Names: `/user-profile-view/v3/profile/<u>`.
-- Recently played tracks are Fastify's own history (`filesDir/history.json`). Recently played playlists/albums (Home "Jump back in", Recent sort): spclient GET `/recently-played/v3/user/<u>/recently-played` (any device) merged with Fastify's own `played_contexts.json`. Probe: `recent`.
+- Recently played tracks are Fastify's own history (`filesDir/history.json`). Recently played playlists/albums (Home top list, Recent sort): spclient GET `/recently-played/v3/user/<u>/recently-played` (any device) merged with Fastify's own `played_contexts.json`. Probe: `recent`.

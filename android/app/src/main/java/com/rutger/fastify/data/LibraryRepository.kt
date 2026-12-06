@@ -579,7 +579,7 @@ class LibraryRepository(
         private const val NEW_RELEASES = "new_releases"
         private const val NEW_RELEASE_DAYS = 60
         private const val ARTWORK_PARALLEL = 4
-        /** Recently played contexts outside the library whose headers get fetched (Jump back in shows 6). */
+        /** Recently played contexts outside the library whose headers get fetched (Home shows 6). */
         private const val PLAYED_RESOLVE = 12
         private val TRACKS = ListSerializer(Track.serializer())
         private fun playlistArtworkKey(c: Collection) = "playlist_artwork_${c.id}"

@@ -11,7 +11,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 
 /**
- * Playlists/albums played in Fastify, newest first (one entry each), so "Jump back in" shows them
+ * Playlists/albums played in Fastify, newest first (one entry each), so Home's recently played list shows them
  * right away; Spotify's recently-played only catches up on the next refresh, if at all.
  */
 class ContextHistory(private val file: File, private val scope: CoroutineScope) {
