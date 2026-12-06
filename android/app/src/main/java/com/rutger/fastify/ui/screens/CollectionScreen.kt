@@ -204,7 +204,7 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
                     }
                     Spacer(Modifier.width(4.dp))
                     FilledIconButton(
-                        onClick = { if (shownTracks.isNotEmpty()) c.player.play(shownTracks, contextUri = collection.contextUri(c.username.value), contextTitle = playTitle) },
+                        onClick = { if (shownTracks.isNotEmpty()) { c.player.play(shownTracks, contextUri = collection.contextUri(c.username.value), contextTitle = playTitle); c.contextHistory.record(collection) } },
                         modifier = Modifier.size(56.dp),
                     ) { Icon(Icons.Default.PlayArrow, "Play", modifier = Modifier.size(32.dp)) }
                 }
@@ -232,7 +232,7 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
                 TrackRow(
                     t,
                     playing = playerState.current?.id == t.id,
-                    onClick = { c.player.play(shownTracks, shown.indexOf(row), contextUri = collection.contextUri(c.username.value), contextTitle = playTitle) },
+                    onClick = { c.player.play(shownTracks, shown.indexOf(row), contextUri = collection.contextUri(c.username.value), contextTitle = playTitle); c.contextHistory.record(collection) },
                     onMore = { menu = TrackMenu(t, context = collection, occurrence = row.occurrence) },
                     onSwipeQueue = { c.player.addToQueue(t) },
                 )

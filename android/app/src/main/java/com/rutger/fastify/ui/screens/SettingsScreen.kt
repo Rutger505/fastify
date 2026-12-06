@@ -177,6 +177,8 @@ fun SettingsScreen(onBack: () -> Unit) {
                     }
                 }
             }
+
+            AccountSection(c)
         }
     }
 }
@@ -222,6 +224,34 @@ private fun NormalisationLevel.label() = when (this) {
     NormalisationLevel.QUIET -> "Quiet (−5 dB)"
     NormalisationLevel.NORMAL -> "Normal (default)"
     NormalisationLevel.LOUD -> "Loud (+3 dB)"
+}
+
+/** Account + log out (stops playback, drops caches and history); needs a second tap within 3 s. */
+@Composable
+private fun AccountSection(c: AppContainer) {
+    val username by c.username.collectAsStateWithLifecycle()
+    var armed by remember { mutableStateOf(false) }
+    LaunchedEffect(armed) {
+        if (armed) {
+            delay(3_000)
+            armed = false
+        }
+    }
+    SectionHeader("Account")
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            username?.let { "Logged in as $it" } ?: "Logged in",
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f),
+        )
+        OutlinedButton(onClick = { if (armed) c.logout() else armed = true }) {
+            Text(if (armed) "Tap again" else "Log out")
+        }
+    }
 }
 
 /** One cache kind: size line + a clear button that needs a second tap within 3 s. */

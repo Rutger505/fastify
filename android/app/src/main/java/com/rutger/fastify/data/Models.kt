@@ -47,6 +47,8 @@ data class Collection(
     val owner: String? = null,
     /** Playlist owner's display name (profile nickname), shown in the opened playlist. */
     val ownerName: String? = null,
+    /** Who made it, for sorting by creator: playlist owner's name, album artists. */
+    val creator: String? = null,
 ) {
     val cacheKey: String get() = "${kind.name.lowercase()}_$id"
 
@@ -71,14 +73,49 @@ data class Collection(
     }
 }
 
+/** Library + home sections. Recently played tracks are live from [PlayHistory], not in here. */
 @Serializable
 data class HomeData(
-    val recent: List<Track> = emptyList(),
+    /** Rootlist playlists. */
     val playlists: List<Collection> = emptyList(),
+    /** Saved albums. */
     val albums: List<Collection> = emptyList(),
-    /** Wrapped "Your Top Songs <year>" playlists, newest first (not in the rootlist). */
-    val topSongs: List<Collection> = emptyList(),
-)
+    /** Spotify's personal playlists (On Repeat, Wrapped "Your Top Songs <year>", mixes); not in the rootlist. */
+    val madeForYou: List<Collection> = emptyList(),
+    /**
+     * Playlists/albums played on any device (Spotify's recently-played), newest first. Library ones
+     * plus the most recent others (headers fetched), see [LibraryRepository].
+     */
+    val played: List<PlayedCollection> = emptyList(),
+    /** Last recently-played fetch failed (then [played] is the cached list); not stored. */
+    @kotlinx.serialization.Transient val playedError: String? = null,
+) {
+    /** Every playlist/album this knows the header of (library first). */
+    fun allCollections(): List<Collection> = playlists + madeForYou + albums + played.map { it.collection }
+}
+
+/** A playlist/album with when it was last played (unix ms). */
+@Serializable
+data class PlayedCollection(val collection: Collection, val playedAt: Long)
+
+/**
+ * Spotify's recently played ([HomeData.played]) merged with Fastify's own ([ContextHistory]), by
+ * collection, latest play wins; newest first.
+ */
+fun mergePlayed(remote: List<PlayedCollection>, local: List<PlayedCollection>): List<PlayedCollection> {
+    val byKey = LinkedHashMap<String, PlayedCollection>()
+    for (p in remote + local) {
+        val key = p.collection.cacheKey
+        val old = byKey[key]
+        // Keep the remote header (fresher: refetched each refresh), with the latest time.
+        byKey[key] = when {
+            old == null -> p
+            p.playedAt > old.playedAt -> old.copy(playedAt = p.playedAt)
+            else -> old
+        }
+    }
+    return byKey.values.sortedByDescending { it.playedAt }
+}
 
 @Serializable
 data class SearchResults(

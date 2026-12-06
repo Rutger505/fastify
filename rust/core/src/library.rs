@@ -68,6 +68,16 @@ pub struct AlbumInfo {
     pub release_date: Option<String>,
 }
 
+/// A playlist or album the user played, on any device (recently-played service).
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct PlayedContext {
+    /// "playlist" or "album".
+    pub kind: String,
+    pub id: String,
+    /// Unix time in ms.
+    pub last_played_ms: i64,
+}
+
 const IMAGE_BASE: &str = "https://i.scdn.co/image/";
 const METADATA_BATCH: usize = 100;
 const ROOTLIST_PAGE: usize = 500;
@@ -560,6 +570,89 @@ pub async fn saved_albums(session: &Session) -> Result<Vec<AlbumInfo>, CoreError
     hydrate_albums(session, &ids).await
 }
 
+/// Contexts the recently-played service returns (its maximum).
+const RECENTLY_PLAYED_LIMIT: u32 = 50;
+
+/// Playlists and albums played on any device, most recent first. The service also lists
+/// artists, Liked Songs etc.; those are left out.
+pub async fn recently_played(session: &Session) -> Result<Vec<PlayedContext>, CoreError> {
+    let path = format!(
+        "/recently-played/v3/user/{}/recently-played?format=json&offset=0&limit={RECENTLY_PLAYED_LIMIT}&filter=default",
+        session.username()
+    );
+    let body = session
+        .spclient()
+        .request(&Method::GET, &path, None, None)
+        .await?;
+    let out = parse_recently_played(&body)?;
+    log::debug!("recently played: {} playlists/albums", out.len());
+    Ok(out)
+}
+
+fn parse_recently_played(json: &[u8]) -> Result<Vec<PlayedContext>, CoreError> {
+    let v: serde_json::Value = serde_json::from_slice(json).map_err(CoreError::other)?;
+    let items = v
+        .get("playContexts")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| CoreError::other("recently-played: no playContexts in response"))?;
+    Ok(items
+        .iter()
+        .filter_map(|i| {
+            let uri = i.get("uri")?.as_str()?;
+            let at = i.get("lastPlayedTime")?.as_i64()?;
+            ["playlist", "album"].into_iter().find_map(|kind| {
+                Some(PlayedContext {
+                    kind: kind.to_owned(),
+                    id: id_from_uri(uri, kind)?.to_owned(),
+                    last_played_ms: at,
+                })
+            })
+        })
+        .collect())
+}
+
+/// Headers of playlists outside the rootlist (name, owner + display name, cover, length), fetched
+/// in parallel. Failures are logged and left out.
+pub async fn playlist_infos(session: &Session, ids: &[String]) -> Vec<PlaylistInfo> {
+    let mut set = tokio::task::JoinSet::new();
+    for (i, id) in ids.iter().enumerate() {
+        let (session, id) = (session.clone(), id.clone());
+        set.spawn(async move { (i, id.clone(), playlist_info(&session, &id).await) });
+    }
+    let mut found = Vec::new();
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok((i, _, Ok(p))) => found.push((i, p)),
+            Ok((_, id, Err(e))) => log::warn!("playlist header {id} failed: {e}"),
+            Err(e) => log::warn!("playlist header task failed: {e}"),
+        }
+    }
+    found.sort_by_key(|(i, _)| *i);
+    let mut out: Vec<PlaylistInfo> = found.into_iter().map(|(_, p)| p).collect();
+    let owners: HashSet<String> = out.iter().map(|p| p.owner.clone()).collect();
+    let names = display_names(session, owners.iter().map(String::as_str)).await;
+    for p in &mut out {
+        if let Some(name) = names.get(&p.owner) {
+            p.owner_name = name.clone();
+        }
+    }
+    out
+}
+
+async fn playlist_info(session: &Session, id: &str) -> Result<PlaylistInfo, CoreError> {
+    let bytes = session.spclient().get_playlist(&parse_id(id)?).await?;
+    let list = SelectedListContent::parse_from_bytes(&bytes).map_err(CoreError::other)?;
+    let attrs = list.attributes.get_or_default();
+    Ok(PlaylistInfo {
+        id: id.to_owned(),
+        name: attrs.name().to_owned(),
+        owner: list.owner_username().to_owned(),
+        owner_name: String::new(),
+        image_url: playlist_image(attrs),
+        length: list.length().max(0) as u32,
+    })
+}
+
 /// Catalog search through context-resolve. Tracks only (that's all this endpoint returns).
 pub async fn search_tracks(session: &Session, query: &str) -> Result<Vec<TrackInfo>, CoreError> {
     let q = query
@@ -816,6 +909,21 @@ fn decode_page_response(data: &[u8]) -> Result<(Vec<CollectionItem>, String), St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recently_played_keeps_playlists_and_albums() {
+        let json = br#"{"playContexts":[
+            {"uri":"spotify:playlist:339HFTHUHKv68zKtBfNnP9","lastPlayedTime":1793702343079,"lastPlayedTrackUri":"spotify:track:5guPyFIoUaIe5425GG2L2I"},
+            {"uri":"spotify:artist:165ZgPlLkK7bf5bDoFc6Sb","lastPlayedTime":1793304153020},
+            {"uri":"spotify:user:x:collection","lastPlayedTime":1793304153000},
+            {"uri":"spotify:album:6WUKgzA0gZMNkA6QzLvk0S","lastPlayedTime":1793340367070}
+        ]}"#;
+        let got = parse_recently_played(json).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0], PlayedContext { kind: "playlist".into(), id: "339HFTHUHKv68zKtBfNnP9".into(), last_played_ms: 1793702343079 });
+        assert_eq!(got[1].kind, "album");
+        assert!(parse_recently_played(b"{}").is_err());
+    }
 
     #[test]
     fn profile_name() {
