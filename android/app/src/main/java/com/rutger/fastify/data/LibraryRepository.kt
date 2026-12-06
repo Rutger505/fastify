@@ -191,6 +191,8 @@ class LibraryRepository(
             monthlyListeners = a.monthlyListeners?.toLong(),
             followers = a.followers?.toLong(),
             topCities = a.topCities.map { ArtistCityItem(it.city, it.country, it.listeners.toLong()) },
+            headerImageUrl = a.headerImageUrl,
+            gallery = a.gallery,
         ).also { page -> a.followed?.let { recordFollowed(page.id, it) } }
     }
 

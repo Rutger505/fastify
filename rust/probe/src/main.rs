@@ -184,7 +184,7 @@ async fn main() {
             let id = args.get(3).expect("artist id").clone();
             match core.clone().artist(id).await {
                 Ok(a) => {
-                    println!("{} img={:?} followed={:?}", a.name, a.image_url, a.followed);
+                    println!("{} img={:?} header={:?} gallery={} followed={:?}", a.name, a.image_url, a.header_image_url, a.gallery.len(), a.followed);
                     println!("related ({}): {:?}", a.related.len(), a.related.iter().take(6).map(|r| format!("{} {} img={}", r.id, r.name, r.image_url.is_some())).collect::<Vec<_>>());
                     println!("bio: {:?}", a.biography.map(|b| b.chars().take(120).collect::<String>()));
                     println!("monthly={:?} followers={:?} cities={:?}", a.monthly_listeners, a.followers, a.top_cities.iter().map(|c| format!("{} {} {}", c.city, c.country, c.listeners)).collect::<Vec<_>>());
