@@ -11,7 +11,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 
 /**
- * Playlists/albums played in Fastify, newest first (one entry each), so "Jump back in" shows them
+ * Playlists/albums/Liked Songs played in Fastify, newest first (one entry each), so "Jump back in" shows them
  * right away; Spotify's recently-played only catches up on the next refresh, if at all.
  */
 class ContextHistory(private val file: File, private val scope: CoroutineScope) {
@@ -22,10 +22,12 @@ class ContextHistory(private val file: File, private val scope: CoroutineScope) 
     private val _items = MutableStateFlow(load())
     val items: StateFlow<List<PlayedCollection>> = _items
 
-    /** Started playback of [c] (main thread is fine: saved on IO); other kinds (Liked Songs, artist) aren't tracked. */
+    /** Started playback of [col] (main thread is fine: saved on IO); an artist's liked songs aren't tracked. */
     @Synchronized
-    fun record(c: Collection) {
-        if (c.kind != CollectionKind.PLAYLIST && c.kind != CollectionKind.ALBUM) return
+    fun record(col: Collection) {
+        if (col.kind == CollectionKind.ARTIST_LIKED) return
+        // Library passes Liked Songs with a "Pinned" subtitle; store the plain one.
+        val c = if (col.kind == CollectionKind.LIKED) Collection.Liked else col
         val list = listOf(PlayedCollection(c, System.currentTimeMillis())) +
             _items.value.filter { it.collection.cacheKey != c.cacheKey }.take(MAX - 1)
         _items.value = list

@@ -588,7 +588,7 @@ pub async fn recently_played(session: &Session) -> Result<Vec<PlayedContext>, Co
         .request(&Method::GET, &path, None, None)
         .await?;
     let out = parse_recently_played(&body)?;
-    log::debug!("recently played: {} playlists/albums", out.len());
+    log::debug!("recently played: {} playlists/albums/liked", out.len());
     Ok(out)
 }
 
@@ -603,6 +603,10 @@ fn parse_recently_played(json: &[u8]) -> Result<Vec<PlayedContext>, CoreError> {
         .filter_map(|i| {
             let uri = i.get("uri")?.as_str()?;
             let at = i.get("lastPlayedTime")?.as_i64()?;
+            // Liked Songs: same kind/id as the app's Collection.Liked cache key ("liked_liked").
+            if uri.ends_with(":collection") || uri == "spotify:collection:tracks" {
+                return Some(PlayedContext { kind: "liked".into(), id: "liked".into(), last_played_ms: at });
+            }
             ["playlist", "album"].into_iter().find_map(|kind| {
                 Some(PlayedContext {
                     kind: kind.to_owned(),
@@ -915,7 +919,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recently_played_keeps_playlists_and_albums() {
+    fn recently_played_keeps_playlists_albums_and_liked() {
         let json = br#"{"playContexts":[
             {"uri":"spotify:playlist:339HFTHUHKv68zKtBfNnP9","lastPlayedTime":1793702343079,"lastPlayedTrackUri":"spotify:track:5guPyFIoUaIe5425GG2L2I"},
             {"uri":"spotify:artist:165ZgPlLkK7bf5bDoFc6Sb","lastPlayedTime":1793304153020},
@@ -923,9 +927,10 @@ mod tests {
             {"uri":"spotify:album:6WUKgzA0gZMNkA6QzLvk0S","lastPlayedTime":1793340367070}
         ]}"#;
         let got = parse_recently_played(json).unwrap();
-        assert_eq!(got.len(), 2);
+        assert_eq!(got.len(), 3);
         assert_eq!(got[0], PlayedContext { kind: "playlist".into(), id: "339HFTHUHKv68zKtBfNnP9".into(), last_played_ms: 1793702343079 });
-        assert_eq!(got[1].kind, "album");
+        assert_eq!(got[1], PlayedContext { kind: "liked".into(), id: "liked".into(), last_played_ms: 1793304153000 });
+        assert_eq!(got[2].kind, "album");
         assert!(parse_recently_played(b"{}").is_err());
     }
 
