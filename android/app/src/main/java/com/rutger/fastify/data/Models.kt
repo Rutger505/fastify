@@ -105,7 +105,15 @@ data class ArtistPageData(
     val related: List<ArtistItem> = emptyList(),
     /** Followed when fetched; null in snapshots written before this existed (unknown). */
     val followed: Boolean? = null,
+    /** "About" stats; null/empty when Spotify didn't provide them or in older snapshots. */
+    val monthlyListeners: Long? = null,
+    val followers: Long? = null,
+    val topCities: List<ArtistCityItem> = emptyList(),
 )
+
+/** One "Where people listen" row on the artist page. */
+@Serializable
+data class ArtistCityItem(val city: String, val country: String, val listeners: Long)
 
 /** Album details the track list doesn't carry: who made it and when. */
 @Serializable

@@ -258,6 +258,29 @@ pub struct ArtistOverview {
     pub related: Vec<ArtistInfo>,
     /// Whether the user follows the artist (`saved`). None when the field is missing.
     pub saved: Option<bool>,
+    /// `profile.biography.text` (light HTML). ARTIST_V4 often has none where this does.
+    pub biography: Option<String>,
+    /// `stats`: monthly listeners, followers, top cities (the official app's "About").
+    pub monthly_listeners: Option<u64>,
+    pub followers: Option<u64>,
+    pub top_cities: Vec<ArtistCity>,
+}
+
+/// One "Where people listen" row.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct ArtistCity {
+    pub city: String,
+    pub country: String,
+    pub listeners: u64,
+}
+
+/// Spotify sends counts as numbers or strings.
+fn count(v: Option<&Value>) -> Option<u64> {
+    match v? {
+        Value::String(s) => s.parse().ok(),
+        Value::Number(n) => n.as_u64(),
+        _ => None,
+    }
 }
 
 pub async fn artist_overview(session: &Session, artist_id: &str) -> Result<ArtistOverview, CoreError> {
@@ -269,11 +292,15 @@ pub async fn artist_overview(session: &Session, artist_id: &str) -> Result<Artis
     .await?;
     let o = parse_artist_overview(&data);
     log::debug!(
-        "artist {artist_id} overview: {} play counts, avatar={}, {} related, saved={:?}",
+        "artist {artist_id} overview: {} play counts, avatar={}, {} related, saved={:?}, bio={}, monthly={:?}, followers={:?}, {} cities",
         o.playcounts.len(),
         o.avatar_url.is_some(),
         o.related.len(),
-        o.saved
+        o.saved,
+        o.biography.is_some(),
+        o.monthly_listeners,
+        o.followers,
+        o.top_cities.len()
     );
     Ok(o)
 }
@@ -294,13 +321,7 @@ fn parse_artist_overview(data: &Value) -> ArtistOverview {
         .filter_map(|i| {
             let t = i.get("track")?;
             let id = t.get("uri")?.as_str()?.strip_prefix("spotify:track:")?.to_owned();
-            // Spotify sends the count as a string.
-            let count = match t.get("playcount")? {
-                Value::String(s) => s.parse().ok()?,
-                Value::Number(n) => n.as_u64()?,
-                _ => return None,
-            };
-            Some((id, count))
+            Some((id, count(t.get("playcount"))?))
         })
         .collect();
     if playcounts.len() < tops.len() {
@@ -319,11 +340,43 @@ fn parse_artist_overview(data: &Value) -> ArtistOverview {
             related_items.len()
         );
     }
+    let city_items = a
+        .pointer("/stats/topCities/items")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let top_cities: Vec<ArtistCity> = city_items
+        .iter()
+        .filter_map(|c| {
+            Some(ArtistCity {
+                city: c.get("city")?.as_str()?.to_owned(),
+                country: c.get("country").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                listeners: count(c.get("numberOfListeners"))?,
+            })
+        })
+        .collect();
+    if top_cities.len() < city_items.len() {
+        log::warn!(
+            "artist overview: {} of {} top cities unparseable",
+            city_items.len() - top_cities.len(),
+            city_items.len()
+        );
+    }
+    let biography = a
+        .pointer("/profile/biography/text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned);
     ArtistOverview {
         playcounts,
         avatar_url: largest_source(a.pointer("/visuals/avatarImage/sources")),
         related,
         saved: a.get("saved").and_then(Value::as_bool),
+        biography,
+        monthly_listeners: count(a.pointer("/stats/monthlyListeners")),
+        followers: count(a.pointer("/stats/followers")),
+        top_cities,
     }
 }
 
@@ -483,12 +536,18 @@ mod tests {
         assert_eq!(o.related[0].id, "4LG4Bs1Gadht7TCrMytQUO");
         assert_eq!(o.related[0].name, "The Shins");
         assert!(o.related[0].image_url.as_deref().unwrap().contains("e5eb"));
+        assert!(o.biography.as_deref().unwrap().starts_with("Band of Horses"));
+        assert_eq!(o.monthly_listeners, Some(3_200_000));
+        assert_eq!(o.followers, Some(1_100_000));
+        // The second city has no listener count: skipped (and logged).
+        assert_eq!(o.top_cities, vec![ArtistCity { city: "Seattle".into(), country: "US".into(), listeners: 90_000 }]);
     }
 
     #[test]
     fn overview_without_artist() {
         let o = parse_artist_overview(&json!({ "artistUnion": null }));
         assert!(o.related.is_empty() && o.avatar_url.is_none() && o.saved.is_none());
+        assert!(o.biography.is_none() && o.monthly_listeners.is_none() && o.top_cities.is_empty());
     }
 
     #[test]
