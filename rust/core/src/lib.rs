@@ -51,7 +51,7 @@ pub struct JamEvent {
     pub reason: String,
 }
 use keystore::{KeyEntry, KeyStore};
-pub use library::{AlbumInfo, ArtistInfo, ArtistRef, PlaylistInfo, TrackInfo};
+pub use library::{AlbumInfo, ArtistInfo, ArtistRef, PlayedContext, PlaylistInfo, TrackInfo};
 pub use stream::TrackStream;
 
 uniffi::setup_scaffolding!();
@@ -461,9 +461,30 @@ impl FastifyCore {
             .await
     }
 
-    /// The user's Wrapped "Your Top Songs <year>" playlists, newest first.
-    pub async fn top_songs_playlists(self: Arc<Self>) -> Result<Vec<PlaylistInfo>, CoreError> {
-        self.with_session(|s| async move { pathfinder::top_songs_playlists(&s).await })
+    /// Spotify's personal playlists ("Made for you"): On Repeat, Repeat Rewind, Wrapped "Your Top
+    /// Songs <year>" (newest first), All-Time Top Songs, Discover Weekly, Release Radar, Daily Mixes.
+    pub async fn made_for_you(self: Arc<Self>) -> Result<Vec<PlaylistInfo>, CoreError> {
+        self.with_session(|s| async move { pathfinder::made_for_you(&s).await })
+            .await
+    }
+
+    /// Playlists and albums the user played on any device, most recent first (Spotify's
+    /// recently-played service, last 50 contexts; artists etc. left out).
+    pub async fn recently_played(self: Arc<Self>) -> Result<Vec<PlayedContext>, CoreError> {
+        self.with_session(|s| async move { library::recently_played(&s).await })
+            .await
+    }
+
+    /// Playlist headers (name, owner, cover, length) by id, for playlists outside the rootlist.
+    /// Failed ones are logged and left out.
+    pub async fn playlist_infos(self: Arc<Self>, ids: Vec<String>) -> Result<Vec<PlaylistInfo>, CoreError> {
+        self.with_session(|s| async move { Ok(library::playlist_infos(&s, &ids).await) })
+            .await
+    }
+
+    /// Album headers by id (extended metadata), in the given order.
+    pub async fn albums(self: Arc<Self>, ids: Vec<String>) -> Result<Vec<AlbumInfo>, CoreError> {
+        self.with_session(|s| async move { library::hydrate_albums(&s, &ids).await })
             .await
     }
 

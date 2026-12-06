@@ -3,6 +3,7 @@
 //!   fastify-probe <data-dir> login     # OAuth; prints the URL, waits on 127.0.0.1:8898
 //!   fastify-probe <data-dir> run       # every library call the app makes
 //!   fastify-probe <data-dir> raw <path>  # raw spclient GET
+//!   fastify-probe <data-dir> topsongs | recent  # made-for-you playlists | recently played playlists/albums (+ headers)
 //!   fastify-probe <data-dir> artist|album|lyrics <id>
 //!   fastify-probe <data-dir> plcreate <name> | plrename <playlist> <name> | pladd <playlist> <track> | plrm <playlist> <track> <occurrence> | plrmall <playlist> <track> | plhas <pl1,pl2,..> <track>
 //!   fastify-probe <data-dir> plremove <playlist id|uri>  # remove from library (= delete own / unfollow); edits the real rootlist!
@@ -150,8 +151,24 @@ async fn main() {
                 Err(e) => println!("ERR {e}"),
             }
         }
-        "topsongs" => match core.clone().top_songs_playlists().await {
+        "topsongs" => match core.clone().made_for_you().await {
             Ok(l) => for p in l { println!("{} {} by {} {:?}", p.id, p.name, p.owner, p.image_url) },
+            Err(e) => println!("ERR {e}"),
+        },
+        "recent" => match core.clone().recently_played().await {
+            Ok(l) => {
+                let playlists: Vec<String> = l.iter().filter(|c| c.kind == "playlist").map(|c| c.id.clone()).collect();
+                let albums: Vec<String> = l.iter().filter(|c| c.kind == "album").map(|c| c.id.clone()).collect();
+                for c in &l { println!("{} {} {}", c.last_played_ms, c.kind, c.id) }
+                match core.clone().playlist_infos(playlists).await {
+                    Ok(ps) => for p in ps { println!("playlist {} {} by {} ({}) {} songs {:?}", p.id, p.name, p.owner_name, p.owner, p.length, p.image_url) },
+                    Err(e) => println!("ERR playlists {e}"),
+                }
+                match core.clone().albums(albums).await {
+                    Ok(a) => for a in a { println!("album {} {} - {}", a.id, a.name, a.artists) },
+                    Err(e) => println!("ERR albums {e}"),
+                }
+            }
             Err(e) => println!("ERR {e}"),
         },
         "raw" => {

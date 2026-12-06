@@ -58,6 +58,9 @@ import com.rutger.fastify.data.Collection
 import com.rutger.fastify.ui.screens.ArtistScreen
 import com.rutger.fastify.ui.screens.CollectionScreen
 import com.rutger.fastify.ui.screens.DiagnosticsScreen
+import com.rutger.fastify.ui.screens.HistoryScreen
+import com.rutger.fastify.ui.screens.LibraryScreen
+import com.rutger.fastify.ui.screens.MadeForYouScreen
 import com.rutger.fastify.ui.screens.ShazamScreen
 import com.rutger.fastify.ui.screens.ShazamViewModel
 import com.rutger.fastify.ui.screens.StealthLoader
@@ -101,6 +104,9 @@ class Navigator(private val nav: NavHostController) {
 
     fun openArtist(id: String) = go("artist/$id")
     fun openNewReleases() = go("new")
+    fun openLibrary() = go("library")
+    fun openHistory() = go("history")
+    fun openMadeForYou() = go("madeforyou")
     fun openPlayer() = nav.navigate("player")
     fun openLyrics() = nav.navigate("lyrics")
     fun openDiagnostics() = nav.navigate("diagnostics")
@@ -251,6 +257,9 @@ fun FastifyNavHost() {
                 composable("search") { SearchScreen() }
                 composable("shazam") { ShazamScreen(shazam) }
                 composable("new") { NewReleasesScreen() }
+                composable("library") { LibraryScreen() }
+                composable("history") { HistoryScreen() }
+                composable("madeforyou") { MadeForYouScreen() }
                 composable(
                     COLLECTION_ROUTE,
                     arguments = listOf(navArgument("c") { nullable = false }),

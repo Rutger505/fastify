@@ -46,7 +46,7 @@ fun NewReleasesScreen() {
                     IconButton(onClick = { nav.back() }, modifier = Modifier.padding(4.dp)) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
                     }
-                    Text("New releases", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text("New releases for you", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 }
             }
             item {
