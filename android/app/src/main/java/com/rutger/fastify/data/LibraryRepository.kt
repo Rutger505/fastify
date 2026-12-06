@@ -186,6 +186,9 @@ class LibraryRepository(
             related = a.related.map { it.toArtistItem() }.distinctBy { it.id },
             // Core null = both sources failed: fall back to the cached followed ids, don't record.
             followed = a.followed ?: _followedIds.value?.contains(a.id),
+            monthlyListeners = a.monthlyListeners?.toLong(),
+            followers = a.followers?.toLong(),
+            topCities = a.topCities.map { ArtistCityItem(it.city, it.country, it.listeners.toLong()) },
         ).also { page -> a.followed?.let { recordFollowed(page.id, it) } }
     }
 

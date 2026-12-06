@@ -166,6 +166,7 @@ async fn main() {
                     println!("{} img={:?} followed={:?}", a.name, a.image_url, a.followed);
                     println!("related ({}): {:?}", a.related.len(), a.related.iter().take(6).map(|r| format!("{} {} img={}", r.id, r.name, r.image_url.is_some())).collect::<Vec<_>>());
                     println!("bio: {:?}", a.biography.map(|b| b.chars().take(120).collect::<String>()));
+                    println!("monthly={:?} followers={:?} cities={:?}", a.monthly_listeners, a.followers, a.top_cities.iter().map(|c| format!("{} {} {}", c.city, c.country, c.listeners)).collect::<Vec<_>>());
                     println!("top: {}", tracks(&a.top_tracks));
                     println!("top ids: {}", a.top_tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>().join(" "));
                     for (name, list) in [("albums", &a.albums), ("singles", &a.singles), ("compilations", &a.compilations), ("appears_on", &a.appears_on)] {

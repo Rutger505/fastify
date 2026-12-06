@@ -34,6 +34,7 @@ use tokio::sync::Mutex;
 
 pub use applog::{LogSink, set_log_sink};
 pub use catalog::{AlbumPage, ArtistPage, LyricLine, Lyrics};
+pub use pathfinder::ArtistCity;
 pub use connect::{
     ConnectRequest, IncomingRequest, LocalPlayer, RemoteCommand, RemoteDevice, RemoteState,
     RemoteTrack,
