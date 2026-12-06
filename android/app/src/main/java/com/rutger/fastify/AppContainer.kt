@@ -6,7 +6,9 @@ import com.rutger.fastify.diag.NetworkLog
 import com.rutger.fastify.auth.AuthManager
 import com.rutger.fastify.core.FastifyCore
 import com.rutger.fastify.data.AudioCacheSettings
+import com.rutger.fastify.data.ContextHistory
 import com.rutger.fastify.data.LibraryRepository
+import com.rutger.fastify.data.NormalisationSettings
 import com.rutger.fastify.data.SnapshotStore
 import com.rutger.fastify.data.Unplayable
 import com.rutger.fastify.data.PlayHistory
@@ -14,6 +16,7 @@ import com.rutger.fastify.data.SearchHistory
 import com.rutger.fastify.data.ShazamHistory
 import com.rutger.fastify.playback.ConnectRemote
 import com.rutger.fastify.playback.JamController
+import com.rutger.fastify.playback.Normalisation
 import com.rutger.fastify.playback.PlayerConnection
 import com.rutger.fastify.playback.Prefetcher
 import com.rutger.fastify.playback.QueueStore
@@ -52,16 +55,18 @@ class AppContainer(val app: Application) {
             .build()
     }
 
-    val auth by lazy { AuthManager(app, { http }, { core }) }
+    val auth by lazy { AuthManager(app, { http }, { core }, foreground, NetworkLog.state) }
     val history by lazy { PlayHistory(File(app.filesDir, "history.json")) }
     val searchHistory by lazy { SearchHistory(File(app.filesDir, "search_history.json")) }
     val shazamHistory by lazy { ShazamHistory(File(app.filesDir, "shazam_history.json"), File(app.filesDir, "shazam_seen")) }
     val snapshots by lazy { SnapshotStore(File(app.filesDir, "snapshots")) }
-    val library by lazy { LibraryRepository({ core }, snapshots, history) }
+    val library by lazy { LibraryRepository({ core }, snapshots) }
+    val contextHistory by lazy { ContextHistory(File(app.filesDir, "played_contexts.json"), scope) }
     val queueStore by lazy { QueueStore(File(app.filesDir, "queue.json")) }
     val shuffle by lazy { ShuffleStore(app.getSharedPreferences("shuffle", android.content.Context.MODE_PRIVATE)) }
     val unplayable by lazy { Unplayable(app.getSharedPreferences("unplayable", android.content.Context.MODE_PRIVATE)) }
-    val streams by lazy { StreamPool(unplayable) { core } }
+    val streams by lazy { StreamPool(unplayable, normalisation) { core } }
+    val normalisation by lazy { Normalisation(NormalisationSettings(app)) }
     val prefetcher by lazy { Prefetcher(scope, unplayable) { core } }
     val remote: ConnectRemote by lazy { ConnectRemote({ core }, { player.localState.value }) }
     val contextTitles by lazy { ContextTitles(app.getSharedPreferences("context_titles", android.content.Context.MODE_PRIVATE)) }
@@ -77,6 +82,20 @@ class AppContainer(val app: Application) {
     private val _username by lazy { MutableStateFlow(sessionPrefs.getString("username", null)) }
     /** Canonical Spotify username (known after the first connect), to tell own playlists apart. */
     val username: StateFlow<String?> get() = _username
+
+    /** Log out (Settings): stop playback and drop everything tied to the account. */
+    fun logout() {
+        AppLog.i("Auth", "log out from Settings")
+        player.stopAndClear()
+        queueStore.clear()
+        library.clear()
+        history.clear()
+        contextHistory.clear()
+        streams.clear()
+        unplayable.clear()
+        forgetUser()
+        auth.logout()
+    }
 
     fun forgetUser() {
         sessionPrefs.edit().clear().apply()

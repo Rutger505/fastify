@@ -44,8 +44,8 @@ class PlaybackService : MediaSessionService() {
     /** Unplayable tracks skipped in a row: stops when the whole queue is (repeat all). */
     private var unplayableRun = 0
 
-    /** What the current queue was started from (spotify:playlist:..., ...), seeds autoplay. */
-    private var contextUri: String? = null
+    /** What the current queue was started from (spotify:playlist:..., ...), seeds autoplay; album gain (audio renderer thread). */
+    @Volatile private var contextUri: String? = null
     private var autoplayJob: Job? = null
     /** Seed + queue size of the last autoplay request that returned nothing: don't repeat it. */
     private var autoplayExhausted: String? = null
@@ -61,7 +61,8 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         val c = container
-        player = ExoPlayer.Builder(this)
+        // Volume normalisation lives in the audio renderer + sink (gain per media item).
+        player = ExoPlayer.Builder(this, NormalisingRenderersFactory(this, c.normalisation) { contextUri })
             .setMediaSourceFactory(DefaultMediaSourceFactory(SpotifyDataSource.Factory(c.streams)))
             .setAudioAttributes(
                 AudioAttributes.Builder()

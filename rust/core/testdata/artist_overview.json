@@ -5,7 +5,11 @@
   "uri": "spotify:artist:0OdUWJ0sBjDrqHygGUXeCF",
   "saved": false,
   "profile": {
-   "name": "Band of Horses"
+   "name": "Band of Horses",
+   "biography": {
+    "text": "Band of Horses is an American rock band formed in Seattle.",
+    "type": "AUTOBIOGRAPHY"
+   }
   },
   "visuals": {
    "avatarImage": {
@@ -124,6 +128,25 @@
      }
     ]
    }
+  },
+  "stats": {
+   "followers": 1100000,
+   "monthlyListeners": "3200000",
+   "topCities": {
+    "items": [
+     {
+      "city": "Seattle",
+      "country": "US",
+      "numberOfListeners": 90000,
+      "region": "WA"
+     },
+     {
+      "city": "Portland",
+      "country": "US"
+     }
+    ]
+   },
+   "worldRank": 0
   }
  }
 }

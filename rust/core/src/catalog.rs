@@ -9,6 +9,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 
 use crate::CoreError;
+use crate::pathfinder::ArtistCity;
 use crate::library::{
     AlbumInfo, ArtistInfo, TrackInfo, album_info, base62, best_image, collection_set, extended, hydrate_albums,
     hydrate_tracks, id_from_uri, parse_id,
@@ -28,6 +29,10 @@ pub struct ArtistPage {
     pub related: Vec<ArtistInfo>,
     /// The user follows this artist (collection2 set "artist"). None when both sources failed.
     pub followed: Option<bool>,
+    /// "About" stats from the overview; None/empty when pathfinder failed.
+    pub monthly_listeners: Option<u64>,
+    pub followers: Option<u64>,
+    pub top_cities: Vec<ArtistCity>,
     pub albums: Vec<AlbumInfo>,
     pub singles: Vec<AlbumInfo>,
     pub compilations: Vec<AlbumInfo>,
@@ -164,14 +169,18 @@ pub async fn artist(session: &Session, id: &str) -> Result<ArtistPage, CoreError
             None
         }
     };
-    let (top_playcounts, related) = overview
-        .map(|o| (o.playcounts, o.related))
-        .unwrap_or_default();
-    let biography = a
-        .biography
-        .iter()
-        .map(|b| b.text().trim().to_owned())
-        .find(|t| !t.is_empty());
+    let o = overview.unwrap_or_default();
+    // The overview's bio is what the official app shows; ARTIST_V4 often has none (e.g. ALBINO).
+    let biography = o.biography.or_else(|| {
+        a.biography
+            .iter()
+            .map(|b| b.text().trim().to_owned())
+            .find(|t| !t.is_empty())
+    });
+    if biography.is_none() {
+        log::debug!("artist {base62_id}: no biography in the overview nor ARTIST_V4");
+    }
+    let (top_playcounts, related) = (o.playcounts, o.related);
 
     log::debug!(
         "artist {}: {} top, {} related, followed={followed:?}, {} albums, {} singles, {} compilations, {} appears on",
@@ -192,6 +201,9 @@ pub async fn artist(session: &Session, id: &str) -> Result<ArtistPage, CoreError
         top_playcounts,
         related,
         followed,
+        monthly_listeners: o.monthly_listeners,
+        followers: o.followers,
+        top_cities: o.top_cities,
         albums,
         singles,
         compilations,

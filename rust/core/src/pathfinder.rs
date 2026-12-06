@@ -258,6 +258,29 @@ pub struct ArtistOverview {
     pub related: Vec<ArtistInfo>,
     /// Whether the user follows the artist (`saved`). None when the field is missing.
     pub saved: Option<bool>,
+    /// `profile.biography.text` (light HTML). ARTIST_V4 often has none where this does.
+    pub biography: Option<String>,
+    /// `stats`: monthly listeners, followers, top cities (the official app's "About").
+    pub monthly_listeners: Option<u64>,
+    pub followers: Option<u64>,
+    pub top_cities: Vec<ArtistCity>,
+}
+
+/// One "Where people listen" row.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct ArtistCity {
+    pub city: String,
+    pub country: String,
+    pub listeners: u64,
+}
+
+/// Spotify sends counts as numbers or strings.
+fn count(v: Option<&Value>) -> Option<u64> {
+    match v? {
+        Value::String(s) => s.parse().ok(),
+        Value::Number(n) => n.as_u64(),
+        _ => None,
+    }
 }
 
 pub async fn artist_overview(session: &Session, artist_id: &str) -> Result<ArtistOverview, CoreError> {
@@ -269,11 +292,15 @@ pub async fn artist_overview(session: &Session, artist_id: &str) -> Result<Artis
     .await?;
     let o = parse_artist_overview(&data);
     log::debug!(
-        "artist {artist_id} overview: {} play counts, avatar={}, {} related, saved={:?}",
+        "artist {artist_id} overview: {} play counts, avatar={}, {} related, saved={:?}, bio={}, monthly={:?}, followers={:?}, {} cities",
         o.playcounts.len(),
         o.avatar_url.is_some(),
         o.related.len(),
-        o.saved
+        o.saved,
+        o.biography.is_some(),
+        o.monthly_listeners,
+        o.followers,
+        o.top_cities.len()
     );
     Ok(o)
 }
@@ -294,13 +321,7 @@ fn parse_artist_overview(data: &Value) -> ArtistOverview {
         .filter_map(|i| {
             let t = i.get("track")?;
             let id = t.get("uri")?.as_str()?.strip_prefix("spotify:track:")?.to_owned();
-            // Spotify sends the count as a string.
-            let count = match t.get("playcount")? {
-                Value::String(s) => s.parse().ok()?,
-                Value::Number(n) => n.as_u64()?,
-                _ => return None,
-            };
-            Some((id, count))
+            Some((id, count(t.get("playcount"))?))
         })
         .collect();
     if playcounts.len() < tops.len() {
@@ -319,11 +340,43 @@ fn parse_artist_overview(data: &Value) -> ArtistOverview {
             related_items.len()
         );
     }
+    let city_items = a
+        .pointer("/stats/topCities/items")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let top_cities: Vec<ArtistCity> = city_items
+        .iter()
+        .filter_map(|c| {
+            Some(ArtistCity {
+                city: c.get("city")?.as_str()?.to_owned(),
+                country: c.get("country").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                listeners: count(c.get("numberOfListeners"))?,
+            })
+        })
+        .collect();
+    if top_cities.len() < city_items.len() {
+        log::warn!(
+            "artist overview: {} of {} top cities unparseable",
+            city_items.len() - top_cities.len(),
+            city_items.len()
+        );
+    }
+    let biography = a
+        .pointer("/profile/biography/text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned);
     ArtistOverview {
         playcounts,
         avatar_url: largest_source(a.pointer("/visuals/avatarImage/sources")),
         related,
         saved: a.get("saved").and_then(Value::as_bool),
+        biography,
+        monthly_listeners: count(a.pointer("/stats/monthlyListeners")),
+        followers: count(a.pointer("/stats/followers")),
+        top_cities,
     }
 }
 
@@ -358,25 +411,75 @@ fn parse_search(data: &Value) -> CatalogSearch {
     }
 }
 
-/// The user's Wrapped "Your Top Songs <year>" playlists, newest first. Spotify only finds them by
-/// search; they're recognised by owner `spotify` + a `wrapped-<year>-...` format.
-pub async fn top_songs_playlists(session: &Session) -> Result<Vec<PlaylistInfo>, CoreError> {
-    let data = search_desktop(session, "Your Top Songs", 50).await?;
-    let mut found: Vec<(i32, PlaylistInfo)> = data
-        .pointer("/searchV2/playlists/items")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|i| i.get("data")).filter_map(playlist).collect::<Vec<_>>())
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|(p, format)| {
-            let year = format.strip_prefix("wrapped-")?.split('-').next()?.parse().ok()?;
-            (p.owner == "spotify").then_some((year, p))
-        })
+/// Searches that find the personal "Made for you" playlists: Spotify only returns them through
+/// search (not in the rootlist unless saved).
+const MADE_FOR_YOU_SEARCHES: &[&str] =
+    &["Your Top Songs", "On Repeat", "Discover Weekly", "Release Radar", "Daily Mix"];
+
+/// Sort rank of a Spotify-owned playlist `format`; None = not a personal made-for-you playlist.
+/// Order: On Repeat, Repeat Rewind, Wrapped "Your Top Songs <year>" (newest first), All-Time
+/// Top Songs, Discover Weekly, Release Radar, Daily Mixes.
+fn made_for_you_rank(format: &str) -> Option<(u8, i32)> {
+    if let Some(rest) = format.strip_prefix("wrapped-") {
+        let year: i32 = rest.split('-').next()?.parse().ok()?;
+        return Some((2, -year));
+    }
+    match format {
+        "on-repeat" => Some((0, 0)),
+        "repeat-rewind" => Some((1, 0)),
+        f if f.starts_with("all-time-top-songs") => Some((3, 0)),
+        "discover-weekly" => Some((4, 0)),
+        "release-radar" => Some((5, 0)),
+        "daily-mix" => Some((6, 0)),
+        _ => None,
+    }
+}
+
+/// Spotify's personal playlists for the user ("Made for you"): On Repeat, Repeat Rewind, Wrapped
+/// "Your Top Songs <year>", All-Time Top Songs, Discover Weekly, Release Radar, Daily Mixes.
+/// Recognised by owner `spotify` + their `format`. Searches run in parallel; one failing is logged
+/// and skipped, all failing is an error.
+pub async fn made_for_you(session: &Session) -> Result<Vec<PlaylistInfo>, CoreError> {
+    let mut set = tokio::task::JoinSet::new();
+    for term in MADE_FOR_YOU_SEARCHES {
+        let session = session.clone();
+        set.spawn(async move { (*term, search_desktop(&session, term, 30).await) });
+    }
+    let mut results = Vec::new();
+    let mut last_err = None;
+    while let Some(joined) = set.join_next().await {
+        let (term, r) = joined.map_err(CoreError::other)?;
+        match r {
+            Ok(data) => results.push(data),
+            Err(e) => {
+                log::warn!("made for you: search '{term}' failed: {e}");
+                last_err = Some(e);
+            }
+        }
+    }
+    if results.is_empty() {
+        return Err(last_err.unwrap_or_else(|| CoreError::other("made for you: no searches ran")));
+    }
+    let found = pick_made_for_you(&results);
+    log::debug!("made for you: {} playlists", found.len());
+    Ok(found)
+}
+
+fn pick_made_for_you(results: &[Value]) -> Vec<PlaylistInfo> {
+    let mut found: Vec<((u8, i32), PlaylistInfo)> = results
+        .iter()
+        .filter_map(|data| data.pointer("/searchV2/playlists/items").and_then(Value::as_array))
+        .flatten()
+        .filter_map(|i| i.get("data"))
+        .filter_map(playlist)
+        .filter(|(p, _)| p.owner == "spotify")
+        .filter_map(|(p, format)| Some((made_for_you_rank(&format)?, p)))
         .collect();
-    found.sort_by(|a, b| b.0.cmp(&a.0));
-    found.dedup_by(|a, b| a.1.id == b.1.id);
-    log::debug!("top songs playlists: {:?}", found.iter().map(|(y, _)| y).collect::<Vec<_>>());
-    Ok(found.into_iter().map(|(_, p)| p).collect())
+    // Daily Mix 1..6 by name within their rank.
+    found.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    let mut seen = std::collections::HashSet::new();
+    found.retain(|(_, p)| seen.insert(p.id.clone()));
+    found.into_iter().map(|(_, p)| p).collect()
 }
 
 async fn search_desktop(session: &Session, term: &str, limit: u32) -> Result<Value, CoreError> {
@@ -465,6 +568,28 @@ fn playlist(p: &Value) -> Option<(PlaylistInfo, String)> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn made_for_you_order() {
+        let item = |id: &str, name: &str, owner: &str, format: &str| {
+            json!({"data": {"uri": format!("spotify:playlist:{id}"), "name": name, "format": format,
+                "ownerV2": {"data": {"username": owner}}}})
+        };
+        let a = json!({"searchV2": {"playlists": {"items": [
+            item("w24", "Your Top Songs 2024", "spotify", "wrapped-2024-top100"),
+            item("w25", "Your Top Songs 2025", "spotify", "wrapped-2025-top100"),
+            item("fake", "On Repeat", "someone", "on-repeat"),
+            item("ed", "Hot Hits NL", "spotify", "format-shows-shuffle"),
+        ]}}});
+        let b = json!({"searchV2": {"playlists": {"items": [
+            item("dm2", "Daily Mix 2", "spotify", "daily-mix"),
+            item("dm1", "Daily Mix 1", "spotify", "daily-mix"),
+            item("or", "On Repeat", "spotify", "on-repeat"),
+            item("w25", "Your Top Songs 2025", "spotify", "wrapped-2025-top100"),
+        ]}}});
+        let ids: Vec<String> = pick_made_for_you(&[a, b]).into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["or", "w25", "w24", "dm1", "dm2"]);
+    }
+
     // Trimmed real responses (2026-11-30), personal fields removed.
     const OVERVIEW: &str = include_str!("../testdata/artist_overview.json");
     const SEARCH: &str = include_str!("../testdata/search_desktop.json");
@@ -484,12 +609,18 @@ mod tests {
         assert_eq!(o.related[0].id, "4LG4Bs1Gadht7TCrMytQUO");
         assert_eq!(o.related[0].name, "The Shins");
         assert!(o.related[0].image_url.as_deref().unwrap().contains("e5eb"));
+        assert!(o.biography.as_deref().unwrap().starts_with("Band of Horses"));
+        assert_eq!(o.monthly_listeners, Some(3_200_000));
+        assert_eq!(o.followers, Some(1_100_000));
+        // The second city has no listener count: skipped (and logged).
+        assert_eq!(o.top_cities, vec![ArtistCity { city: "Seattle".into(), country: "US".into(), listeners: 90_000 }]);
     }
 
     #[test]
     fn overview_without_artist() {
         let o = parse_artist_overview(&json!({ "artistUnion": null }));
         assert!(o.related.is_empty() && o.avatar_url.is_none() && o.saved.is_none());
+        assert!(o.biography.is_none() && o.monthly_listeners.is_none() && o.top_cities.is_empty());
     }
 
     #[test]

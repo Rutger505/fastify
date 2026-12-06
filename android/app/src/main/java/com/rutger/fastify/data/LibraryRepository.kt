@@ -3,6 +3,7 @@ package com.rutger.fastify.data
 import com.rutger.fastify.core.AlbumInfo
 import com.rutger.fastify.core.ArtistInfo
 import com.rutger.fastify.core.FastifyCore
+import com.rutger.fastify.core.PlayedContext
 import com.rutger.fastify.core.PlaylistCollab
 import com.rutger.fastify.core.PlaylistInfo
 import com.rutger.fastify.core.TrackInfo
@@ -34,12 +35,12 @@ import kotlinx.serialization.builtins.serializer
 /**
  * Stale-while-revalidate access to the library. Everything comes from Spotify's internal APIs
  * through the librespot session (the public Web API 429s for our client id).
- * "Recently played" is Fastify's own play history.
+ * Recently played tracks are Fastify's own play history ([PlayHistory]); recently played
+ * playlists/albums come from Spotify's recently-played service plus [ContextHistory].
  */
 class LibraryRepository(
     private val core: () -> FastifyCore,
     private val store: SnapshotStore,
-    private val history: PlayHistory,
 ) {
     /** Cache keys whose snapshot changed locally (playlist edits, likes, home): screens re-read them. */
     private val _changes = MutableSharedFlow<String>(extraBufferCapacity = 16)
@@ -69,7 +70,7 @@ class LibraryRepository(
     fun cachedNewReleases(): List<Collection>? = store.read(NEW_RELEASES, COLLECTIONS)
 
     fun newReleases(): Flow<Loadable<List<Collection>>> = swr(NEW_RELEASES, COLLECTIONS) {
-        timed("new releases") { core().newReleases(NEW_RELEASE_DAYS.toUInt()) }.map { it.toCollection(showArtists = true) }
+        timed("new releases") { core().newReleases(NEW_RELEASE_DAYS.toUInt()) }.map { it.toReleaseCollection() }
     }
 
     fun cachedTracks(c: Collection): List<Track>? =
@@ -187,6 +188,9 @@ class LibraryRepository(
             related = a.related.map { it.toArtistItem() }.distinctBy { it.id },
             // Core null = both sources failed: fall back to the cached followed ids, don't record.
             followed = a.followed ?: _followedIds.value?.contains(a.id),
+            monthlyListeners = a.monthlyListeners?.toLong(),
+            followers = a.followers?.toLong(),
+            topCities = a.topCities.map { ArtistCityItem(it.city, it.country, it.listeners.toLong()) },
         ).also { page -> a.followed?.let { recordFollowed(page.id, it) } }
     }
 
@@ -250,7 +254,7 @@ class LibraryRepository(
         val r = timed("catalog search '$query'") { core().searchCatalog(query) }
         return SearchResults(
             albums = r.albums.map { it.toCollection(showArtists = true) }.distinctBy { it.id },
-            playlists = r.playlists.map { it.toCollection() }.distinctBy { it.id },
+            playlists = r.playlists.map { it.toCollection(showOwner = true) }.distinctBy { it.id },
             artists = r.artists.map { it.toArtistItem() }.distinctBy { it.id },
         )
     }
@@ -369,7 +373,12 @@ class LibraryRepository(
             throw e
         }
         AppLog.i("Library", "create playlist $id from $source: ok in ${System.currentTimeMillis() - start} ms")
-        val playlist = Collection(CollectionKind.PLAYLIST, id, name, username?.let { "By $it" }.orEmpty(), null, owner = username)
+        // Display name from another own playlist in the snapshot (the core fetched it); the next home fetch fills it anyway.
+        val ownerName = cachedHome()?.playlists?.firstOrNull { it.owner == username }?.ownerName
+        val playlist = Collection(
+            CollectionKind.PLAYLIST, id, name, librarySubtitle("Playlist", ownerName ?: username, 0u), null,
+            owner = username, ownerName = ownerName, creator = ownerName ?: username,
+        )
         updateHome { it.copy(playlists = listOf(playlist) + it.playlists.filter { p -> p.id != id }) }
         playlist
     }
@@ -388,7 +397,8 @@ class LibraryRepository(
         updateHome { h ->
             h.copy(
                 playlists = h.playlists.map { if (it.id == playlist.id) it.copy(title = name) else it },
-                topSongs = h.topSongs.map { if (it.id == playlist.id) it.copy(title = name) else it },
+                madeForYou = h.madeForYou.map { if (it.id == playlist.id) it.copy(title = name) else it },
+                played = h.played.map { p -> if (p.collection.id == playlist.id) p.copy(collection = p.collection.copy(title = name)) else p },
             )
         }
     }
@@ -422,6 +432,27 @@ class LibraryRepository(
         val msg = "$what: ok in ${System.currentTimeMillis() - start} ms"
         if (write) AppLog.i("Library", msg) else AppLog.d("Library", msg)
         result
+    }
+
+    /** Whether the playlist is in the library (home snapshot = rootlist). */
+    fun inLibrary(playlist: Collection): Boolean =
+        cachedHome()?.playlists?.any { it.id == playlist.id } == true
+
+    /**
+     * Removes a playlist from the library (rootlist): "delete" for own playlists, "unfollow" for
+     * others' (same op in Spotify). Drops it from the home snapshot right away. Throws the core's error.
+     */
+    suspend fun removeFromLibrary(playlist: Collection, source: String) = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val own = try {
+            core().removeFromLibrary(playlist.id)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            AppLog.w("Library", "remove playlist ${playlist.id} from library from $source failed after ${System.currentTimeMillis() - start} ms", e)
+            throw e
+        }
+        AppLog.i("Library", "remove playlist ${playlist.id} (${if (own) "own, deleted" else "followed, unfollowed"}) from library from $source: ok in ${System.currentTimeMillis() - start} ms")
+        updateHome { h -> h.copy(playlists = h.playlists.filter { it.id != playlist.id }) }
     }
 
     /** Owner of a playlist: from the collection itself, else the home snapshot; null = unknown. */
@@ -458,25 +489,62 @@ class LibraryRepository(
     }.flowOn(Dispatchers.IO)
 
     private suspend fun fetchHome(): HomeData = coroutineScope {
-        // Playlists are the core of the screen; albums/history failing shouldn't blank it.
+        // Playlists are the core of the screen; the other parts failing shouldn't blank it.
         val playlists = async { timed("playlists") { core().playlists() } }
         val albums = async {
             runCatching { timed("albums") { core().savedAlbums() } }
                 .onFailure { AppLog.w("Library", "saved albums failed: ${it.message}") }
                 .getOrDefault(emptyList())
         }
-        // Wrapped playlists aren't in the rootlist; keep the cached ones when the lookup fails.
-        val topSongs = async {
-            runCatching { timed("top songs") { core().topSongsPlaylists() }.map { it.toCollection() } }
-                .onFailure { AppLog.w("Library", "top songs playlists failed: ${it.message}") }
-                .getOrElse { cachedHome()?.topSongs.orEmpty() }
+        // Made-for-you playlists aren't in the rootlist; keep the cached ones when the lookup fails.
+        val madeForYou = async {
+            runCatching { timed("made for you") { core().madeForYou() }.map { it.toLibraryCollection() } }
+                .onFailure { AppLog.w("Library", "made for you playlists failed: ${it.message}") }
+                .getOrElse { cachedHome()?.madeForYou.orEmpty() }
         }
-        HomeData(
-            recent = history.recent(),
-            playlists = playlists.await().map { it.toCollection() },
-            albums = albums.await().map { Collection(CollectionKind.ALBUM, it.id, it.name, it.artists, it.imageUrl) },
-            topSongs = topSongs.await(),
+        val played = async { runCatching { timed("recently played") { core().recentlyPlayed() } } }
+        val home = HomeData(
+            playlists = playlists.await().map { it.toLibraryCollection() },
+            albums = albums.await().map { it.toLibraryCollection() },
+            madeForYou = madeForYou.await(),
         )
+        played.await().fold(
+            onSuccess = { home.copy(played = resolvePlayed(it, home)) },
+            onFailure = {
+                AppLog.w("Library", "recently played failed: ${it.message}")
+                home.copy(played = cachedHome()?.played.orEmpty(), playedError = "${it.javaClass.simpleName}: ${it.message}")
+            },
+        )
+    }
+
+    /**
+     * Recently played contexts as collections: library/made-for-you ones from [home], the rest
+     * (not saved, e.g. an album from search) from the last snapshot or, among the first
+     * [PLAYED_RESOLVE] only, fetched headers. Unresolvable ones are dropped (logged).
+     */
+    private suspend fun resolvePlayed(contexts: List<PlayedContext>, home: HomeData): List<PlayedCollection> {
+        val known = HashMap<String, Collection>()
+        cachedHome()?.played?.forEach { known[it.collection.cacheKey] = it.collection }
+        (home.playlists + home.albums + home.madeForYou).forEach { known[it.cacheKey] = it }
+        fun key(p: PlayedContext) = "${p.kind}_${p.id}"
+        val missing = contexts.take(PLAYED_RESOLVE).filter { key(it) !in known }
+        if (missing.isNotEmpty()) {
+            val playlistIds = missing.filter { it.kind == "playlist" }.map { it.id }
+            val albumIds = missing.filter { it.kind == "album" }.map { it.id }
+            if (playlistIds.isNotEmpty()) {
+                runCatching { timed("played playlist headers") { core().playlistInfos(playlistIds) } }
+                    .onSuccess { l -> l.forEach { p -> p.toLibraryCollection().let { known[it.cacheKey] = it } } }
+                    .onFailure { AppLog.w("Library", "played playlist headers failed: ${it.message}") }
+            }
+            if (albumIds.isNotEmpty()) {
+                runCatching { timed("played album headers") { core().albums(albumIds) } }
+                    .onSuccess { l -> l.forEach { a -> a.toLibraryCollection().let { known[it.cacheKey] = it } } }
+                    .onFailure { AppLog.w("Library", "played album headers failed: ${it.message}") }
+            }
+        }
+        val resolved = contexts.mapNotNull { p -> known[key(p)]?.let { PlayedCollection(it, p.lastPlayedMs) } }
+        AppLog.d("Library", "recently played: ${resolved.size} of ${contexts.size} resolved, ${missing.size} headers fetched")
+        return resolved
     }
 
     private suspend fun fetchTracks(c: Collection): List<Track> = timed("tracks ${c.cacheKey}") {
@@ -511,6 +579,8 @@ class LibraryRepository(
         private const val NEW_RELEASES = "new_releases"
         private const val NEW_RELEASE_DAYS = 60
         private const val ARTWORK_PARALLEL = 4
+        /** Recently played contexts outside the library whose headers get fetched (Jump back in shows 6). */
+        private const val PLAYED_RESOLVE = 12
         private val TRACKS = ListSerializer(Track.serializer())
         private fun playlistArtworkKey(c: Collection) = "playlist_artwork_${c.id}"
         private val COLLECTIONS = ListSerializer(Collection.serializer())
@@ -525,18 +595,52 @@ fun TrackInfo.toTrack() = Track(
 
 fun ArtistInfo.toArtistItem() = ArtistItem(id, name, imageUrl)
 
-/** "By <owner> • N songs"; search results don't know the length. */
-fun PlaylistInfo.toCollection() = Collection(
+/** Subtitle "N songs" (home, like Spotify: no owner) or "By <owner> • N songs" ([showOwner], search); search results don't know the length. */
+fun PlaylistInfo.toCollection(showOwner: Boolean = false) = Collection(
     CollectionKind.PLAYLIST, id, name.ifEmpty { "Untitled" },
     listOfNotNull(
-        (ownerName.ifEmpty { owner }).takeIf(String::isNotEmpty)?.let { "By $it" },
+        ownerLabel().takeIf { showOwner }?.let { "By $it" },
         length.takeIf { it > 0u }?.let { "$it songs" },
     ).joinToString(" • "),
     imageUrl,
     owner = owner.takeIf(String::isNotEmpty),
+    ownerName = ownerLabel(),
 )
 
+/** Display name, else username (profile lookup failed); null when neither is known. */
+private fun PlaylistInfo.ownerLabel(): String? = ownerName.ifEmpty { owner }.takeIf(String::isNotEmpty)
+
 private val typeLabels = mapOf("album" to "Album", "single" to "Single", "ep" to "EP", "compilation" to "Compilation")
+
+/** Library row subtitle: "Playlist · <owner> · N songs" (parts left out when unknown). */
+fun librarySubtitle(kind: String, owner: String?, length: UInt): String =
+    listOfNotNull(kind, owner?.takeIf(String::isNotEmpty), length.takeIf { it > 0u }?.let { "$it songs" }).joinToString(" · ")
+
+/** Library/home row: "Playlist · <owner> · N songs". */
+fun PlaylistInfo.toLibraryCollection() = Collection(
+    CollectionKind.PLAYLIST, id, name.ifEmpty { "Untitled" },
+    librarySubtitle("Playlist", ownerLabel(), length),
+    imageUrl,
+    owner = owner.takeIf(String::isNotEmpty),
+    ownerName = ownerLabel(),
+    creator = ownerLabel(),
+)
+
+/** Library/home row: "Album · <artists>" (or Single/EP/Compilation). */
+fun AlbumInfo.toLibraryCollection() = Collection(
+    CollectionKind.ALBUM, id, name,
+    listOf(typeLabels[albumType] ?: "Album", artists).filter(String::isNotEmpty).joinToString(" · "),
+    imageUrl,
+    creator = artists,
+)
+
+/** New release card: "<artists> · Single". */
+fun AlbumInfo.toReleaseCollection() = Collection(
+    CollectionKind.ALBUM, id, name,
+    listOfNotNull(artists.takeIf(String::isNotEmpty), typeLabels[albumType]).joinToString(" · "),
+    imageUrl,
+    creator = artists,
+)
 
 /** Album card: "2024 • Single", or with artists for releases by others ("Appears on", new releases). */
 fun AlbumInfo.toCollection(showArtists: Boolean = false) = Collection(

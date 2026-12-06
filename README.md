@@ -23,8 +23,18 @@ desktop client id, the same way librespot does.
   `cacheDir` when storage runs low: missing files are misses and refetch; startup logs at INFO when
   files vanished that LRU didn't remove (usage record in `files/audio-cache.json`). Old pinned
   downloads (`files/downloads`) move into the cache at startup until the dir is gone.
-- **Settings** (Home → gear): cache limit, audio cache size + track count, covers (Coil disk cache,
-  256 MB), clear per kind.
+- **Settings** (Home → gear): volume normalisation (on/off + level), cache limit, audio cache size +
+  track count, covers (Coil disk cache, 256 MB), clear per kind.
+- **Volume normalisation** (Spotify's "Normalize volume"): the 0xa7-byte Spotify header (kept in
+  cached files too) has ReplayGain-style data at offset 144 (track/album gain dB + peak, LE f32;
+  `TrackStream.normalisation`), read once per stream open (`StreamPool` → `playback/Normalisation.kt`).
+  Gain = track gain, or album gain when the item plays in its own album context (not autoplay/queued),
+  + level: Quiet −5 dB, Normal 0 dB (≈ −14 LUFS), Loud +3 dB; clamped so factor × peak ≤ 1
+  (`normalisation_gain` in `rust/core/src/normalisation.rs`, no limiter). Applied to the PCM by a
+  `GainProcessor` in the audio sink (ExoPlayer volume can't boost), switched per media item by
+  `NormalisingAudioRenderer` exactly when that item's audio reaches the sink; setting/context changes
+  apply from the next buffer. Missing/garbage data: factor 1 + WARN. Covers every local playback path
+  (own queue, Connect target, Jam).
 - **Kotlin** (`android/`) owns the UI (Compose) and playback
   (Media3 ExoPlayer + MediaSessionService). ExoPlayer plays the decrypted Ogg Vorbis stream
   (320 kbps) that Rust hands it through `SpotifyDataSource`.
@@ -128,11 +138,12 @@ them), UI in `JamSheet` (player bottom bar, Group icon), state in `JamController
 `rust/core/src/pathfinder.rs`, only for what spclient lacks: the artist overview
 (`queryArtistOverview`: top track play counts, "Fans also like", avatar when ARTIST_V4 has no
 portrait, followed flag as fallback), album/playlist/artist search (`searchDesktop`; context-resolve
-search is tracks only) and the Wrapped "Your Top Songs
-<year>" playlists (found by search: owner `spotify` + format `wrapped-<year>-...`; not in the
-rootlist unless saved). Persisted-query hashes are hardcoded and re-scraped from the web player
+search is tracks only) and Spotify's personal "Made for you" playlists
+(Home "Door Spotify samengesteld": On Repeat, Repeat Rewind, Wrapped "Your Top Songs <year>",
+All-Time Top Songs, Discover Weekly, Release Radar, Daily Mixes; found by search: owner `spotify`
++ their `format`, e.g. `wrapped-<year>-...`, `on-repeat`; not in the rootlist unless saved). Persisted-query hashes are hardcoded and re-scraped from the web player
 (entry bundles, then lazy chunks) when rejected. Probe: `fastify-probe <dir> pf <op> '<vars json>'`,
-`search <q>`, `topsongs`.
+`search <q>`, `topsongs` (made for you).
 
 ## UI rules
 

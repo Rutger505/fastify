@@ -291,7 +291,7 @@ fun contextTitle(c: com.rutger.fastify.AppContainer, uri: String?, track: com.ru
     if (uri.startsWith("spotify:album:") && track?.albumId == id) return album
     if (uri.startsWith("spotify:artist:")) track?.artistRefs?.firstOrNull { it.id == id }?.let { return it.name }
     val home = c.library.cachedHome()
-    return (home?.playlists.orEmpty() + home?.topSongs.orEmpty() + home?.albums.orEmpty())
+    return home?.allCollections().orEmpty()
         .firstOrNull { it.id == id }?.title ?: album
 }
 
@@ -314,7 +314,7 @@ fun contextCollection(c: com.rutger.fastify.AppContainer, uri: String?, track: c
     }
     if (kind == com.rutger.fastify.data.CollectionKind.ALBUM && track?.albumId == id) return track.albumCollection()
     val home = c.library.cachedHome()
-    return (home?.playlists.orEmpty() + home?.topSongs.orEmpty() + home?.albums.orEmpty()).firstOrNull { it.id == id && it.kind == kind }
+    return home?.allCollections().orEmpty().firstOrNull { it.id == id && it.kind == kind }
         ?: com.rutger.fastify.data.Collection(kind, id, contextTitle(c, uri, track), "", null)
 }
 

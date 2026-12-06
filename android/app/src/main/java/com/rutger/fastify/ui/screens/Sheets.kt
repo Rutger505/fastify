@@ -105,7 +105,7 @@ private enum class MenuPage { Main, AddToPlaylist, Artists }
 fun Context.toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
 /** Runs a library write in the app scope (survives the sheet closing) and reports the result. */
-private fun AppContainer.write(context: Context, what: String, done: String, block: suspend () -> Unit) =
+internal fun AppContainer.write(context: Context, what: String, done: String, block: suspend () -> Unit) =
     writeReporting(context, what) { block(); done }
 
 /** Like [write], but [block] returns the message to show. */
@@ -387,6 +387,51 @@ fun NameDialog(title: String, initial: String, confirmLabel: String, onDismiss: 
         },
         confirmButton = {
             TextButton(onClick = ::submit, enabled = canSubmit) {
+                if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Text(confirmLabel)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") } },
+    )
+}
+
+/**
+ * Yes/no prompt for a destructive write. Like [NameDialog]: [action] runs in the app scope, the
+ * dialog stays open while it runs and shows its real error, closes on success.
+ */
+@Composable
+fun ConfirmDialog(title: String, text: String, confirmLabel: String, onDismiss: () -> Unit, action: suspend () -> Unit) {
+    val c = LocalContext.current.container
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    fun submit() {
+        if (busy) return
+        busy = true
+        error = null
+        c.scope.launch {
+            val failure = try {
+                action()
+                null
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                "${e.javaClass.simpleName}: ${e.message}"
+            }
+            withContext(Dispatchers.Main) {
+                busy = false
+                if (failure == null) onDismiss() else error = "$confirmLabel failed: $failure"
+            }
+        }
+    }
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text(title) },
+        text = {
+            Column {
+                Text(text)
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp)) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = ::submit, enabled = !busy) {
                 if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Text(confirmLabel)
             }
         },

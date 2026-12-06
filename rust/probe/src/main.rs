@@ -3,13 +3,15 @@
 //!   fastify-probe <data-dir> login     # OAuth; prints the URL, waits on 127.0.0.1:8898
 //!   fastify-probe <data-dir> run       # every library call the app makes
 //!   fastify-probe <data-dir> raw <path>  # raw spclient GET
+//!   fastify-probe <data-dir> topsongs | recent  # made-for-you playlists | recently played playlists/albums (+ headers)
 //!   fastify-probe <data-dir> artist|album|lyrics <id>
 //!   fastify-probe <data-dir> plcreate <name> | plrename <playlist> <name> | pladd <playlist> <track> | plrm <playlist> <track> <occurrence> | plrmall <playlist> <track> | plhas <pl1,pl2,..> <track>
 //!   fastify-probe <data-dir> req <METHOD> <path> [content-type] [body]  # any spclient call, prints status + body
-//!   fastify-probe <data-dir> rootlistrm <playlist>  # remove a playlist from the rootlist (test cleanup)
 //!   fastify-probe <data-dir> collab <playlist> | collabset <playlist> on|off | collabinvite <playlist> | collabrm <playlist> <user>  # own playlists only
+//!   fastify-probe <data-dir> plremove <playlist id|uri>  # remove from library (= delete own / unfollow); edits the real rootlist!
 //!   fastify-probe <data-dir> like|unlike <track> | prefetch <track>
 //!   fastify-probe <data-dir> follow|unfollow <artist> | following   # followed artists (collection2 "artist")
+//!   fastify-probe <data-dir> norm <track>...  # normalisation header (cached or streamed) + gains per level
 //!   fastify-probe <data-dir> cache [clear|<limit MB>]  # audio cache stats / clear / set limit (probe starts at 512 MB)
 //!   fastify-probe <data-dir> target <name> [secs] [track]  # act as a Connect player, print commands
 //!     (PROBE_NO_ACTIVATE=1: refuse loads/resumes, never becomes the active device)
@@ -151,8 +153,24 @@ async fn main() {
                 Err(e) => println!("ERR {e}"),
             }
         }
-        "topsongs" => match core.clone().top_songs_playlists().await {
+        "topsongs" => match core.clone().made_for_you().await {
             Ok(l) => for p in l { println!("{} {} by {} {:?}", p.id, p.name, p.owner, p.image_url) },
+            Err(e) => println!("ERR {e}"),
+        },
+        "recent" => match core.clone().recently_played().await {
+            Ok(l) => {
+                let playlists: Vec<String> = l.iter().filter(|c| c.kind == "playlist").map(|c| c.id.clone()).collect();
+                let albums: Vec<String> = l.iter().filter(|c| c.kind == "album").map(|c| c.id.clone()).collect();
+                for c in &l { println!("{} {} {}", c.last_played_ms, c.kind, c.id) }
+                match core.clone().playlist_infos(playlists).await {
+                    Ok(ps) => for p in ps { println!("playlist {} {} by {} ({}) {} songs {:?}", p.id, p.name, p.owner_name, p.owner, p.length, p.image_url) },
+                    Err(e) => println!("ERR playlists {e}"),
+                }
+                match core.clone().albums(albums).await {
+                    Ok(a) => for a in a { println!("album {} {} - {}", a.id, a.name, a.artists) },
+                    Err(e) => println!("ERR albums {e}"),
+                }
+            }
             Err(e) => println!("ERR {e}"),
         },
         "raw" => {
@@ -169,6 +187,7 @@ async fn main() {
                     println!("{} img={:?} followed={:?}", a.name, a.image_url, a.followed);
                     println!("related ({}): {:?}", a.related.len(), a.related.iter().take(6).map(|r| format!("{} {} img={}", r.id, r.name, r.image_url.is_some())).collect::<Vec<_>>());
                     println!("bio: {:?}", a.biography.map(|b| b.chars().take(120).collect::<String>()));
+                    println!("monthly={:?} followers={:?} cities={:?}", a.monthly_listeners, a.followers, a.top_cities.iter().map(|c| format!("{} {} {}", c.city, c.country, c.listeners)).collect::<Vec<_>>());
                     println!("top: {}", tracks(&a.top_tracks));
                     println!("top ids: {}", a.top_tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>().join(" "));
                     for (name, list) in [("albums", &a.albums), ("singles", &a.singles), ("compilations", &a.compilations), ("appears_on", &a.appears_on)] {
@@ -197,11 +216,14 @@ async fn main() {
             Ok(r) => println!("{}\n{}", r.status, String::from_utf8_lossy(&r.body)),
             Err(e) => println!("ERR {e}"),
         },
-        "rootlistrm" => rootlist_remove(core, &args[3]).await,
         "collab" => println!("{:#?}", core.clone().playlist_collaborators(args[3].clone()).await.map_err(|e| e.to_string())),
         "collabset" => println!("{:?}", core.clone().playlist_set_collaborative(args[3].clone(), args[4] == "on").await.map_err(|e| e.to_string())),
         "collabinvite" => println!("{:?}", core.clone().playlist_invite_link(args[3].clone()).await.map_err(|e| e.to_string())),
         "collabrm" => println!("{:?}", core.clone().playlist_remove_collaborator(args[3].clone(), args[4].clone()).await.map_err(|e| e.to_string())),
+        "plremove" => {
+            let id = args[3].trim_start_matches("spotify:playlist:").to_owned();
+            println!("own={:?}", core.clone().remove_from_library(id).await.map_err(|e| e.to_string()));
+        }
         "follow" | "unfollow" => {
             let id = args[3].clone();
             let r = if cmd == "follow" { core.clone().follow_artist(id).await } else { core.clone().unfollow_artist(id).await };
@@ -217,6 +239,26 @@ async fn main() {
             let r = core.clone().prefetch(args[3].clone()).await.map_err(|e| e.to_string());
             println!("{r:?} in {} ms; cached={} {:?}", t.elapsed().as_millis(), core.is_track_cached(args[3].clone()), core.audio_cache_stats());
         }
+        "norm" => for id in &args[3..] {
+            let cached = core.is_track_cached(id.clone());
+            let c = core.clone();
+            let id2 = id.clone();
+            let r = tokio::task::spawn_blocking(move || c.open_track(id2).and_then(|s| s.normalisation()))
+                .await
+                .expect("join");
+            match r {
+                Ok(Some(d)) => {
+                    let g = |album, level| fastify_core::normalisation_gain(d, album, level);
+                    use fastify_core::NormalisationLevel::*;
+                    println!(
+                        "{id} cached={cached} {d:?}\n  track: quiet {:?}\n         normal {:?}\n         loud {:?}\n  album normal {:?}",
+                        g(false, Quiet), g(false, Normal), g(false, Loud), g(true, Normal),
+                    );
+                }
+                Ok(None) => println!("{id} cached={cached} header values not finite"),
+                Err(e) => println!("{id} ERR {e}"),
+            }
+        },
         "cache" => match args.get(3).map(String::as_str) {
             None => println!("{:?}", core.audio_cache_stats()),
             Some("clear") => println!("{:?}", core.clear_audio_cache().map_err(|e| e.to_string())),
@@ -234,7 +276,7 @@ async fn main() {
             Err(e) => println!("ERR {e}"),
         },
         "playlists" => match core.clone().playlists().await {
-            Ok(p) => for x in p { println!("{} {} owner={} len={} collab={}", x.id, x.name, x.owner, x.length, x.collaborative) },
+            Ok(p) => for x in p { println!("{} {} owner={} name={:?} len={} collab={}", x.id, x.name, x.owner, x.owner_name, x.length, x.collaborative) },
             Err(e) => println!("ERR {e}"),
         },
         "pltracks" => match core.clone().playlist_tracks(args[3].clone()).await {
@@ -510,45 +552,4 @@ async fn jam(core: Arc<FastifyCore>, args: &[String]) {
         }
         _ => eprintln!("jam get|start|preview <invite>|join <invite> [control]|leave <id>|queueonly <id> <bool>|watch [secs]"),
     }
-}
-
-/// Test cleanup: remove a playlist from the rootlist (playlist4 REM at its index).
-async fn rootlist_remove(core: Arc<FastifyCore>, playlist_id: &str) {
-    use librespot_protocol::playlist4_external::{ChangeInfo, Delta, Item, ListChanges, Op, Rem, SelectedListContent, op};
-    use protobuf::{EnumOrUnknown, Message, MessageField};
-    let user = core.clone().username().await.expect("username");
-    let bytes = core.clone().spclient_get(format!("/playlist/v2/user/{user}/rootlist")).await.expect("rootlist");
-    let list = SelectedListContent::parse_from_bytes(&bytes).expect("parse");
-    let uri = format!("spotify:playlist:{playlist_id}");
-    let Some(index) = list.contents.items.iter().position(|i| i.uri() == uri) else {
-        println!("{uri} not in rootlist");
-        return;
-    };
-    let op = Op {
-        kind: Some(EnumOrUnknown::new(op::Kind::REM)),
-        rem: MessageField::some(Rem {
-            from_index: Some(index as i32),
-            length: Some(1),
-            items: vec![Item { uri: Some(uri.clone()), ..Default::default() }],
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    let changes = ListChanges {
-        base_revision: list.revision.clone(),
-        deltas: vec![Delta {
-            base_version: list.revision.clone(),
-            ops: vec![op],
-            info: MessageField::some(ChangeInfo { user: Some(user.clone()), ..Default::default() }),
-            ..Default::default()
-        }],
-        want_resulting_revisions: Some(true),
-        ..Default::default()
-    };
-    let body = changes.write_to_bytes().expect("encode");
-    let r = core
-        .debug_spclient("POST".into(), format!("/playlist/v2/user/{user}/rootlist/changes"), Some("application/x-protobuf".into()), body)
-        .await
-        .expect("request");
-    println!("rootlist rm {uri} at {index}: {}", r.status);
 }

@@ -49,7 +49,8 @@ open class SwrViewModel<T>(initial: T?, private val load: () -> Flow<Loadable<T>
     }
 }
 
-class HomeViewModel(repo: LibraryRepository) : SwrViewModel<HomeData>(repo.cachedHome(), repo::home) {
+/** [refreshOnStart] false: snapshot only until pull-to-refresh (Home already refreshed it); a missing snapshot still loads. */
+class HomeViewModel(repo: LibraryRepository, refreshOnStart: Boolean = true) : SwrViewModel<HomeData>(repo.cachedHome(), repo::home) {
     init {
         // Playlist created/renamed here: show it before the next refresh.
         viewModelScope.launch {
@@ -57,7 +58,7 @@ class HomeViewModel(repo: LibraryRepository) : SwrViewModel<HomeData>(repo.cache
                 _state.update { s -> s.copy(data = repo.cachedHome() ?: s.data) }
             }
         }
-        refresh()
+        if (refreshOnStart || _state.value.data == null) refresh() else _state.update { it.copy(refreshing = false) }
     }
 }
 

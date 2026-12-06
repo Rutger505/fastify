@@ -8,6 +8,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -56,6 +57,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.rutger.fastify.container
+import com.rutger.fastify.data.ArtistPageData
 import com.rutger.fastify.data.Collection
 import com.rutger.fastify.diag.AppLog
 import com.rutger.fastify.ui.LocalNavigator
@@ -178,26 +180,62 @@ fun ArtistScreen(artistId: String) {
             item { AlbumShelf("Compilations", artist.compilations, nav::openCollection) }
             item { AlbumShelf("Appears on", artist.appearsOn, nav::openCollection) }
             item { ArtistShelf("Fans also like", artist.related) { nav.openArtist(it.id) } }
-            artist.biography?.let { bio ->
-                item {
-                    SectionHeader("About")
-                    var expanded by remember { mutableStateOf(false) }
-                    val text = remember(bio) { Html.fromHtml(bio, Html.FROM_HTML_MODE_COMPACT).toString().trim() }
-                    Text(
-                        text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = if (expanded) Int.MAX_VALUE else 4,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.animateContentSize(fast()).clickable { expanded = !expanded }.padding(horizontal = 16.dp),
-                    )
-                    Spacer(Modifier.size(8.dp))
-                }
+            if (artist.biography != null || artist.monthlyListeners != null || artist.followers != null || artist.topCities.isNotEmpty()) {
+                item { AboutSection(artist) }
             }
         }
     }
 
     menu?.let { TrackMenuSheet(it, onDismiss = { menu = null }) }
+}
+
+/** Like the official app's About: listener stats, bio (tap to expand), where people listen. */
+@Composable
+private fun AboutSection(artist: ArtistPageData) = Column {
+    SectionHeader("About")
+    val stats = listOfNotNull(
+        artist.monthlyListeners?.let { "${streamsFormat.format(it)} monthly listeners" },
+        artist.followers?.let { "${streamsFormat.format(it)} followers" },
+    )
+    if (stats.isNotEmpty()) {
+        Text(
+            stats.joinToString(" · "),
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+        Spacer(Modifier.size(8.dp))
+    }
+    artist.biography?.let { bio ->
+        var expanded by remember { mutableStateOf(false) }
+        val text = remember(bio) { Html.fromHtml(bio, Html.FROM_HTML_MODE_COMPACT).toString().trim() }
+        Text(
+            text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = if (expanded) Int.MAX_VALUE else 4,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth().animateContentSize(fast()).clickable { expanded = !expanded }.padding(horizontal = 16.dp),
+        )
+        Spacer(Modifier.size(8.dp))
+    }
+    if (artist.topCities.isNotEmpty()) SectionHeader("Where people listen")
+    artist.topCities.forEach { c ->
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (c.country.isEmpty()) c.city else "${c.city}, ${c.country}",
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                "${streamsFormat.format(c.listeners)} listeners",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+    Spacer(Modifier.size(8.dp))
 }
 
 /** Outlined "Follow", filled "Following" with a check; disabled while the state is unknown. */
