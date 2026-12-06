@@ -6,6 +6,7 @@ Cache-first Spotify client for Android: Kotlin/Compose app (`android/`) + libres
 
 - **Merge to main**: no PRs, never commit on `main` itself: branch in a worktree `../fastify-<name>`, commit there, then in the main checkout `git pull --ff-only && git merge --no-ff <branch> && git push`.
 - **License GPL-3.0** (LICENSE); `rust/core/src/shazam/` is ported from SongRec (GPL-3.0).
+- **UI text English only.** Rutger's label examples may be Dutch ("Door Spotify samengesteld"): use the English equivalent ("Made for you").
 - **Errors**: show real errors in the UI (status, message), no polished copy.
 - **Logging**: follow README "Logging" (INFO one line per external event incl. play/skip source, loops `repeated = true`, periodic/per-attempt = DEBUG, no silent drops).
 - **Animations** max 150 ms: `fast()` / `ANIM_MS` from `ui/Motion.kt` for every animationSpec, never Compose/Material defaults. Transitions slide (also predictive back), no scaling. README "UI rules".
