@@ -254,6 +254,10 @@ pub struct ArtistOverview {
     pub playcounts: HashMap<String, u64>,
     /// `visuals.avatarImage`, largest source.
     pub avatar_url: Option<String>,
+    /// `headerImage` (wide banner), see [`header_source`]. None for many artists.
+    pub header_image_url: Option<String>,
+    /// `visuals.gallery` photos, largest source each, in Spotify's order.
+    pub gallery_urls: Vec<String>,
     /// "Fans also like" (`relatedContent.relatedArtists`), in Spotify's order.
     pub related: Vec<ArtistInfo>,
     /// Whether the user follows the artist (`saved`). None when the field is missing.
@@ -292,9 +296,11 @@ pub async fn artist_overview(session: &Session, artist_id: &str) -> Result<Artis
     .await?;
     let o = parse_artist_overview(&data);
     log::debug!(
-        "artist {artist_id} overview: {} play counts, avatar={}, {} related, saved={:?}, bio={}, monthly={:?}, followers={:?}, {} cities",
+        "artist {artist_id} overview: {} play counts, avatar={}, header={}, {} gallery, {} related, saved={:?}, bio={}, monthly={:?}, followers={:?}, {} cities",
         o.playcounts.len(),
         o.avatar_url.is_some(),
+        o.header_image_url.is_some(),
+        o.gallery_urls.len(),
         o.related.len(),
         o.saved,
         o.biography.is_some(),
@@ -368,9 +374,24 @@ fn parse_artist_overview(data: &Value) -> ArtistOverview {
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .map(str::to_owned);
+    let gallery_items = a
+        .pointer("/visuals/gallery/items")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let gallery_urls: Vec<String> = gallery_items.iter().filter_map(|i| largest_source(i.get("sources"))).collect();
+    if gallery_urls.len() < gallery_items.len() {
+        log::debug!(
+            "artist overview: {} of {} gallery photos without a source",
+            gallery_items.len() - gallery_urls.len(),
+            gallery_items.len()
+        );
+    }
     ArtistOverview {
         playcounts,
         avatar_url: largest_source(a.pointer("/visuals/avatarImage/sources")),
+        header_image_url: header_source(a.pointer("/headerImage/data/sources")),
+        gallery_urls,
         related,
         saved: a.get("saved").and_then(Value::as_bool),
         biography,
@@ -511,6 +532,21 @@ fn largest_source(sources: Option<&Value>) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Header banner source: the widest one up to 2000 px (Spotify also offers ~2660 px, too big for a
+/// phone), else the smallest. Sources carry `maxWidth`, not `width`.
+fn header_source(sources: Option<&Value>) -> Option<String> {
+    const MAX_WIDTH: u64 = 2000;
+    let with_width: Vec<(u64, &str)> = sources?
+        .as_array()?
+        .iter()
+        .filter_map(|s| Some((s.get("maxWidth").and_then(Value::as_u64).unwrap_or(0), s.get("url")?.as_str()?)))
+        .collect();
+    let fitting = with_width.iter().filter(|(w, _)| *w <= MAX_WIDTH).max_by_key(|(w, _)| *w);
+    let (width, url) = fitting.or_else(|| with_width.iter().min_by_key(|(w, _)| *w))?;
+    log::debug!("artist header: {width} px source of {} ({url})", with_width.len());
+    Some((*url).to_owned())
+}
+
 /// Artist object as in search results and relatedArtists: uri, profile.name, visuals.avatarImage.
 fn artist(a: &Value) -> Option<ArtistInfo> {
     Some(ArtistInfo {
@@ -602,6 +638,19 @@ mod tests {
             o.avatar_url.as_deref(),
             Some("https://i.scdn.co/image/ab6761610000e5eb2cb57b092374b2f975ee9adc")
         );
+        // Widest header source up to 2000 px (1920 over 1494 and 2660).
+        assert_eq!(
+            o.header_image_url.as_deref(),
+            Some("https://i2o.scdn.co/image/ab676186000016675e60ca37c630edc8c1609d60")
+        );
+        // The third gallery item has no sources: skipped.
+        assert_eq!(
+            o.gallery_urls,
+            [
+                "https://i.scdn.co/image/ab6761670000ecd45a8b964c6ed8574dd22db0f4",
+                "https://i.scdn.co/image/ab6761670000ecd46bd752009a6cfecd33604146"
+            ]
+        );
         assert_eq!(o.playcounts.len(), 2);
         assert!(o.playcounts["5lRzWDEe7UuedU2QPsFg0K"] > 0);
         // The third related entry has no uri: skipped (and logged).
@@ -621,6 +670,18 @@ mod tests {
         let o = parse_artist_overview(&json!({ "artistUnion": null }));
         assert!(o.related.is_empty() && o.avatar_url.is_none() && o.saved.is_none());
         assert!(o.biography.is_none() && o.monthly_listeners.is_none() && o.top_cities.is_empty());
+        assert!(o.header_image_url.is_none() && o.gallery_urls.is_empty());
+    }
+
+    #[test]
+    fn header_source_pick() {
+        let src = |w: u64, u: &str| json!({ "url": u, "maxWidth": w, "maxHeight": w / 2 });
+        // headerImage: null
+        assert_eq!(header_source(None), None);
+        assert_eq!(header_source(Some(&Value::Null)), None);
+        assert_eq!(header_source(Some(&json!([src(1494, "a"), src(2000, "b"), src(2660, "c")]))).as_deref(), Some("b"));
+        // All too wide: smallest.
+        assert_eq!(header_source(Some(&json!([src(3000, "a"), src(2660, "b")]))).as_deref(), Some("b"));
     }
 
     #[test]

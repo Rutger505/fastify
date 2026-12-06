@@ -180,6 +180,10 @@ data class ArtistPageData(
     val monthlyListeners: Long? = null,
     val followers: Long? = null,
     val topCities: List<ArtistCityItem> = emptyList(),
+    /** Wide header banner; null when Spotify has none or in older snapshots (header uses imageUrl). */
+    val headerImageUrl: String? = null,
+    /** Photo gallery for "About"; empty when Spotify has none or in older snapshots. */
+    val gallery: List<String> = emptyList(),
 )
 
 /** One "Where people listen" row on the artist page. */

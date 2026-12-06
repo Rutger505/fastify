@@ -19,7 +19,12 @@ use crate::library::{
 pub struct ArtistPage {
     pub id: String,
     pub name: String,
+    /// Square avatar (ARTIST_V4 portrait, else the overview's avatarImage).
     pub image_url: Option<String>,
+    /// Wide banner for the page header (overview `headerImage`). None for many artists.
+    pub header_image_url: Option<String>,
+    /// Overview `visuals.gallery` photos (official app's "About"). Empty when none or pathfinder failed.
+    pub gallery: Vec<String>,
     /// Spotify sends light HTML (links to other artists).
     pub biography: Option<String>,
     pub top_tracks: Vec<TrackInfo>,
@@ -181,6 +186,12 @@ pub async fn artist(session: &Session, id: &str) -> Result<ArtistPage, CoreError
         log::debug!("artist {base62_id}: no biography in the overview nor ARTIST_V4");
     }
     let (top_playcounts, related) = (o.playcounts, o.related);
+    let header_source = match (&o.header_image_url, &image_url) {
+        (Some(_), _) => "overview headerImage",
+        (None, Some(_)) => "avatar (no headerImage)",
+        (None, None) => "nothing",
+    };
+    log::debug!("artist {base62_id}: header from {header_source}, {} gallery photos", o.gallery_urls.len());
 
     log::debug!(
         "artist {}: {} top, {} related, followed={followed:?}, {} albums, {} singles, {} compilations, {} appears on",
@@ -196,6 +207,8 @@ pub async fn artist(session: &Session, id: &str) -> Result<ArtistPage, CoreError
         id: id.to_owned(),
         name: a.name().to_owned(),
         image_url,
+        header_image_url: o.header_image_url,
+        gallery: o.gallery_urls,
         biography,
         top_tracks,
         top_playcounts,
