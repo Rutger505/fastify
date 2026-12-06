@@ -558,6 +558,13 @@ impl FastifyCore {
         .await
     }
 
+    /// Remove a playlist from the library (rootlist): "delete" for own playlists, "unfollow"
+    /// for others'. Returns whether the user owned it.
+    pub async fn remove_from_library(self: Arc<Self>, playlist_id: String) -> Result<bool, CoreError> {
+        self.with_session(move |s| async move { edit::remove_from_library(&s, &playlist_id).await })
+            .await
+    }
+
     pub async fn set_liked(
         self: Arc<Self>,
         track_ids: Vec<String>,

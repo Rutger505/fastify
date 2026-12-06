@@ -22,9 +22,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.CircularProgressIndicator
@@ -64,7 +66,8 @@ private data class ShownRow(val track: Track, val occurrence: Int)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFocused: () -> Unit = {}) {
-    val c = LocalContext.current.container
+    val context = LocalContext.current
+    val c = context.container
     val nav = LocalNavigator.current
     val vm = viewModel(key = collection.cacheKey) { CollectionViewModel(c.library, collection) }
     val state by vm.state.collectAsStateWithLifecycle()
@@ -81,8 +84,15 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
     var title by rememberSaveable(collection.id) { mutableStateOf(collection.title) }
     // Player header: an artist's liked songs say whose ("Liked Songs • Daft Punk").
     val playTitle = if (collection.kind == CollectionKind.ARTIST_LIKED) "$title • ${collection.subtitle}" else title
+    // Someone else's playlist in the library: "Remove from library" (unfollow).
+    val followed = collection.kind == CollectionKind.PLAYLIST && !owned &&
+        remember(collection.id) { c.library.inLibrary(collection) }
     var showOptions by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    // Set (on Main) once the playlist left the library: this screen closes.
+    var removed by remember { mutableStateOf(false) }
+    LaunchedEffect(removed) { if (removed) nav.back() }
 
     val rows = remember(tracks) {
         val seen = HashMap<String, Int>()
@@ -181,7 +191,7 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
                     Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (owned) {
+                    if (owned || followed) {
                         IconButton(onClick = { showOptions = true }) { Icon(Icons.Default.MoreVert, "Playlist options") }
                     }
                     Spacer(Modifier.weight(1f))
@@ -231,10 +241,30 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
     if (showOptions) {
         FastifySheet(onDismiss = { showOptions = false }) {
             SheetTitle(title)
-            MenuItem(Icons.Default.Edit, "Rename") {
-                showOptions = false
-                renaming = true
+            if (owned) {
+                MenuItem(Icons.Default.Edit, "Rename") {
+                    showOptions = false
+                    renaming = true
+                }
+                MenuItem(Icons.Default.Delete, "Delete") {
+                    showOptions = false
+                    confirmDelete = true
+                }
+            } else {
+                MenuItem(Icons.Default.RemoveCircleOutline, "Remove from library") {
+                    showOptions = false
+                    c.write(context, "Remove from library", "Removed from library") {
+                        c.library.removeFromLibrary(collection, "UI")
+                        withContext(Dispatchers.Main) { removed = true }
+                    }
+                }
             }
+        }
+    }
+    if (confirmDelete) {
+        ConfirmDialog("Delete playlist?", "\"$title\" is removed from your library.", "Delete", onDismiss = { confirmDelete = false }) {
+            c.library.removeFromLibrary(collection, "UI")
+            withContext(Dispatchers.Main) { removed = true }
         }
     }
     if (renaming) {

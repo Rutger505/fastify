@@ -60,6 +60,7 @@ const NO_METRICS_AND_SALT: RequestOptions = RequestOptions {
     metrics: false,
     salt: false,
     base_url: None,
+    once: false,
 };
 
 #[derive(Debug, Error)]
@@ -94,6 +95,9 @@ pub struct RequestOptions {
     metrics: bool,
     salt: bool,
     base_url: Option<&'static str>,
+    /// FASTIFY PATCH: send at most once, no retries. For non-idempotent writes (rootlist
+    /// removal): a retry after a lost reply could replay an index-based op.
+    once: bool,
 }
 
 impl Default for RequestOptions {
@@ -102,6 +106,17 @@ impl Default for RequestOptions {
             metrics: true,
             salt: true,
             base_url: None,
+            once: false,
+        }
+    }
+}
+
+impl RequestOptions {
+    /// FASTIFY PATCH: default options, but a single attempt (see `once`).
+    pub fn once() -> Self {
+        Self {
+            once: true,
+            ..Default::default()
         }
     }
 }
@@ -519,6 +534,11 @@ impl SpClient {
 
             if last_response.is_ok() {
                 return last_response;
+            }
+
+            // FASTIFY PATCH: single-attempt requests surface the first error as is.
+            if options.once {
+                break;
             }
 
             // Break before the reconnection logic below, so that the current access point

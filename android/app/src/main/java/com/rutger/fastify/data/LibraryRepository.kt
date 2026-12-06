@@ -392,6 +392,27 @@ class LibraryRepository(
         }
     }
 
+    /** Whether the playlist is in the library (home snapshot = rootlist). */
+    fun inLibrary(playlist: Collection): Boolean =
+        cachedHome()?.playlists?.any { it.id == playlist.id } == true
+
+    /**
+     * Removes a playlist from the library (rootlist): "delete" for own playlists, "unfollow" for
+     * others' (same op in Spotify). Drops it from the home snapshot right away. Throws the core's error.
+     */
+    suspend fun removeFromLibrary(playlist: Collection, source: String) = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val own = try {
+            core().removeFromLibrary(playlist.id)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            AppLog.w("Library", "remove playlist ${playlist.id} from library from $source failed after ${System.currentTimeMillis() - start} ms", e)
+            throw e
+        }
+        AppLog.i("Library", "remove playlist ${playlist.id} (${if (own) "own, deleted" else "followed, unfollowed"}) from library from $source: ok in ${System.currentTimeMillis() - start} ms")
+        updateHome { h -> h.copy(playlists = h.playlists.filter { it.id != playlist.id }) }
+    }
+
     /** Owner of a playlist: from the collection itself, else the home snapshot; null = unknown. */
     fun playlistOwner(playlist: Collection): String? =
         playlist.owner ?: cachedHome()?.playlists?.firstOrNull { it.id == playlist.id }?.owner

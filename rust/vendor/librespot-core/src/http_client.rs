@@ -42,14 +42,16 @@ pub const RATE_LIMIT_CALLS_PER_INTERVAL: u32 = 300;
 
 #[derive(Debug, Error)]
 pub enum HttpClientError {
-    #[error("Response status code: {0}")]
-    StatusCode(hyper::StatusCode),
+    // FASTIFY PATCH: carry a snippet of the error body, so the UI/log shows why Spotify
+    // refused (e.g. a stale playlist revision), not just the status.
+    #[error("Response status code: {0}{1}")]
+    StatusCode(hyper::StatusCode, String),
 }
 
 impl From<HttpClientError> for Error {
     fn from(err: HttpClientError) -> Self {
         match err {
-            HttpClientError::StatusCode(code) => {
+            HttpClientError::StatusCode(code, _) => {
                 // not exhaustive, but what reasonably could be expected
                 match code {
                     StatusCode::GATEWAY_TIMEOUT | StatusCode::REQUEST_TIMEOUT => {
@@ -89,6 +91,26 @@ impl From<HttpClientError> for Error {
                 }
             }
         }
+    }
+}
+
+/// FASTIFY PATCH: ": <first 200 chars>" of an error body (lossy UTF-8, control chars and
+/// whitespace runs collapsed), or "" when empty.
+fn body_snippet(body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body);
+    let clean: String = text
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if clean.is_empty() {
+        return String::new();
+    }
+    let cut: String = clean.chars().take(200).collect();
+    if cut.len() < clean.len() {
+        format!(": {cut}…")
+    } else {
+        format!(": {cut}")
     }
 }
 
@@ -210,13 +232,23 @@ impl HttpClient {
                         continue;
                     }
                 }
-
-                if !code.is_success() {
-                    return Err(HttpClientError::StatusCode(code).into());
-                }
             }
 
             let response = response?;
+            let code = response.status();
+            if !code.is_success() {
+                // FASTIFY PATCH: read (at most 5 s) the body for the error message.
+                let body = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    response.into_body().collect(),
+                )
+                .await;
+                let snippet = match body {
+                    Ok(Ok(b)) => body_snippet(&b.to_bytes()),
+                    _ => String::new(),
+                };
+                return Err(HttpClientError::StatusCode(code, snippet).into());
+            }
             return Ok(response);
         }
     }
