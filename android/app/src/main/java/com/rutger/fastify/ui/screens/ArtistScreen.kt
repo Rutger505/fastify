@@ -7,6 +7,7 @@ import java.text.NumberFormat
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,6 +20,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -46,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -82,16 +87,23 @@ fun ArtistScreen(artistId: String) {
     val followed by vm.followed.collectAsStateWithLifecycle()
     val followError by vm.followError.collectAsStateWithLifecycle()
     val liked by vm.liked.collectAsStateWithLifecycle()
-    LaunchedEffect(artistId, artist != null, artist?.imageUrl) {
-        if (artist != null) AppLog.d("Artist", "header $artistId: image=${artist.imageUrl ?: "none"}, refreshing=${state.refreshing}")
+    LaunchedEffect(artistId, artist != null, artist?.headerImageUrl, artist?.imageUrl) {
+        if (artist != null) {
+            val source = when {
+                artist.headerImageUrl != null -> "headerImage ${artist.headerImageUrl}"
+                artist.imageUrl != null -> "avatar ${artist.imageUrl}"
+                else -> "none"
+            }
+            AppLog.d("Artist", "header $artistId: $source, ${artist.gallery.size} gallery photos, refreshing=${state.refreshing}")
+        }
     }
 
     PullToRefreshBox(isRefreshing = state.refreshing && artist != null, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
-                // Header: portrait with the name over a dark gradient, like Spotify.
+                // Header: wide banner (else the square avatar) with the name over a dark gradient, like Spotify.
                 Box(Modifier.fillMaxWidth().aspectRatio(1.25f)) {
-                    val imageUrl = artist?.imageUrl
+                    val imageUrl = artist?.headerImageUrl ?: artist?.imageUrl
                     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant))
                     if (imageUrl != null) {
                         AsyncImage(
@@ -180,7 +192,7 @@ fun ArtistScreen(artistId: String) {
             item { AlbumShelf("Compilations", artist.compilations, nav::openCollection) }
             item { AlbumShelf("Appears on", artist.appearsOn, nav::openCollection) }
             item { ArtistShelf("Fans also like", artist.related) { nav.openArtist(it.id) } }
-            if (artist.biography != null || artist.monthlyListeners != null || artist.followers != null || artist.topCities.isNotEmpty()) {
+            if (artist.gallery.isNotEmpty() || artist.biography != null || artist.monthlyListeners != null || artist.followers != null || artist.topCities.isNotEmpty()) {
                 item { AboutSection(artist) }
             }
         }
@@ -189,10 +201,27 @@ fun ArtistScreen(artistId: String) {
     menu?.let { TrackMenuSheet(it, onDismiss = { menu = null }) }
 }
 
-/** Like the official app's About: listener stats, bio (tap to expand), where people listen. */
+@Composable
+private fun GalleryPhoto(artist: ArtistPageData, url: String, modifier: Modifier) = AsyncImage(
+    url, null, contentScale = ContentScale.Crop,
+    modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
+    onError = { AppLog.w("Artist", "gallery photo $url for ${artist.id} failed: ${it.result.throwable}") },
+)
+
+/** Like the official app's About: gallery photo(s), listener stats, bio (tap to expand), where people listen. */
 @Composable
 private fun AboutSection(artist: ArtistPageData) = Column {
     SectionHeader("About")
+    val photo = Modifier.aspectRatio(1.25f).clip(RoundedCornerShape(8.dp))
+    when (artist.gallery.size) {
+        0 -> {}
+        1 -> GalleryPhoto(artist, artist.gallery.single(), Modifier.padding(horizontal = 16.dp).fillMaxWidth().then(photo))
+        // Several: swipeable row, next photo peeking in.
+        else -> LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(artist.gallery) { url -> GalleryPhoto(artist, url, Modifier.fillParentMaxWidth(0.85f).then(photo)) }
+        }
+    }
+    if (artist.gallery.isNotEmpty()) Spacer(Modifier.size(12.dp))
     val stats = listOfNotNull(
         artist.monthlyListeners?.let { "${streamsFormat.format(it)} monthly listeners" },
         artist.followers?.let { "${streamsFormat.format(it)} followers" },

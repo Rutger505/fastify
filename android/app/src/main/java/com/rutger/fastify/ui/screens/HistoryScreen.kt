@@ -62,7 +62,7 @@ fun HistoryScreen() {
     menu?.let { TrackMenuSheet(it, onDismiss = { menu = null }) }
 }
 
-/** "Door Spotify samengesteld": all of Spotify's personal playlists (from the home snapshot). */
+/** "Made for you": all of Spotify's personal playlists (from the home snapshot). */
 @Composable
 fun MadeForYouScreen() {
     val c = LocalContext.current.container
@@ -72,7 +72,7 @@ fun MadeForYouScreen() {
     val list = state.data?.madeForYou.orEmpty()
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
-        item(key = "title") { PageTitle("Door Spotify samengesteld") }
+        item(key = "title") { PageTitle("Made for you") }
         state.error?.let { err -> item(key = "error") { ErrorCard("Couldn't load your library", err, onRetry = vm::refresh) } }
         if (state.data != null && list.isEmpty()) item(key = "empty") { EmptyLine("None found") }
         items(list, key = { it.id }) { p -> LibraryRow(p) { nav.openCollection(p) } }

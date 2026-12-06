@@ -145,7 +145,7 @@ fun HomeScreen() {
             }
 
             if (home != null && home.madeForYou.isNotEmpty()) {
-                item(key = "h:mfy-header") { SectionHeader("Door Spotify samengesteld", onClick = nav::openMadeForYou) }
+                item(key = "h:mfy-header") { SectionHeader("Made for you", onClick = nav::openMadeForYou) }
                 item(key = "h:mfy") {
                     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp)) {
                         items(home.madeForYou, key = { it.id }) { p -> MadeForYouCard(p) { nav.openCollection(p) } }

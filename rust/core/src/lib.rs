@@ -19,6 +19,7 @@ mod reconnect;
 mod shazam;
 mod stream;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -97,9 +98,33 @@ pub struct AccessToken {
     pub expires_at_ms: u64,
 }
 
+/// Owns the core runtime and shuts it down without blocking when dropped. A plain `Runtime`
+/// drop blocks, which tokio refuses (panic "Cannot drop a runtime in a context where blocking is
+/// not allowed") when the last `FastifyCore` reference goes away inside async code: the probe's
+/// `#[tokio::main]`, or a task on this very runtime that still holds the core.
+struct CoreRuntime(Option<Runtime>);
+
+impl std::ops::Deref for CoreRuntime {
+    type Target = Runtime;
+    fn deref(&self) -> &Runtime {
+        // Only None inside drop.
+        self.0.as_ref().expect("core runtime used after drop")
+    }
+}
+
+impl Drop for CoreRuntime {
+    fn drop(&mut self) {
+        if let Some(rt) = self.0.take() {
+            log::debug!("core runtime: shutting down (background, in async context: {})",
+                tokio::runtime::Handle::try_current().is_ok());
+            rt.shutdown_background();
+        }
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct FastifyCore {
-    rt: Runtime,
+    rt: CoreRuntime,
     cache: Cache,
     keys: KeyStore,
     session: Mutex<Option<Session>>,
@@ -156,7 +181,7 @@ impl FastifyCore {
             .build()
             .map_err(CoreError::other)?;
         Ok(Arc::new(Self {
-            rt,
+            rt: CoreRuntime(Some(rt)),
             cache,
             keys,
             session: Mutex::new(None),
@@ -505,6 +530,18 @@ impl FastifyCore {
     pub async fn playlist_infos(self: Arc<Self>, ids: Vec<String>) -> Result<Vec<PlaylistInfo>, CoreError> {
         self.with_session(|s| async move { Ok(library::playlist_infos(&s, &ids).await) })
             .await
+    }
+
+    /// Display names (profile nickname) by username, for owners shown as a raw username (e.g.
+    /// from an older snapshot). Failed/nameless ones are logged and left out.
+    pub async fn display_names(
+        self: Arc<Self>,
+        usernames: Vec<String>,
+    ) -> Result<HashMap<String, String>, CoreError> {
+        self.with_session(|s| async move {
+            Ok(library::display_names(&s, usernames.iter().map(String::as_str)).await)
+        })
+        .await
     }
 
     /// Album headers by id (extended metadata), in the given order.

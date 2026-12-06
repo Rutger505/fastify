@@ -110,7 +110,7 @@ fun ReleaseCard(a: Collection, onClick: () -> Unit) {
     }
 }
 
-/** "Door Spotify samengesteld" card: Spotify's cover + title (up to 2 lines). */
+/** "Made for you" card: Spotify's cover + title (up to 2 lines). */
 @Composable
 fun MadeForYouCard(p: Collection, onClick: () -> Unit) {
     Column(Modifier.width(144.dp).padding(end = 12.dp).clickable(onClick = onClick)) {
