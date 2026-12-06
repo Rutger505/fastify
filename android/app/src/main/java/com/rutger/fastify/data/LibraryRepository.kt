@@ -4,6 +4,7 @@ import com.rutger.fastify.core.AlbumInfo
 import com.rutger.fastify.core.ArtistInfo
 import com.rutger.fastify.core.FastifyCore
 import com.rutger.fastify.core.PlayedContext
+import com.rutger.fastify.core.PlaylistCollab
 import com.rutger.fastify.core.PlaylistInfo
 import com.rutger.fastify.core.TrackInfo
 import com.rutger.fastify.diag.AppLog
@@ -400,6 +401,37 @@ class LibraryRepository(
                 played = h.played.map { p -> if (p.collection.id == playlist.id) p.copy(collection = p.collection.copy(title = name)) else p },
             )
         }
+    }
+
+    /** Collaborative flag + members (owner first) of an own playlist. Throws the core's error. */
+    suspend fun playlistCollaborators(playlistId: String): PlaylistCollab =
+        collabCall("load collaborators of playlist $playlistId", write = false) { core().playlistCollaborators(playlistId) }
+
+    suspend fun setPlaylistCollaborative(playlistId: String, on: Boolean) =
+        collabCall("set playlist $playlistId collaborative=$on from UI") { core().playlistSetCollaborative(playlistId, on) }
+
+    /** Contributor invite link to share. */
+    suspend fun playlistInviteLink(playlistId: String): String =
+        collabCall("create invite link for playlist $playlistId from UI") { core().playlistInviteLink(playlistId) }
+
+    suspend fun removePlaylistCollaborator(playlistId: String, username: String) =
+        collabCall("remove collaborator $username from playlist $playlistId from UI") {
+            core().playlistRemoveCollaborator(playlistId, username)
+        }
+
+    /** Runs a collaborator call on IO: writes log INFO, reads DEBUG; failures WARN and rethrow. */
+    private suspend fun <T> collabCall(what: String, write: Boolean = true, block: suspend () -> T): T = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val result = try {
+            block()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            AppLog.w("Library", "$what failed after ${System.currentTimeMillis() - start} ms", e)
+            throw e
+        }
+        val msg = "$what: ok in ${System.currentTimeMillis() - start} ms"
+        if (write) AppLog.i("Library", msg) else AppLog.d("Library", msg)
+        result
     }
 
     /** Whether the playlist is in the library (home snapshot = rootlist). */

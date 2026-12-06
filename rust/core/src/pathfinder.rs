@@ -559,6 +559,7 @@ fn playlist(p: &Value) -> Option<(PlaylistInfo, String)> {
         owner_name: p.pointer("/ownerV2/data/name").and_then(Value::as_str).unwrap_or("").to_owned(),
         image_url: largest_source(p.pointer("/images/items/0/sources")),
         length: 0,
+        collaborative: false,
     };
     Some((info, p.get("format").and_then(Value::as_str).unwrap_or("").to_owned()))
 }

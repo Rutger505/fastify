@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RemoveCircleOutline
@@ -89,6 +90,7 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
         remember(collection.id) { c.library.inLibrary(collection) }
     var showOptions by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
+    var collaborators by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     // Set (on Main) once the playlist left the library: this screen closes.
     var removed by remember { mutableStateOf(false) }
@@ -249,6 +251,10 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
                     showOptions = false
                     renaming = true
                 }
+                MenuItem(Icons.Default.Group, "Collaborators") {
+                    showOptions = false
+                    collaborators = true
+                }
                 MenuItem(Icons.Default.Delete, "Delete") {
                     showOptions = false
                     confirmDelete = true
@@ -263,6 +269,9 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
                 }
             }
         }
+    }
+    if (collaborators) {
+        CollaboratorsSheet(collection.id, onDismiss = { collaborators = false })
     }
     if (confirmDelete) {
         ConfirmDialog("Delete playlist?", "\"$title\" is removed from your library.", "Delete", onDismiss = { confirmDelete = false }) {

@@ -52,6 +52,8 @@ pub struct PlaylistInfo {
     pub owner_name: String,
     pub image_url: Option<String>,
     pub length: u32,
+    /// Collaborative flag (rootlist only; false when unknown, e.g. search).
+    pub collaborative: bool,
 }
 
 #[derive(uniffi::Record, Clone)]
@@ -302,6 +304,7 @@ pub async fn rootlist(session: &Session) -> Result<Vec<PlaylistInfo>, CoreError>
                 owner_name: String::new(),
                 image_url: attrs.and_then(playlist_image),
                 length: meta.map(|m| m.length().max(0) as u32).unwrap_or(0),
+                collaborative: attrs.is_some_and(|a| a.collaborative()),
             });
         }
         if !contents.truncated() || n == 0 {
@@ -650,6 +653,7 @@ async fn playlist_info(session: &Session, id: &str) -> Result<PlaylistInfo, Core
         owner_name: String::new(),
         image_url: playlist_image(attrs),
         length: list.length().max(0) as u32,
+        collaborative: attrs.collaborative(),
     })
 }
 
@@ -751,7 +755,7 @@ fn collect_track_uris(v: &serde_json::Value, out: &mut Vec<String>) {
     }
 }
 
-fn percent_encode(word: &str) -> String {
+pub(crate) fn percent_encode(word: &str) -> String {
     let mut s = String::new();
     for b in word.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {

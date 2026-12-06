@@ -6,6 +6,8 @@
 //!   fastify-probe <data-dir> topsongs | recent  # made-for-you playlists | recently played playlists/albums (+ headers)
 //!   fastify-probe <data-dir> artist|album|lyrics <id>
 //!   fastify-probe <data-dir> plcreate <name> | plrename <playlist> <name> | pladd <playlist> <track> | plrm <playlist> <track> <occurrence> | plrmall <playlist> <track> | plhas <pl1,pl2,..> <track>
+//!   fastify-probe <data-dir> req <METHOD> <path> [content-type] [body]  # any spclient call, prints status + body
+//!   fastify-probe <data-dir> collab <playlist> | collabset <playlist> on|off | collabinvite <playlist> | collabrm <playlist> <user>  # own playlists only
 //!   fastify-probe <data-dir> plremove <playlist id|uri>  # remove from library (= delete own / unfollow); edits the real rootlist!
 //!   fastify-probe <data-dir> like|unlike <track> | prefetch <track>
 //!   fastify-probe <data-dir> follow|unfollow <artist> | following   # followed artists (collection2 "artist")
@@ -210,6 +212,14 @@ async fn main() {
         "plrmall" => println!("{:?}", core.clone().playlist_remove_all(args[3].clone(), args[4].clone()).await.map_err(|e| e.to_string())),
         "plhas" => println!("{:?}", core.clone().playlists_containing(args[3].split(',').map(String::from).collect(), args[4].clone()).await.map_err(|e| e.to_string())),
         "plrm" => println!("{:?}", core.clone().playlist_remove(args[3].clone(), args[4].clone(), args[5].parse().unwrap()).await.map_err(|e| e.to_string())),
+        "req" => match core.clone().debug_spclient(args[3].clone(), args[4].clone(), args.get(5).cloned(), args.get(6).cloned().unwrap_or_default().into_bytes()).await {
+            Ok(r) => println!("{}\n{}", r.status, String::from_utf8_lossy(&r.body)),
+            Err(e) => println!("ERR {e}"),
+        },
+        "collab" => println!("{:#?}", core.clone().playlist_collaborators(args[3].clone()).await.map_err(|e| e.to_string())),
+        "collabset" => println!("{:?}", core.clone().playlist_set_collaborative(args[3].clone(), args[4] == "on").await.map_err(|e| e.to_string())),
+        "collabinvite" => println!("{:?}", core.clone().playlist_invite_link(args[3].clone()).await.map_err(|e| e.to_string())),
+        "collabrm" => println!("{:?}", core.clone().playlist_remove_collaborator(args[3].clone(), args[4].clone()).await.map_err(|e| e.to_string())),
         "plremove" => {
             let id = args[3].trim_start_matches("spotify:playlist:").to_owned();
             println!("own={:?}", core.clone().remove_from_library(id).await.map_err(|e| e.to_string()));
@@ -266,7 +276,7 @@ async fn main() {
             Err(e) => println!("ERR {e}"),
         },
         "playlists" => match core.clone().playlists().await {
-            Ok(p) => for x in p { println!("{} {} owner={} name={:?} len={}", x.id, x.name, x.owner, x.owner_name, x.length) },
+            Ok(p) => for x in p { println!("{} {} owner={} name={:?} len={} collab={}", x.id, x.name, x.owner, x.owner_name, x.length, x.collaborative) },
             Err(e) => println!("ERR {e}"),
         },
         "pltracks" => match core.clone().playlist_tracks(args[3].clone()).await {
@@ -321,7 +331,7 @@ async fn run(core: Arc<FastifyCore>) {
             r.ok()
         }};
     }
-    step!("session", core.clone().username(), |u: &String| u.clone());
+    let user = step!("session", core.clone().username(), |u: &String| u.clone());
     let lists = step!("playlists", core.clone().playlists(), |p: &Vec<
         fastify_core::PlaylistInfo,
     >| format!(
@@ -332,6 +342,14 @@ async fn run(core: Arc<FastifyCore>) {
             .map(|x| (&x.name, x.length, x.image_url.is_some()))
             .collect::<Vec<_>>()
     ));
+    let own = lists.as_ref().and_then(|l| l.iter().find(|p| Some(&p.owner) == user.as_ref()).cloned());
+    if let Some(pl) = own {
+        step!(format!("collaborators '{}'", pl.name), core.clone().playlist_collaborators(pl.id.clone()), |c: &fastify_core::PlaylistCollab| format!(
+            "collaborative={} members={:?}",
+            c.collaborative,
+            c.members.iter().map(|m| (&m.username, &m.permission_level)).collect::<Vec<_>>()
+        ));
+    }
     if let Some(pl) = lists.and_then(|l| l.into_iter().find(|p| p.length > 0)) {
         step!(
             format!("playlist '{}'", pl.name),
