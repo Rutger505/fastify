@@ -5,6 +5,9 @@
 //!   fastify-probe <data-dir> raw <path>  # raw spclient GET
 //!   fastify-probe <data-dir> artist|album|lyrics <id>
 //!   fastify-probe <data-dir> plcreate <name> | plrename <playlist> <name> | pladd <playlist> <track> | plrm <playlist> <track> <occurrence> | plrmall <playlist> <track> | plhas <pl1,pl2,..> <track>
+//!   fastify-probe <data-dir> req <METHOD> <path> [content-type] [body]  # any spclient call, prints status + body
+//!   fastify-probe <data-dir> rootlistrm <playlist>  # remove a playlist from the rootlist (test cleanup)
+//!   fastify-probe <data-dir> collab <playlist> | collabset <playlist> on|off | collabinvite <playlist> | collabrm <playlist> <user>  # own playlists only
 //!   fastify-probe <data-dir> like|unlike <track> | prefetch <track>
 //!   fastify-probe <data-dir> follow|unfollow <artist> | following   # followed artists (collection2 "artist")
 //!   fastify-probe <data-dir> cache [clear|<limit MB>]  # audio cache stats / clear / set limit (probe starts at 512 MB)
@@ -190,6 +193,15 @@ async fn main() {
         "plrmall" => println!("{:?}", core.clone().playlist_remove_all(args[3].clone(), args[4].clone()).await.map_err(|e| e.to_string())),
         "plhas" => println!("{:?}", core.clone().playlists_containing(args[3].split(',').map(String::from).collect(), args[4].clone()).await.map_err(|e| e.to_string())),
         "plrm" => println!("{:?}", core.clone().playlist_remove(args[3].clone(), args[4].clone(), args[5].parse().unwrap()).await.map_err(|e| e.to_string())),
+        "req" => match core.clone().debug_spclient(args[3].clone(), args[4].clone(), args.get(5).cloned(), args.get(6).cloned().unwrap_or_default().into_bytes()).await {
+            Ok(r) => println!("{}\n{}", r.status, String::from_utf8_lossy(&r.body)),
+            Err(e) => println!("ERR {e}"),
+        },
+        "rootlistrm" => rootlist_remove(core, &args[3]).await,
+        "collab" => println!("{:#?}", core.clone().playlist_collaborators(args[3].clone()).await.map_err(|e| e.to_string())),
+        "collabset" => println!("{:?}", core.clone().playlist_set_collaborative(args[3].clone(), args[4] == "on").await.map_err(|e| e.to_string())),
+        "collabinvite" => println!("{:?}", core.clone().playlist_invite_link(args[3].clone()).await.map_err(|e| e.to_string())),
+        "collabrm" => println!("{:?}", core.clone().playlist_remove_collaborator(args[3].clone(), args[4].clone()).await.map_err(|e| e.to_string())),
         "follow" | "unfollow" => {
             let id = args[3].clone();
             let r = if cmd == "follow" { core.clone().follow_artist(id).await } else { core.clone().unfollow_artist(id).await };
@@ -222,7 +234,7 @@ async fn main() {
             Err(e) => println!("ERR {e}"),
         },
         "playlists" => match core.clone().playlists().await {
-            Ok(p) => for x in p { println!("{} {} owner={} len={}", x.id, x.name, x.owner, x.length) },
+            Ok(p) => for x in p { println!("{} {} owner={} len={} collab={}", x.id, x.name, x.owner, x.length, x.collaborative) },
             Err(e) => println!("ERR {e}"),
         },
         "pltracks" => match core.clone().playlist_tracks(args[3].clone()).await {
@@ -277,7 +289,7 @@ async fn run(core: Arc<FastifyCore>) {
             r.ok()
         }};
     }
-    step!("session", core.clone().username(), |u: &String| u.clone());
+    let user = step!("session", core.clone().username(), |u: &String| u.clone());
     let lists = step!("playlists", core.clone().playlists(), |p: &Vec<
         fastify_core::PlaylistInfo,
     >| format!(
@@ -288,6 +300,14 @@ async fn run(core: Arc<FastifyCore>) {
             .map(|x| (&x.name, x.length, x.image_url.is_some()))
             .collect::<Vec<_>>()
     ));
+    let own = lists.as_ref().and_then(|l| l.iter().find(|p| Some(&p.owner) == user.as_ref()).cloned());
+    if let Some(pl) = own {
+        step!(format!("collaborators '{}'", pl.name), core.clone().playlist_collaborators(pl.id.clone()), |c: &fastify_core::PlaylistCollab| format!(
+            "collaborative={} members={:?}",
+            c.collaborative,
+            c.members.iter().map(|m| (&m.username, &m.permission_level)).collect::<Vec<_>>()
+        ));
+    }
     if let Some(pl) = lists.and_then(|l| l.into_iter().find(|p| p.length > 0)) {
         step!(
             format!("playlist '{}'", pl.name),
@@ -490,4 +510,45 @@ async fn jam(core: Arc<FastifyCore>, args: &[String]) {
         }
         _ => eprintln!("jam get|start|preview <invite>|join <invite> [control]|leave <id>|queueonly <id> <bool>|watch [secs]"),
     }
+}
+
+/// Test cleanup: remove a playlist from the rootlist (playlist4 REM at its index).
+async fn rootlist_remove(core: Arc<FastifyCore>, playlist_id: &str) {
+    use librespot_protocol::playlist4_external::{ChangeInfo, Delta, Item, ListChanges, Op, Rem, SelectedListContent, op};
+    use protobuf::{EnumOrUnknown, Message, MessageField};
+    let user = core.clone().username().await.expect("username");
+    let bytes = core.clone().spclient_get(format!("/playlist/v2/user/{user}/rootlist")).await.expect("rootlist");
+    let list = SelectedListContent::parse_from_bytes(&bytes).expect("parse");
+    let uri = format!("spotify:playlist:{playlist_id}");
+    let Some(index) = list.contents.items.iter().position(|i| i.uri() == uri) else {
+        println!("{uri} not in rootlist");
+        return;
+    };
+    let op = Op {
+        kind: Some(EnumOrUnknown::new(op::Kind::REM)),
+        rem: MessageField::some(Rem {
+            from_index: Some(index as i32),
+            length: Some(1),
+            items: vec![Item { uri: Some(uri.clone()), ..Default::default() }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let changes = ListChanges {
+        base_revision: list.revision.clone(),
+        deltas: vec![Delta {
+            base_version: list.revision.clone(),
+            ops: vec![op],
+            info: MessageField::some(ChangeInfo { user: Some(user.clone()), ..Default::default() }),
+            ..Default::default()
+        }],
+        want_resulting_revisions: Some(true),
+        ..Default::default()
+    };
+    let body = changes.write_to_bytes().expect("encode");
+    let r = core
+        .debug_spclient("POST".into(), format!("/playlist/v2/user/{user}/rootlist/changes"), Some("application/x-protobuf".into()), body)
+        .await
+        .expect("request");
+    println!("rootlist rm {uri} at {index}: {}", r.status);
 }

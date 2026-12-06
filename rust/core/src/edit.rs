@@ -21,7 +21,7 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
-async fn fetch_list(
+pub(crate) async fn fetch_list(
     session: &Session,
     playlist_id: &str,
 ) -> Result<SelectedListContent, CoreError> {
@@ -48,7 +48,21 @@ async fn post_changes(
     base_revision: Option<Vec<u8>>,
     ops: Vec<Op>,
 ) -> Result<(), CoreError> {
-    let changes = ListChanges {
+    let changes = list_changes(session, base_revision, ops);
+    session
+        .spclient()
+        .request_with_protobuf(&Method::POST, path, None, &changes)
+        .await?;
+    Ok(())
+}
+
+/// One delta by the logged-in user on top of `base_revision`.
+pub(crate) fn list_changes(
+    session: &Session,
+    base_revision: Option<Vec<u8>>,
+    ops: Vec<Op>,
+) -> ListChanges {
+    ListChanges {
         base_revision: base_revision.clone(),
         deltas: vec![Delta {
             base_version: base_revision,
@@ -62,12 +76,7 @@ async fn post_changes(
         }],
         want_resulting_revisions: Some(true),
         ..Default::default()
-    };
-    session
-        .spclient()
-        .request_with_protobuf(&Method::POST, path, None, &changes)
-        .await?;
-    Ok(())
+    }
 }
 
 /// Create an empty private playlist and put it at the top of the user's library (rootlist).

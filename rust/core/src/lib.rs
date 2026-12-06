@@ -6,6 +6,7 @@
 mod applog;
 mod audio_cache;
 mod catalog;
+mod collab;
 mod connect;
 mod edit;
 mod error;
@@ -34,6 +35,7 @@ use tokio::sync::Mutex;
 
 pub use applog::{LogSink, set_log_sink};
 pub use catalog::{AlbumPage, ArtistPage, LyricLine, Lyrics};
+pub use collab::{CollabMember, PlaylistCollab};
 pub use connect::{
     ConnectRequest, IncomingRequest, LocalPlayer, RemoteCommand, RemoteDevice, RemoteState,
     RemoteTrack,
@@ -78,6 +80,12 @@ pub struct AudioCacheStats {
     pub files: u64,
     pub bytes: u64,
     pub limit_bytes: u64,
+}
+
+#[derive(uniffi::Record)]
+pub struct DebugResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
 }
 
 #[derive(uniffi::Record)]
@@ -218,6 +226,23 @@ impl FastifyCore {
         let vars: serde_json::Value = serde_json::from_str(&variables).map_err(CoreError::other)?;
         self.with_session(|s| async move {
             Ok(pathfinder::query(&s, &op, vars).await?.to_string())
+        })
+        .await
+    }
+
+    /// Debug: any spclient request, body kept on errors -> (status, body). Probe only.
+    pub async fn debug_spclient(
+        self: Arc<Self>,
+        method: String,
+        path: String,
+        content_type: Option<String>,
+        body: Vec<u8>,
+    ) -> Result<DebugResponse, CoreError> {
+        let method = http::Method::from_bytes(method.as_bytes()).map_err(CoreError::other)?;
+        self.with_session(|s| async move {
+            let (status, body) =
+                collab::raw(&s, method, &path, content_type.as_deref(), body).await?;
+            Ok(DebugResponse { status, body })
         })
         .await
     }
@@ -510,6 +535,47 @@ impl FastifyCore {
     pub async fn playlist_rename(self: Arc<Self>, playlist_id: String, name: String) -> Result<(), CoreError> {
         self.with_session(|s| async move { edit::playlist_rename(&s, &playlist_id, &name).await })
             .await
+    }
+
+    /// Collaborative flag + owner + members (owner first). Own playlists only.
+    pub async fn playlist_collaborators(
+        self: Arc<Self>,
+        playlist_id: String,
+    ) -> Result<PlaylistCollab, CoreError> {
+        self.with_session(|s| async move { collab::collaborators(&s, &playlist_id).await })
+            .await
+    }
+
+    pub async fn playlist_set_collaborative(
+        self: Arc<Self>,
+        playlist_id: String,
+        on: bool,
+    ) -> Result<(), CoreError> {
+        self.with_session(move |s| async move {
+            collab::set_collaborative(&s, &playlist_id, on).await
+        })
+        .await
+    }
+
+    /// Contributor invite link: `https://open.spotify.com/playlist/<id>?pt=<7-day token>`, or the
+    /// plain playlist link when its base permission already is CONTRIBUTOR (collaborative on).
+    pub async fn playlist_invite_link(
+        self: Arc<Self>,
+        playlist_id: String,
+    ) -> Result<String, CoreError> {
+        self.with_session(|s| async move { collab::invite_link(&s, &playlist_id).await })
+            .await
+    }
+
+    pub async fn playlist_remove_collaborator(
+        self: Arc<Self>,
+        playlist_id: String,
+        username: String,
+    ) -> Result<(), CoreError> {
+        self.with_session(|s| async move {
+            collab::remove_collaborator(&s, &playlist_id, &username).await
+        })
+        .await
     }
 
     pub async fn playlist_add(
