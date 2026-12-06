@@ -573,6 +573,7 @@ class LibraryRepository(
         val known = HashMap<String, Collection>()
         cachedHome()?.played?.forEach { known[it.collection.cacheKey] = it.collection }
         (home.playlists + home.albums + home.madeForYou).forEach { known[it.cacheKey] = it }
+        known[Collection.Liked.cacheKey] = Collection.Liked
         fun key(p: PlayedContext) = "${p.kind}_${p.id}"
         val missing = contexts.take(PLAYED_RESOLVE).filter { key(it) !in known }
         if (missing.isNotEmpty()) {
