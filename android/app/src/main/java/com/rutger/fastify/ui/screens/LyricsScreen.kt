@@ -4,6 +4,7 @@ import com.rutger.fastify.ui.fastScrollToItem
 import com.rutger.fastify.ui.KeepScreenOn
 import com.rutger.fastify.ui.fast
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -39,6 +40,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rutger.fastify.container
 import com.rutger.fastify.data.LyricsData
@@ -63,13 +65,13 @@ fun LyricsScreen(onClose: () -> Unit) {
     val lyrics = rememberLyrics(track?.id)
     val position = rememberPlaybackPosition()
 
-    val background = Color(0xFF3A3A5C)
-    Column(Modifier.fillMaxSize().background(background)) {
+    // Pure black + light text: readable in direct sunlight (e.g. on the bike).
+    Column(Modifier.fillMaxSize().background(Color.Black)) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) { Icon(Icons.Default.KeyboardArrowDown, "Close", tint = Color.White) }
             Column(Modifier.weight(1f)) {
                 Text(track?.title.orEmpty(), color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(track?.artists.orEmpty(), color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall,
+                Text(track?.artists.orEmpty(), color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             IconButton(onClick = player::togglePlay) {
@@ -138,16 +140,24 @@ private fun LyricsLines(lyrics: LyricsData, position: Long, onSeek: (Long) -> Un
                 when {
                     !lyrics.synced -> Color.White
                     i == current -> Color.White
-                    i < current -> Color.White.copy(alpha = 0.55f)
-                    else -> Color.Black.copy(alpha = 0.55f)
+                    i < current -> Color.White.copy(alpha = 0.5f)
+                    // Upcoming lines must stay easy to read at a glance; only a bit dimmer than the current one.
+                    else -> Color.White.copy(alpha = 0.8f)
                 },
                 animationSpec = fast(),
                 label = "lyric",
+            )
+            val fontSize by animateFloatAsState(
+                if (lyrics.synced && i == current) CURRENT_LINE_SP else LINE_SP,
+                animationSpec = fast(),
+                label = "lyricSize",
             )
             Text(
                 line.words.ifBlank { "♪" },
                 color = color,
                 style = MaterialTheme.typography.headlineSmall,
+                fontSize = fontSize.sp,
+                lineHeight = (fontSize * 1.25f).sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.fillMaxWidth()
                     .then(if (lyrics.synced) Modifier.clickable { onSeek(line.startMs) } else Modifier)
@@ -160,3 +170,6 @@ private fun LyricsLines(lyrics: LyricsData, position: Long, onSeek: (Long) -> Un
         }
     }
 }
+
+private const val LINE_SP = 24f
+private const val CURRENT_LINE_SP = 32f
