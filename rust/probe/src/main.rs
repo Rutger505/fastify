@@ -5,6 +5,7 @@
 //!   fastify-probe <data-dir> raw <path>  # raw spclient GET
 //!   fastify-probe <data-dir> artist|album|lyrics <id>
 //!   fastify-probe <data-dir> plcreate <name> | plrename <playlist> <name> | pladd <playlist> <track> | plrm <playlist> <track> <occurrence> | plrmall <playlist> <track> | plhas <pl1,pl2,..> <track>
+//!   fastify-probe <data-dir> plremove <playlist id|uri>  # remove from library (= delete own / unfollow); edits the real rootlist!
 //!   fastify-probe <data-dir> like|unlike <track> | prefetch <track>
 //!   fastify-probe <data-dir> follow|unfollow <artist> | following   # followed artists (collection2 "artist")
 //!   fastify-probe <data-dir> norm <track>...  # normalisation header (cached or streamed) + gains per level
@@ -192,6 +193,10 @@ async fn main() {
         "plrmall" => println!("{:?}", core.clone().playlist_remove_all(args[3].clone(), args[4].clone()).await.map_err(|e| e.to_string())),
         "plhas" => println!("{:?}", core.clone().playlists_containing(args[3].split(',').map(String::from).collect(), args[4].clone()).await.map_err(|e| e.to_string())),
         "plrm" => println!("{:?}", core.clone().playlist_remove(args[3].clone(), args[4].clone(), args[5].parse().unwrap()).await.map_err(|e| e.to_string())),
+        "plremove" => {
+            let id = args[3].trim_start_matches("spotify:playlist:").to_owned();
+            println!("own={:?}", core.clone().remove_from_library(id).await.map_err(|e| e.to_string()));
+        }
         "follow" | "unfollow" => {
             let id = args[3].clone();
             let r = if cmd == "follow" { core.clone().follow_artist(id).await } else { core.clone().unfollow_artist(id).await };

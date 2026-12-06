@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use http::{HeaderMap, HeaderValue, Method, header};
 use librespot_core::Session;
+use librespot_core::spclient::RequestOptions;
 use librespot_protocol::playlist4_external::{
     Add, ChangeInfo, CreateListReply, Delta, Item, ItemAttributes, ListAttributes,
     ListAttributesPartialState, ListChanges, Op, Rem, SelectedListContent, UpdateListAttributes, op,
@@ -48,6 +49,16 @@ async fn post_changes(
     base_revision: Option<Vec<u8>>,
     ops: Vec<Op>,
 ) -> Result<(), CoreError> {
+    post_changes_with(session, path, base_revision, ops, &RequestOptions::default()).await
+}
+
+async fn post_changes_with(
+    session: &Session,
+    path: &str,
+    base_revision: Option<Vec<u8>>,
+    ops: Vec<Op>,
+    options: &RequestOptions,
+) -> Result<(), CoreError> {
     let changes = ListChanges {
         base_revision: base_revision.clone(),
         deltas: vec![Delta {
@@ -65,7 +76,7 @@ async fn post_changes(
     };
     session
         .spclient()
-        .request_with_protobuf(&Method::POST, path, None, &changes)
+        .request_with_protobuf_and_options(&Method::POST, path, None, &changes, options)
         .await?;
     Ok(())
 }
@@ -289,6 +300,141 @@ pub async fn playlist_remove(
     Ok(())
 }
 
+/// Rootlist page size for `remove_from_library`.
+const ROOTLIST_PAGE: usize = 500;
+
+/// The whole rootlist as one flat item list (folder markers `spotify:start-group:…` /
+/// `spotify:end-group:…` included, so indexes match the server's), its revision and each
+/// item's owner username (empty when unknown).
+async fn fetch_rootlist(
+    session: &Session,
+) -> Result<(Vec<Item>, Vec<String>, Option<Vec<u8>>), CoreError> {
+    let mut items = Vec::new();
+    let mut owners = Vec::new();
+    let mut revision: Option<Option<Vec<u8>>> = None;
+    loop {
+        let from = items.len();
+        let bytes = session
+            .spclient()
+            .get_rootlist(from, Some(ROOTLIST_PAGE))
+            .await?;
+        let page = SelectedListContent::parse_from_bytes(&bytes).map_err(CoreError::other)?;
+        // Every page must come from the same revision, else the indexes don't line up.
+        match &revision {
+            None => revision = Some(page.revision.clone()),
+            Some(r) if *r != page.revision => {
+                return Err(CoreError::other(
+                    "rootlist changed while reading it, try again",
+                ));
+            }
+            Some(_) => {}
+        }
+        let contents = page.contents.get_or_default();
+        // pos may be left at 0 by the server; a page that restarted at 0 would duplicate items,
+        // which rootlist_index then refuses.
+        if contents.pos() as usize != from && contents.pos() != 0 {
+            return Err(CoreError::other(format!(
+                "rootlist page asked from {from}, got pos {}",
+                contents.pos()
+            )));
+        }
+        let n = contents.items.len();
+        for (i, item) in contents.items.iter().enumerate() {
+            items.push(item.clone());
+            owners.push(
+                contents
+                    .meta_items
+                    .get(i)
+                    .map(|m| m.owner_username().to_owned())
+                    .unwrap_or_default(),
+            );
+        }
+        if !contents.truncated() || n == 0 {
+            break;
+        }
+    }
+    let revision = revision.flatten();
+    if revision.as_ref().is_none_or(|r| r.is_empty()) {
+        return Err(CoreError::other("rootlist has no revision, refusing to edit it"));
+    }
+    Ok((items, owners, revision))
+}
+
+/// Position of `uri` in a flat rootlist: exactly one plain item (not a folder marker) must
+/// match, anything else is an error so no op ever touches the wrong entry.
+fn rootlist_index(items: &[Item], uri: &str) -> Result<usize, CoreError> {
+    let hits: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| i.uri() == uri)
+        .map(|(n, _)| n)
+        .collect();
+    match hits.as_slice() {
+        [] => Err(CoreError::NotFound {
+            msg: format!("{uri} is not in your library"),
+        }),
+        [index] => Ok(*index),
+        many => Err(CoreError::other(format!(
+            "{uri} is in your library {} times (indexes {many:?}), not removing",
+            many.len()
+        ))),
+    }
+}
+
+/// Folder depth of `index` in a flat rootlist (0 = top level), for the log line.
+fn folder_depth(items: &[Item], index: usize) -> usize {
+    let mut depth: usize = 0;
+    for item in &items[..index] {
+        if item.uri().starts_with("spotify:start-group:") {
+            depth += 1;
+        } else if item.uri().starts_with("spotify:end-group:") {
+            depth = depth.saturating_sub(1);
+        }
+    }
+    depth
+}
+
+/// Remove a playlist from the user's library (rootlist). For an own playlist that is what
+/// Spotify calls "delete"; for someone else's it's "unfollow": the same rootlist op.
+/// One REM of exactly that item at its index, on the fresh revision (the server refuses a
+/// stale one), sent once without retries. Returns whether the user owned it.
+pub async fn remove_from_library(session: &Session, playlist_id: &str) -> Result<bool, CoreError> {
+    parse_id(playlist_id)?;
+    let uri = format!("spotify:playlist:{playlist_id}");
+    let username = session.username();
+    let (items, owners, revision) = fetch_rootlist(session).await.inspect_err(|e| {
+        log::warn!("remove {uri} from library: reading rootlist failed: {e}");
+    })?;
+    let index = rootlist_index(&items, &uri).inspect_err(|e| {
+        log::warn!("remove {uri} from library: {e} ({} rootlist items)", items.len());
+    })?;
+    let own = owners[index] == username;
+    let kind = if own { "own" } else { "followed" };
+    let op = Op {
+        kind: Some(EnumOrUnknown::new(op::Kind::REM)),
+        rem: MessageField::some(Rem {
+            from_index: Some(index as i32),
+            length: Some(1),
+            items: vec![items[index].clone()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let path = format!("/playlist/v2/user/{username}/rootlist/changes");
+    post_changes_with(session, &path, revision, vec![op], &RequestOptions::once())
+        .await
+        .inspect_err(|e| {
+            log::warn!("remove {uri} ({kind}, index {index}) from library failed: {e}");
+        })?;
+    log::info!(
+        "removed {uri} from library ({kind}, owner {:?}, index {index} of {}, folder depth {})",
+        owners[index],
+        items.len(),
+        folder_depth(&items, index)
+    );
+    Ok(own)
+}
+
 /// WriteRequest { username = 1; set = 2; repeated CollectionItem items = 3 },
 /// CollectionItem { uri = 1; added_at = 2; is_removed = 3 }
 fn encode_write_request(username: &str, set: &str, uris: &[String], removed: bool) -> Vec<u8> {
@@ -362,4 +508,50 @@ pub async fn set_followed(session: &Session, artist_id: &str, followed: bool) ->
     }
     log::info!("followed={followed} for artist {id}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn items(uris: &[&str]) -> Vec<Item> {
+        uris.iter()
+            .map(|u| Item {
+                uri: Some(u.to_string()),
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rootlist_index_flat_with_folders() {
+        let list = items(&[
+            "spotify:playlist:a",
+            "spotify:start-group:f1:Folder",
+            "spotify:playlist:b",
+            "spotify:start-group:f2:Inner",
+            "spotify:playlist:c",
+            "spotify:end-group:f2",
+            "spotify:end-group:f1",
+            "spotify:playlist:d",
+        ]);
+        assert_eq!(rootlist_index(&list, "spotify:playlist:a").unwrap(), 0);
+        assert_eq!(rootlist_index(&list, "spotify:playlist:c").unwrap(), 4);
+        assert_eq!(folder_depth(&list, 4), 2);
+        assert_eq!(rootlist_index(&list, "spotify:playlist:d").unwrap(), 7);
+        assert_eq!(folder_depth(&list, 7), 0);
+        assert!(matches!(
+            rootlist_index(&list, "spotify:playlist:x"),
+            Err(CoreError::NotFound { .. })
+        ));
+        // A folder id never matches a playlist uri.
+        assert!(rootlist_index(&list, "spotify:playlist:f1").is_err());
+    }
+
+    #[test]
+    fn rootlist_index_refuses_duplicates() {
+        let list = items(&["spotify:playlist:a", "spotify:playlist:b", "spotify:playlist:a"]);
+        assert!(rootlist_index(&list, "spotify:playlist:a").is_err());
+        assert_eq!(rootlist_index(&list, "spotify:playlist:b").unwrap(), 1);
+    }
 }
