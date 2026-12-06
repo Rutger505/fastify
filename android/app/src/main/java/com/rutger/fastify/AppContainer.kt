@@ -60,7 +60,7 @@ class AppContainer(val app: Application) {
     val searchHistory by lazy { SearchHistory(File(app.filesDir, "search_history.json")) }
     val shazamHistory by lazy { ShazamHistory(File(app.filesDir, "shazam_history.json"), File(app.filesDir, "shazam_seen")) }
     val snapshots by lazy { SnapshotStore(File(app.filesDir, "snapshots")) }
-    val library by lazy { LibraryRepository({ core }, snapshots) }
+    val library by lazy { LibraryRepository({ core }, snapshots, { contextHistory }) }
     val contextHistory by lazy { ContextHistory(File(app.filesDir, "played_contexts.json"), scope) }
     val queueStore by lazy { QueueStore(File(app.filesDir, "queue.json")) }
     val shuffle by lazy { ShuffleStore(app.getSharedPreferences("shuffle", android.content.Context.MODE_PRIVATE)) }

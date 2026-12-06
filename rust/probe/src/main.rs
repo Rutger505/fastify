@@ -5,6 +5,7 @@
 //!   fastify-probe <data-dir> raw <path>  # raw spclient GET
 //!   fastify-probe <data-dir> topsongs | recent  # made-for-you playlists | recently played playlists/albums (+ headers)
 //!   fastify-probe <data-dir> artist|album|lyrics <id>
+//!   fastify-probe <data-dir> names <user>...  # owner display names (user-profile-view)
 //!   fastify-probe <data-dir> plcreate <name> | plrename <playlist> <name> | pladd <playlist> <track> | plrm <playlist> <track> <occurrence> | plrmall <playlist> <track> | plhas <pl1,pl2,..> <track>
 //!   fastify-probe <data-dir> req <METHOD> <path> [content-type] [body]  # any spclient call, prints status + body
 //!   fastify-probe <data-dir> collab <playlist> | collabset <playlist> on|off | collabinvite <playlist> | collabrm <playlist> <user>  # own playlists only
@@ -171,6 +172,10 @@ async fn main() {
                     Err(e) => println!("ERR albums {e}"),
                 }
             }
+            Err(e) => println!("ERR {e}"),
+        },
+        "names" => match core.clone().display_names(args[3..].to_vec()).await {
+            Ok(m) => for u in &args[3..] { println!("{u} -> {:?}", m.get(u)) },
             Err(e) => println!("ERR {e}"),
         },
         "raw" => {

@@ -26,20 +26,39 @@ class ContextHistory(private val file: File, private val scope: CoroutineScope) 
     @Synchronized
     fun record(c: Collection) {
         if (c.kind != CollectionKind.PLAYLIST && c.kind != CollectionKind.ALBUM) return
-        val list = listOf(PlayedCollection(c, System.currentTimeMillis())) +
+        // The played Collection may still show the owner's username (e.g. a stale nav entry): keep a resolved name.
+        val old = _items.value.firstOrNull { it.collection.cacheKey == c.cacheKey }?.collection
+        val entry = if (c.ownerNameMissing && old != null && old.owner == c.owner && !old.ownerNameMissing) {
+            c.withOwnerName(old.ownerName!!)
+        } else c
+        val list = listOf(PlayedCollection(entry, System.currentTimeMillis())) +
             _items.value.filter { it.collection.cacheKey != c.cacheKey }.take(MAX - 1)
         _items.value = list
-        scope.launch(io) { save(list, c) }
+        scope.launch(io) { save(list, "played context ${c.cacheKey}") }
     }
 
-    private fun save(list: List<PlayedCollection>, c: Collection) {
+    /** Owner display names resolved elsewhere (home refresh, opened playlist): entries showing the username get them. */
+    @Synchronized
+    fun updateOwnerNames(names: Map<String, String>) {
+        if (names.isEmpty()) return
+        val updated = ArrayList<String>()
+        val list = _items.value.map { p ->
+            val c = p.collection.withOwnerNames(names)
+            if (c == p.collection) p else p.copy(collection = c).also { updated += c.cacheKey }
+        }
+        if (updated.isEmpty()) return
+        _items.value = list
+        scope.launch(io) { save(list, "owner names of ${updated.joinToString()}") }
+    }
+
+    private fun save(list: List<PlayedCollection>, what: String) {
         try {
             val tmp = File(file.parentFile, file.name + ".tmp")
             tmp.writeText(json.encodeToString(serializer, list))
             tmp.renameTo(file)
-            AppLog.d("History", "played context ${c.cacheKey}")
+            AppLog.d("History", "saved $what")
         } catch (e: Exception) {
-            AppLog.w("History", "saving played context ${c.cacheKey} failed: ${e.message}")
+            AppLog.w("History", "saving $what failed: ${e.message}")
         }
     }
 
