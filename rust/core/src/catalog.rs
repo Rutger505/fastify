@@ -1,11 +1,9 @@
 //! Artist pages and album headers, over spclient (extended metadata).
 
-use http::{HeaderMap, HeaderValue, Method, header};
 use librespot_core::Session;
 use librespot_protocol::extension_kind::ExtensionKind;
 use librespot_protocol::metadata;
 use protobuf::Message;
-use serde::Deserialize;
 use std::collections::HashMap;
 
 use crate::CoreError;

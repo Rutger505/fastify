@@ -310,10 +310,11 @@ impl Store {
 
 /// None: keep forever.
 fn refresh_after(l: &LyricsLookup) -> Option<u64> {
-    if l.provisional {
-        Some(REFRESH_PROVISIONAL_MS)
-    } else if l.lyrics.as_ref().is_some_and(|l| l.sync == LyricsSync::Word) {
+    // Word sync is the best any provider has, even when another one failed on the way.
+    if l.lyrics.as_ref().is_some_and(|l| l.sync == LyricsSync::Word) {
         None
+    } else if l.provisional {
+        Some(REFRESH_PROVISIONAL_MS)
     } else {
         Some(REFRESH_NOT_WORD_MS)
     }
@@ -443,6 +444,16 @@ fn ms(v: f64) -> u64 {
     if v.is_finite() && v > 0.0 { v.round() as u64 } else { 0 }
 }
 
+/// `null` → default: LRCLIB/Musixmatch send null for unknown fields (e.g. `"duration": null`),
+/// which must not fail a whole response.
+fn nullable<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Option::unwrap_or_default)
+}
+
 // ---- 1. Spotify color-lyrics ----
 
 struct SpotifyLyrics {
@@ -461,13 +472,13 @@ struct ColorResponse {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ColorBody {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     sync_type: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     lines: Vec<ColorLine>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     provider_display_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     provider: String,
 }
 
@@ -584,23 +595,23 @@ const LRCLIB_MAX_DURATION_DIFF_MS: u64 = 2_000;
 #[serde(rename_all = "camelCase")]
 struct LrclibHit {
     id: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     track_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     artist_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     duration: f64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     instrumental: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     has_word_sync: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     lyricsfile: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct LyricsFile {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     lines: Vec<LfLine>,
 }
 
@@ -610,7 +621,7 @@ struct LfLine {
     text: Option<String>,
     start_ms: Option<f64>,
     end_ms: Option<f64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     words: Vec<LfWord>,
 }
 
@@ -972,19 +983,21 @@ async fn mxm_call(url: &str) -> MxmCall {
 
 #[derive(Deserialize)]
 struct RsLine {
+    #[serde(default, deserialize_with = "nullable")]
     ts: f64,
+    #[serde(default, deserialize_with = "nullable")]
     te: f64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     l: Vec<RsToken>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     x: String,
 }
 
 #[derive(Deserialize)]
 struct RsToken {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     c: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable")]
     o: f64,
 }
 
@@ -1174,8 +1187,21 @@ lines:
         assert!(store.read("old").is_none(), "unversioned entry refetched");
         assert_eq!(refresh_after(&LyricsLookup { lyrics: None, provisional: true }), Some(REFRESH_PROVISIONAL_MS));
         let word = Lyrics { synced: true, lines: vec![], provider: "LRCLIB".into(), sync: LyricsSync::Word, source: LyricsSource::Lrclib };
-        assert_eq!(refresh_after(&LyricsLookup { lyrics: Some(word), provisional: false }), None);
+        assert_eq!(refresh_after(&LyricsLookup { lyrics: Some(word.clone()), provisional: false }), None);
+        assert_eq!(refresh_after(&LyricsLookup { lyrics: Some(word), provisional: true }), None, "word sync kept");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lrclib_null_fields() {
+        let hits: Vec<LrclibHit> = serde_json::from_str(
+            r#"[{"id":1,"trackName":"A","artistName":null,"duration":null,"instrumental":null,"hasWordSync":null,"lyricsfile":null}]"#,
+        )
+        .unwrap();
+        assert_eq!(hits[0].duration, 0.0);
+        assert!(!hits[0].has_word_sync);
+        let rs = parse_richsync(r#"[{"ts":1.0,"te":null,"l":[{"c":"Hi","o":null}],"x":"Hi"}]"#).unwrap();
+        assert_eq!(rs[0].word_timings[0].start_ms, 1000);
     }
 
     #[test]

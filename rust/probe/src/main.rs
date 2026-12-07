@@ -4,6 +4,7 @@
 //!   fastify-probe <data-dir> run       # every library call the app makes
 //!   fastify-probe <data-dir> raw <path>  # raw spclient GET
 //!   fastify-probe <data-dir> topsongs | recent  # made-for-you playlists | recently played playlists/albums (+ headers)
+//!   fastify-probe <data-dir> search <query>  # tracks, albums, playlists, artists
 //!   fastify-probe <data-dir> artist|album <id>
 //!   fastify-probe <data-dir> lyrics <track id>  # provider, sync, first lines with word timings (cache: <data-dir>/lyrics/)
 //!   fastify-probe <data-dir> plcreate <name> | plrename <playlist> <name> | pladd <playlist> <track> | plrm <playlist> <track> <occurrence> | plrmall <playlist> <track> | plhas <pl1,pl2,..> <track>
@@ -34,7 +35,7 @@ const REDIRECT: &str = "http://127.0.0.1:8898/login";
 
 #[tokio::main]
 async fn main() {
-    env_logger::Builder::new().parse_filters("info").init();
+    env_logger::Builder::new().parse_filters(&std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into())).init();
     let args: Vec<String> = std::env::args().collect();
     let (Some(dir), Some(cmd)) = (args.get(1), args.get(2)) else {
         eprintln!("usage: fastify-probe <data-dir> login|run|raw <path>");
@@ -145,6 +146,10 @@ async fn main() {
         },
         "search" => {
             let q = args[3].clone();
+            match core.clone().search_tracks(q.clone()).await {
+                Ok(t) => for t in t.iter().take(8) { println!("track {} {} - {} ({} ms)", t.id, t.title, t.artists, t.duration_ms) },
+                Err(e) => println!("ERR tracks: {e}"),
+            }
             match core.clone().search_catalog(q).await {
                 Ok(r) => {
                     for a in r.albums { println!("album {} {} - {} [{} {:?}] {:?}", a.id, a.name, a.artists, a.album_type, a.year, a.image_url) }
