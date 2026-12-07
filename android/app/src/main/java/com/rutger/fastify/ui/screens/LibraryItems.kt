@@ -45,7 +45,7 @@ fun LibraryRow(c: Collection, trailing: (@Composable () -> Unit)? = null, onClic
     CollectionRow(c, mosaic = c.kind == CollectionKind.PLAYLIST && c.owner != "spotify", trailing = trailing, onClick = onClick)
 }
 
-/** Round accent play button (top "Jump back in" row). */
+/** Round accent play button (top recently played row on Home). */
 @Composable
 fun PlayCircle(onClick: () -> Unit) {
     Box(
@@ -110,7 +110,7 @@ fun ReleaseCard(a: Collection, onClick: () -> Unit) {
     }
 }
 
-/** "Door Spotify samengesteld" card: Spotify's cover + title (up to 2 lines). */
+/** "Made for you" card: Spotify's cover + title (up to 2 lines). */
 @Composable
 fun MadeForYouCard(p: Collection, onClick: () -> Unit) {
     Column(Modifier.width(144.dp).padding(end = 12.dp).clickable(onClick = onClick)) {

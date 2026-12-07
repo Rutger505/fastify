@@ -105,7 +105,7 @@ internal fun libraryItems(home: HomeData, local: List<PlayedCollection>, filter:
 
 private val PinnedLiked = Collection.Liked.copy(subtitle = "Pinned · Your favourites")
 
-/** "Playlists & albums" (Show all from Jump back in): Liked Songs pinned, then playlists + saved albums. */
+/** "Playlists & albums" (Show all on Home): Liked Songs pinned, then playlists + saved albums. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen() {

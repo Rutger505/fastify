@@ -11,7 +11,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -19,6 +18,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -66,9 +66,18 @@ fun HomeScreen() {
     ) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
             item(key = "h:top") {
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp, end = 4.dp), horizontalArrangement = Arrangement.End) {
-                    IconButton(onClick = nav::openDiagnostics) { Icon(Icons.Default.BugReport, "Diagnostics") }
+                // One row: Settings left, "Show all" of the recently played playlists/albums right (no heading).
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 4.dp, start = 4.dp, end = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     IconButton(onClick = nav::openSettings) { Icon(Icons.Default.Settings, "Settings") }
+                    if (home != null) {
+                        TextButton(onClick = nav::openLibrary) {
+                            Text("Show all", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                 }
             }
             item(key = "h:update") { UpdateCard(c.updater) }
@@ -88,7 +97,6 @@ fun HomeScreen() {
 
             // Outer keys are per section: the same album/playlist may sit in two sections.
             if (home != null) {
-                item(key = "h:jump-header") { SectionHeader("Jump back in", onClick = nav::openLibrary) }
                 home.playedError?.let { err ->
                     item(key = "h:jump-error") { ErrorCard("Couldn't load recently played playlists/albums", err, onRetry = vm::refresh) }
                 }
@@ -137,7 +145,7 @@ fun HomeScreen() {
             }
 
             if (home != null && home.madeForYou.isNotEmpty()) {
-                item(key = "h:mfy-header") { SectionHeader("Door Spotify samengesteld", onClick = nav::openMadeForYou) }
+                item(key = "h:mfy-header") { SectionHeader("Made for you", onClick = nav::openMadeForYou) }
                 item(key = "h:mfy") {
                     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp)) {
                         items(home.madeForYou, key = { it.id }) { p -> MadeForYouCard(p) { nav.openCollection(p) } }

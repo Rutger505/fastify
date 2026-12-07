@@ -54,6 +54,33 @@ data class Collection(
 ) {
     val cacheKey: String get() = "${kind.name.lowercase()}_$id"
 
+    /**
+     * Playlist whose owner's display name isn't known: none, or the username itself (profile lookup
+     * failed; older snapshots stored the username as name). A display name equal to the username
+     * also counts: re-asking is cheap (the core caches names per process).
+     */
+    val ownerNameMissing: Boolean
+        get() = kind == CollectionKind.PLAYLIST && !owner.isNullOrEmpty() && (ownerName.isNullOrEmpty() || ownerName == owner)
+
+    /** With the owner's display [name], also where the username stood in for it (subtitle parts, creator). */
+    fun withOwnerName(name: String): Collection {
+        val user = owner ?: return this
+        fun swap(part: String) = when (part) {
+            user -> name
+            "By $user" -> "By $name"
+            else -> part
+        }
+        return copy(
+            ownerName = name,
+            creator = if (creator == null || creator == user) name else creator,
+            subtitle = subtitle.split(" · ").joinToString(" · ") { p -> p.split(" • ").joinToString(" • ", transform = ::swap) },
+        )
+    }
+
+    /** [withOwnerName] when the name is missing and [names] knows the owner. */
+    fun withOwnerNames(names: Map<String, String>): Collection =
+        if (ownerNameMissing) owner?.let(names::get)?.let(::withOwnerName) ?: this else this
+
     /** Spotify context uri (seeds autoplay). Liked Songs needs the username. */
     fun contextUri(username: String?): String? = when (kind) {
         CollectionKind.PLAYLIST -> "spotify:playlist:$id"
@@ -94,6 +121,13 @@ data class HomeData(
 ) {
     /** Every playlist/album this knows the header of (library first). */
     fun allCollections(): List<Collection> = playlists + madeForYou + albums + played.map { it.collection }
+
+    /** Every collection with [Collection.withOwnerNames] applied. */
+    fun withOwnerNames(names: Map<String, String>): HomeData = if (names.isEmpty()) this else copy(
+        playlists = playlists.map { it.withOwnerNames(names) },
+        madeForYou = madeForYou.map { it.withOwnerNames(names) },
+        played = played.map { it.copy(collection = it.collection.withOwnerNames(names)) },
+    )
 }
 
 /** A playlist/album with when it was last played (unix ms). */
@@ -148,6 +182,10 @@ data class ArtistPageData(
     val monthlyListeners: Long? = null,
     val followers: Long? = null,
     val topCities: List<ArtistCityItem> = emptyList(),
+    /** Wide header banner; null when Spotify has none or in older snapshots (header uses imageUrl). */
+    val headerImageUrl: String? = null,
+    /** Photo gallery for "About"; empty when Spotify has none or in older snapshots. */
+    val gallery: List<String> = emptyList(),
 )
 
 /** One "Where people listen" row on the artist page. */

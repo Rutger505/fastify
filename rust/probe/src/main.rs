@@ -7,6 +7,7 @@
 //!   fastify-probe <data-dir> search <query>  # tracks, albums, playlists, artists
 //!   fastify-probe <data-dir> artist|album <id>
 //!   fastify-probe <data-dir> lyrics <track id>  # provider, sync, first lines with word timings (cache: <data-dir>/lyrics/)
+//!   fastify-probe <data-dir> names <user>...  # owner display names (user-profile-view)
 //!   fastify-probe <data-dir> plcreate <name> | plrename <playlist> <name> | pladd <playlist> <track> | plrm <playlist> <track> <occurrence> | plrmall <playlist> <track> | plhas <pl1,pl2,..> <track>
 //!   fastify-probe <data-dir> req <METHOD> <path> [content-type] [body]  # any spclient call, prints status + body
 //!   fastify-probe <data-dir> collab <playlist> | collabset <playlist> on|off | collabinvite <playlist> | collabrm <playlist> <user>  # own playlists only
@@ -179,6 +180,10 @@ async fn main() {
             }
             Err(e) => println!("ERR {e}"),
         },
+        "names" => match core.clone().display_names(args[3..].to_vec()).await {
+            Ok(m) => for u in &args[3..] { println!("{u} -> {:?}", m.get(u)) },
+            Err(e) => println!("ERR {e}"),
+        },
         "raw" => {
             let path = args.get(3).expect("path");
             match core.clone().spclient_get(path.clone()).await {
@@ -190,7 +195,7 @@ async fn main() {
             let id = args.get(3).expect("artist id").clone();
             match core.clone().artist(id).await {
                 Ok(a) => {
-                    println!("{} img={:?} followed={:?}", a.name, a.image_url, a.followed);
+                    println!("{} img={:?} header={:?} gallery={} followed={:?}", a.name, a.image_url, a.header_image_url, a.gallery.len(), a.followed);
                     println!("related ({}): {:?}", a.related.len(), a.related.iter().take(6).map(|r| format!("{} {} img={}", r.id, r.name, r.image_url.is_some())).collect::<Vec<_>>());
                     println!("bio: {:?}", a.biography.map(|b| b.chars().take(120).collect::<String>()));
                     println!("monthly={:?} followers={:?} cities={:?}", a.monthly_listeners, a.followers, a.top_cities.iter().map(|c| format!("{} {} {}", c.city, c.country, c.listeners)).collect::<Vec<_>>());

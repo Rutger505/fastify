@@ -139,7 +139,7 @@ them), UI in `JamSheet` (player bottom bar, Group icon), state in `JamController
 (`queryArtistOverview`: top track play counts, "Fans also like", avatar when ARTIST_V4 has no
 portrait, followed flag as fallback), album/playlist/artist search (`searchDesktop`; context-resolve
 search is tracks only) and Spotify's personal "Made for you" playlists
-(Home "Door Spotify samengesteld": On Repeat, Repeat Rewind, Wrapped "Your Top Songs <year>",
+(Home "Made for you": On Repeat, Repeat Rewind, Wrapped "Your Top Songs <year>",
 All-Time Top Songs, Discover Weekly, Release Radar, Daily Mixes; found by search: owner `spotify`
 + their `format`, e.g. `wrapped-<year>-...`, `on-repeat`; not in the rootlist unless saved). Persisted-query hashes are hardcoded and re-scraped from the web player
 (entry bundles, then lazy chunks) when rejected. Probe: `fastify-probe <dir> pf <op> '<vars json>'`,
@@ -152,7 +152,7 @@ All-Time Top Songs, Discover Weekly, Release Radar, Daily Mixes; found by search
 
 ## Logging
 
-`diag/AppLog.kt` (Kotlin) and `applog.rs` (core, forwarded into the same file). Share logs (Home → bug icon → Diagnostics) sends every retained file, oldest first, plus logcat.
+`diag/AppLog.kt` (Kotlin) and `applog.rs` (core, forwarded into the same file). Share logs (Home → Settings → Diagnostics) sends every retained file, oldest first, plus logcat.
 
 - INFO, always one line: every external event. Connect requests (`connect request #N <endpoint> from <device> [we: ...] -> handled/ignored/failed; reply ...`), active device changes (old -> new), transfers, play/pause/skip/seek with their source (UI, notification, media button, Connect device, autoplay, focus guard; `PlaySource.with` around the player call, ExoPlayer calls every one a user request), session/dealer/Jam connection changes, network up/down, audio cache changes (cleared outside the app, limit change, clear, migration), errors.
 - DEBUG (`AppLog.d`, `log::debug!`; logcat only): periodic and repeated stuff, per-attempt lines (AP connects, retries), library fetch timings, buffering under 1 s, audio-focus ducks under 10 s, cluster changes that only touch the track or our own play state.
