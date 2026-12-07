@@ -1,5 +1,7 @@
 package com.rutger.fastify.data
 
+import com.rutger.fastify.core.LyricsSource
+import com.rutger.fastify.core.LyricsSync
 import kotlinx.serialization.Serializable
 
 // ---- App models (what the UI and caches use) ----
@@ -161,11 +163,25 @@ data class AlbumHeader(
     val type: String,
 )
 
-@Serializable
-data class LyricLineData(val startMs: Long, val words: String)
+/** One word (Spotify: syllable); a line's words concatenated give its text, trailing spaces included. */
+data class LyricWordData(val text: String, val startMs: Long, val endMs: Long)
 
-@Serializable
-data class LyricsData(val synced: Boolean, val lines: List<LyricLineData>, val provider: String)
+/** [endMs] null when the provider has none; [wordTimings] empty unless [LyricsData.sync] is Word. */
+data class LyricLineData(
+    val startMs: Long,
+    val words: String,
+    val endMs: Long? = null,
+    val wordTimings: List<LyricWordData> = emptyList(),
+)
+
+/** [synced]: line starts are meaningful (sync Line or Word). [provider]: display name. */
+data class LyricsData(
+    val synced: Boolean,
+    val lines: List<LyricLineData>,
+    val provider: String,
+    val sync: LyricsSync = if (synced) LyricsSync.LINE else LyricsSync.UNSYNCED,
+    val source: LyricsSource = LyricsSource.SPOTIFY,
+)
 
 /** Cache-first value: [data] can be stale while [refreshing]. */
 data class Loadable<T>(val data: T?, val refreshing: Boolean, val error: String? = null)

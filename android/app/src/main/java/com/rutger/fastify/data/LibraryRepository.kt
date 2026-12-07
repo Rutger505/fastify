@@ -3,6 +3,7 @@ package com.rutger.fastify.data
 import com.rutger.fastify.core.AlbumInfo
 import com.rutger.fastify.core.ArtistInfo
 import com.rutger.fastify.core.FastifyCore
+import com.rutger.fastify.core.Lyrics
 import com.rutger.fastify.core.PlayedContext
 import com.rutger.fastify.core.PlaylistCollab
 import com.rutger.fastify.core.PlaylistInfo
@@ -238,7 +239,7 @@ class LibraryRepository(
     suspend fun lyrics(trackId: String): LyricsData? = withContext(Dispatchers.IO) {
         store.removePrefix(LEGACY_LYRICS_PREFIX)
         val l = timed("lyrics $trackId") { core().lyrics(trackId) }
-        l?.let { LyricsData(it.synced, it.lines.map { line -> LyricLineData(line.startMs.toLong(), line.words) }, it.provider) }
+        l?.toData()
     }
 
     suspend fun search(query: String): SearchResults =
@@ -591,6 +592,21 @@ fun TrackInfo.toTrack() = Track(
 )
 
 fun ArtistInfo.toArtistItem() = ArtistItem(id, name, imageUrl)
+
+fun Lyrics.toData() = LyricsData(
+    synced = synced,
+    lines = lines.map { line ->
+        LyricLineData(
+            startMs = line.startMs.toLong(),
+            words = line.words,
+            endMs = line.endMs?.toLong(),
+            wordTimings = line.wordTimings.map { LyricWordData(it.text, it.startMs.toLong(), it.endMs.toLong()) },
+        )
+    },
+    provider = provider,
+    sync = sync,
+    source = source,
+)
 
 /** Subtitle "N songs" (home, like Spotify: no owner) or "By <owner> • N songs" ([showOwner], search); search results don't know the length. */
 fun PlaylistInfo.toCollection(showOwner: Boolean = false) = Collection(
