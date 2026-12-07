@@ -13,6 +13,7 @@ import kotlinx.serialization.json.Json
 class SnapshotStore(private val dir: File) {
     private val memory = ConcurrentHashMap<String, Any>()
     private val json = Json { ignoreUnknownKeys = true }
+    private val removedPrefixes = ConcurrentHashMap.newKeySet<String>()
 
     init {
         dir.mkdirs()
@@ -38,6 +39,15 @@ class SnapshotStore(private val dir: File) {
         val tmp = File(dir, "${file.name}.tmp")
         tmp.writeText(json.encodeToString(serializer, value))
         tmp.renameTo(file)
+    }
+
+    /** Deletes every snapshot whose key starts with [prefix]; once per process per prefix. */
+    fun removePrefix(prefix: String) {
+        if (!removedPrefixes.add(prefix)) return
+        memory.keys.removeAll { it.startsWith(prefix) }
+        val name = file(prefix).name.removeSuffix(".json")
+        val gone = dir.listFiles()?.filter { it.name.startsWith(name) }?.count { it.delete() } ?: 0
+        if (gone > 0) Log.i("FastifySnapshots", "removed $gone snapshots with prefix $prefix")
     }
 
     fun clear() {

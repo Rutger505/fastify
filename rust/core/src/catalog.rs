@@ -1,4 +1,4 @@
-//! Artist pages, album headers and lyrics, all over spclient (extended metadata, color-lyrics).
+//! Artist pages and album headers, over spclient (extended metadata).
 
 use http::{HeaderMap, HeaderValue, Method, header};
 use librespot_core::Session;
@@ -43,20 +43,6 @@ pub struct ArtistPage {
 pub struct AlbumPage {
     pub album: AlbumInfo,
     pub tracks: Vec<TrackInfo>,
-}
-
-#[derive(uniffi::Record, Clone)]
-pub struct LyricLine {
-    pub start_ms: u64,
-    pub words: String,
-}
-
-#[derive(uniffi::Record, Clone)]
-pub struct Lyrics {
-    /// True when start_ms is meaningful (LINE_SYNCED).
-    pub synced: bool,
-    pub lines: Vec<LyricLine>,
-    pub provider: String,
 }
 
 /// Caps per section. "Appears on" can be hundreds of albums for popular artists, and every
@@ -328,76 +314,6 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
     (y, m, d)
-}
-
-// ---- lyrics (color-lyrics v2, JSON) ----
-
-#[derive(Deserialize)]
-struct LyricsResponse {
-    lyrics: LyricsBody,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LyricsBody {
-    #[serde(default)]
-    sync_type: String,
-    #[serde(default)]
-    lines: Vec<LineJson>,
-    #[serde(default)]
-    provider_display_name: String,
-    #[serde(default)]
-    provider: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LineJson {
-    #[serde(default)]
-    start_time_ms: String,
-    #[serde(default)]
-    words: String,
-}
-
-/// Ok(None) when Spotify has no lyrics for the track (404 / empty body).
-pub async fn lyrics(session: &Session, track_id: &str) -> Result<Option<Lyrics>, CoreError> {
-    let id = parse_id(track_id)?.to_base62().map_err(CoreError::from)?;
-    let path =
-        format!("/color-lyrics/v2/track/{id}?format=json&vocalRemoval=false&market=from_token");
-    let mut headers = HeaderMap::new();
-    headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
-    headers.insert("app-platform", HeaderValue::from_static("WebPlayer"));
-    let body = match session
-        .spclient()
-        .request(&Method::GET, &path, Some(headers), None)
-        .await
-    {
-        Ok(b) => b,
-        Err(e) if e.kind == librespot_core::error::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    if body.is_empty() {
-        return Ok(None);
-    }
-    let parsed: LyricsResponse = serde_json::from_slice(&body).map_err(CoreError::other)?;
-    let l = parsed.lyrics;
-    let lines = l
-        .lines
-        .into_iter()
-        .map(|line| LyricLine {
-            start_ms: line.start_time_ms.parse().unwrap_or(0),
-            words: line.words,
-        })
-        .collect::<Vec<_>>();
-    Ok(Some(Lyrics {
-        synced: l.sync_type == "LINE_SYNCED",
-        lines,
-        provider: if l.provider_display_name.is_empty() {
-            l.provider
-        } else {
-            l.provider_display_name
-        },
-    }))
 }
 
 #[cfg(test)]

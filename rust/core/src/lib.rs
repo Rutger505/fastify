@@ -13,6 +13,7 @@ mod error;
 mod keystore;
 mod jam;
 mod library;
+mod lyrics;
 mod normalisation;
 mod pathfinder;
 mod reconnect;
@@ -35,7 +36,8 @@ use tokio::runtime::Runtime;
 use tokio::sync::Mutex;
 
 pub use applog::{LogSink, set_log_sink};
-pub use catalog::{AlbumPage, ArtistPage, LyricLine, Lyrics};
+pub use catalog::{AlbumPage, ArtistPage};
+pub use lyrics::{LyricLine, LyricWord, Lyrics, LyricsSource, LyricsSync};
 pub use collab::{CollabMember, PlaylistCollab};
 pub use pathfinder::ArtistCity;
 pub use connect::{
@@ -111,6 +113,8 @@ pub struct FastifyCore {
     audio_record: audio_cache::Record,
     connect: connect::Hub,
     reconnect: reconnect::Reconnect,
+    lyrics_store: lyrics::Store,
+    lyrics_providers: lyrics::Providers,
 }
 
 #[uniffi::export]
@@ -166,6 +170,8 @@ impl FastifyCore {
             audio_record,
             connect: connect::Hub::new(),
             reconnect: reconnect::Reconnect::new(),
+            lyrics_store: lyrics::Store::new(&files),
+            lyrics_providers: lyrics::Providers::new(&files),
         }))
     }
 
@@ -544,10 +550,16 @@ impl FastifyCore {
             .await
     }
 
-    /// Lyrics, None when Spotify has none for this track.
+    /// Lyrics, word-synced when any provider has it; None when no provider has lyrics.
+    /// Cache-first (disk, per track, "none" included): a hit needs no session.
     pub async fn lyrics(self: Arc<Self>, track_id: String) -> Result<Option<Lyrics>, CoreError> {
-        self.with_session(|s| async move { catalog::lyrics(&s, &track_id).await })
+        let this = self.clone();
+        self.rt
+            .spawn(async move {
+                lyrics::cached(&this.lyrics_store, &this.lyrics_providers, &track_id, || this.session()).await
+            })
             .await
+            .map_err(CoreError::other)?
     }
 
     /// Create an empty private playlist at the top of the library; returns its id.

@@ -167,9 +167,5 @@ data class LyricLineData(val startMs: Long, val words: String)
 @Serializable
 data class LyricsData(val synced: Boolean, val lines: List<LyricLineData>, val provider: String)
 
-/** Cached lyrics lookup; [lyrics] null means Spotify has none for the track. */
-@Serializable
-data class LyricsResult(val lyrics: LyricsData?)
-
 /** Cache-first value: [data] can be stale while [refreshing]. */
 data class Loadable<T>(val data: T?, val refreshing: Boolean, val error: String? = null)
