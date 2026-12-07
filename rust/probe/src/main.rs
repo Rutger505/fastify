@@ -4,7 +4,9 @@
 //!   fastify-probe <data-dir> run       # every library call the app makes
 //!   fastify-probe <data-dir> raw <path>  # raw spclient GET
 //!   fastify-probe <data-dir> topsongs | recent  # made-for-you playlists | recently played playlists/albums (+ headers)
-//!   fastify-probe <data-dir> artist|album|lyrics <id>
+//!   fastify-probe <data-dir> search <query>  # tracks, albums, playlists, artists
+//!   fastify-probe <data-dir> artist|album <id>
+//!   fastify-probe <data-dir> lyrics <track id>  # provider, sync, first lines with word timings (cache: <data-dir>/lyrics/)
 //!   fastify-probe <data-dir> names <user>...  # owner display names (user-profile-view)
 //!   fastify-probe <data-dir> plcreate <name> | plrename <playlist> <name> | pladd <playlist> <track> | plrm <playlist> <track> <occurrence> | plrmall <playlist> <track> | plhas <pl1,pl2,..> <track>
 //!   fastify-probe <data-dir> req <METHOD> <path> [content-type] [body]  # any spclient call, prints status + body
@@ -34,7 +36,7 @@ const REDIRECT: &str = "http://127.0.0.1:8898/login";
 
 #[tokio::main]
 async fn main() {
-    env_logger::Builder::new().parse_filters("info").init();
+    env_logger::Builder::new().parse_filters(&std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into())).init();
     let args: Vec<String> = std::env::args().collect();
     let (Some(dir), Some(cmd)) = (args.get(1), args.get(2)) else {
         eprintln!("usage: fastify-probe <data-dir> login|run|raw <path>");
@@ -145,6 +147,10 @@ async fn main() {
         },
         "search" => {
             let q = args[3].clone();
+            match core.clone().search_tracks(q.clone()).await {
+                Ok(t) => for t in t.iter().take(8) { println!("track {} {} - {} ({} ms)", t.id, t.title, t.artists, t.duration_ms) },
+                Err(e) => println!("ERR tracks: {e}"),
+            }
             match core.clone().search_catalog(q).await {
                 Ok(r) => {
                     for a in r.albums { println!("album {} {} - {} [{} {:?}] {:?}", a.id, a.name, a.artists, a.album_type, a.year, a.image_url) }
@@ -206,11 +212,27 @@ async fn main() {
             Ok(a) => println!("{} by {:?} {:?} {}: {}", a.album.name, a.album.artist_refs.iter().map(|r| (&r.name, &r.id)).collect::<Vec<_>>(), a.album.year, a.album.album_type, tracks(&a.tracks)),
             Err(e) => println!("ERR {e}"),
         },
-        "lyrics" => match core.clone().lyrics(args.get(3).expect("track id").clone()).await {
-            Ok(Some(l)) => println!("synced={} provider={} {} lines: {:?}", l.synced, l.provider, l.lines.len(), l.lines.iter().take(4).map(|x| (x.start_ms, x.words.clone())).collect::<Vec<_>>()),
-            Ok(None) => println!("no lyrics"),
-            Err(e) => println!("ERR {e}"),
-        },
+        "lyrics" => {
+            let t = Instant::now();
+            match core.clone().lyrics(args.get(3).expect("track id").clone()).await {
+                Ok(Some(l)) => {
+                    let timed = l.lines.iter().filter(|x| !x.word_timings.is_empty()).count();
+                    println!(
+                        "source={:?} sync={:?} provider={} lines={} word-timed lines={timed} ({} ms)",
+                        l.source, l.sync, l.provider, l.lines.len(), t.elapsed().as_millis()
+                    );
+                    for x in l.lines.iter().take(4) {
+                        let end = x.end_ms.map(|e| e.to_string()).unwrap_or_else(|| "?".into());
+                        println!("  [{}-{end}] {}", x.start_ms, x.words);
+                        for w in &x.word_timings {
+                            println!("      {:>7}-{:<7} {:?}", w.start_ms, w.end_ms, w.text);
+                        }
+                    }
+                }
+                Ok(None) => println!("no lyrics ({} ms)", t.elapsed().as_millis()),
+                Err(e) => println!("ERR {e}"),
+            }
+        }
         "plcreate" => println!("{:?}", core.clone().playlist_create(args[3].clone()).await.map_err(|e| e.to_string())),
         "plrename" => println!("{:?}", core.clone().playlist_rename(args[3].clone(), args[4].clone()).await.map_err(|e| e.to_string())),
         "pladd" => println!("{:?}", core.clone().playlist_add(args[3].clone(), vec![args[4].clone()]).await.map_err(|e| e.to_string())),

@@ -72,7 +72,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -83,6 +85,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import com.rutger.fastify.container
+import com.rutger.fastify.core.LyricsSync
 import com.rutger.fastify.playback.PlayerConnection
 import com.rutger.fastify.playback.PlayerUiState
 import com.rutger.fastify.ui.LocalNavigator
@@ -240,6 +243,8 @@ private fun LyricsPreview(trackId: String?, onOpen: () -> Unit) {
     val lyrics = (rememberLyrics(trackId) as? LyricsState.Loaded)?.lyrics?.takeIf { it.synced && it.lines.isNotEmpty() } ?: return
     val position = rememberPlaybackPosition()
     val current = lyrics.currentLine(position)
+    val wordLines = remember(lyrics) { lyrics.wordLines() }
+    val framePosition = rememberFramePosition(lyrics.sync == LyricsSync.WORD)
     Column(Modifier.fillMaxWidth().padding(top = 16.dp).clickable(onClick = onOpen)) {
         // New lines come in from the bottom and push the old one out the top.
         AnimatedContent(
@@ -250,14 +255,21 @@ private fun LyricsPreview(trackId: String?, onOpen: () -> Unit) {
             label = "lyric line",
         ) { i ->
             Column {
+                val word = wordLines.getOrNull(i)
+                val layout = remember(word) { mutableStateOf<TextLayoutResult?>(null) }
+                val sung = LocalContentColor.current
                 Text(
-                    lyrics.lines.getOrNull(i)?.words?.ifBlank { null } ?: "♪",
+                    word?.text ?: lyrics.lines.getOrNull(i)?.words?.ifBlank { null } ?: "♪",
+                    // Word sync: unsung words dim, [wordFill] paints the sung part.
+                    color = if (word != null) sung.copy(alpha = 0.5f) else Color.Unspecified,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
+                    onTextLayout = { layout.value = it },
+                    modifier = Modifier.fillMaxWidth()
+                        .then(if (word != null) Modifier.wordFill(word, framePosition, layout, sung) else Modifier),
                 )
                 Text(
                     lyrics.lines.getOrNull(i + 1)?.words.orEmpty(),

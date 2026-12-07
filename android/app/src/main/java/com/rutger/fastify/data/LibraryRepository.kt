@@ -3,6 +3,7 @@ package com.rutger.fastify.data
 import com.rutger.fastify.core.AlbumInfo
 import com.rutger.fastify.core.ArtistInfo
 import com.rutger.fastify.core.FastifyCore
+import com.rutger.fastify.core.Lyrics
 import com.rutger.fastify.core.PlayedContext
 import com.rutger.fastify.core.PlaylistCollab
 import com.rutger.fastify.core.PlaylistInfo
@@ -237,16 +238,11 @@ class LibraryRepository(
         store.write(FOLLOWED_ARTISTS, IDS, updated.toList())
     }
 
-    /** Lyrics, cached forever per track (including "none"). */
+    /** Lyrics; the core caches them per track (including "none"), so a repeat needs no session. */
     suspend fun lyrics(trackId: String): LyricsData? = withContext(Dispatchers.IO) {
-        val key = "lyrics_$trackId"
-        store.read(key, LyricsResult.serializer())?.let { return@withContext it.lyrics }
+        store.removePrefix(LEGACY_LYRICS_PREFIX)
         val l = timed("lyrics $trackId") { core().lyrics(trackId) }
-        val result = LyricsResult(
-            l?.let { LyricsData(it.synced, it.lines.map { line -> LyricLineData(line.startMs.toLong(), line.words) }, it.provider) },
-        )
-        store.write(key, LyricsResult.serializer(), result)
-        result.lyrics
+        l?.toData()
     }
 
     suspend fun search(query: String): SearchResults =
@@ -625,6 +621,8 @@ class LibraryRepository(
     companion object {
         const val HOME = "home"
         private const val FOLLOWED_ARTISTS = "followed_artists"
+        /** App-side lyrics cache before the core cached them (line-only); superseded. */
+        private const val LEGACY_LYRICS_PREFIX = "lyrics_"
         private val IDS = ListSerializer(String.serializer())
         private const val NEW_RELEASES = "new_releases"
         private const val NEW_RELEASE_DAYS = 60
@@ -644,6 +642,21 @@ fun TrackInfo.toTrack() = Track(
 )
 
 fun ArtistInfo.toArtistItem() = ArtistItem(id, name, imageUrl)
+
+fun Lyrics.toData() = LyricsData(
+    synced = synced,
+    lines = lines.map { line ->
+        LyricLineData(
+            startMs = line.startMs.toLong(),
+            words = line.words,
+            endMs = line.endMs?.toLong(),
+            wordTimings = line.wordTimings.map { LyricWordData(it.text, it.startMs.toLong(), it.endMs.toLong()) },
+        )
+    },
+    provider = provider,
+    sync = sync,
+    source = source,
+)
 
 /** Subtitle "N songs" (home, like Spotify: no owner) or "By <owner> • N songs" ([showOwner], search); search results don't know the length. */
 fun PlaylistInfo.toCollection(showOwner: Boolean = false) = Collection(
