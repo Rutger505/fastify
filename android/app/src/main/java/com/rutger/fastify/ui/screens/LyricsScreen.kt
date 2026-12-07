@@ -42,8 +42,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.text.TextLayoutResult
 import com.rutger.fastify.container
+import com.rutger.fastify.core.LyricsSource
+import com.rutger.fastify.core.LyricsSync
 import com.rutger.fastify.data.LyricsData
+import com.rutger.fastify.diag.AppLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
@@ -64,6 +68,9 @@ fun LyricsScreen(onClose: () -> Unit) {
     val track = playerState.current
     val lyrics = rememberLyrics(track?.id)
     val position = rememberPlaybackPosition()
+    LaunchedEffect(lyrics) {
+        if (lyrics is LyricsState.Loaded) AppLog.d("Lyrics", "showing lyrics for ${track?.id}: sync=${lyrics.lyrics.sync} source=${lyrics.lyrics.source} lines=${lyrics.lyrics.lines.size}")
+    }
 
     // Pure black + light text: readable in direct sunlight (e.g. on the bike).
     Column(Modifier.fillMaxSize().background(Color.Black)) {
@@ -130,6 +137,9 @@ private fun LyricsLines(lyrics: LyricsData, position: Long, onSeek: (Long) -> Un
     val lines = lyrics.lines
     val current = lyrics.currentLine(position)
     val listState = rememberLazyListState()
+    val wordLines = remember(lyrics) { lyrics.wordLines() }
+    val framePosition = rememberFramePosition(lyrics.sync == LyricsSync.WORD)
+    val wordDim = Color.White.copy(alpha = 0.5f)
     LaunchedEffect(current) {
         // Keep the current line in the upper third, like Spotify.
         if (current >= 0) listState.fastScrollToItem((current - 2).coerceAtLeast(0))
@@ -139,6 +149,8 @@ private fun LyricsLines(lyrics: LyricsData, position: Long, onSeek: (Long) -> Un
             val color by animateColorAsState(
                 when {
                     !lyrics.synced -> Color.White
+                    // Word sync: the current line's unsung words stay dim, [wordFill] paints the sung part.
+                    i == current && wordLines[i] != null -> wordDim
                     i == current -> Color.White
                     i < current -> Color.White.copy(alpha = 0.5f)
                     // Upcoming lines must stay easy to read at a glance; only a bit dimmer than the current one.
@@ -152,24 +164,35 @@ private fun LyricsLines(lyrics: LyricsData, position: Long, onSeek: (Long) -> Un
                 animationSpec = fast(),
                 label = "lyricSize",
             )
+            val word = wordLines[i]
+            val layout = remember(word) { mutableStateOf<TextLayoutResult?>(null) }
             Text(
-                line.words.ifBlank { "♪" },
+                word?.text ?: line.words.ifBlank { "♪" },
                 color = color,
                 style = MaterialTheme.typography.headlineSmall,
                 fontSize = fontSize.sp,
                 lineHeight = (fontSize * 1.25f).sp,
                 fontWeight = FontWeight.Bold,
+                onTextLayout = { layout.value = it },
                 modifier = Modifier.fillMaxWidth()
                     .then(if (lyrics.synced) Modifier.clickable { onSeek(line.startMs) } else Modifier)
-                    .padding(vertical = 8.dp),
+                    .padding(vertical = 8.dp)
+                    .then(if (word != null && i == current) Modifier.wordFill(word, framePosition, layout, Color.White) else Modifier),
             )
         }
         item {
-            Text("Lyrics provided by ${lyrics.provider}", color = Color.White.copy(alpha = 0.6f),
+            Text(lyrics.attribution(), color = Color.White.copy(alpha = 0.6f),
                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 24.dp, bottom = 32.dp))
         }
     }
 }
+
+/** Spotify's lyrics name their own provider; the fallbacks are the provider themselves. */
+private fun LyricsData.attribution(): String = when (source) {
+    LyricsSource.SPOTIFY -> "Lyrics provided by $provider"
+    LyricsSource.LRCLIB -> "Lyrics: LRCLIB"
+    LyricsSource.MUSIXMATCH -> "Lyrics: Musixmatch"
+} + if (sync == LyricsSync.WORD) " · word-synced" else ""
 
 private const val LINE_SP = 24f
 private const val CURRENT_LINE_SP = 32f
