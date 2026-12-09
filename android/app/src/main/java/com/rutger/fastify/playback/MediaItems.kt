@@ -16,6 +16,11 @@ private const val EXTRA_ALBUM_ID = "fastify.albumId"
 private const val EXTRA_AUTOPLAY = "fastify.autoplay"
 private const val EXTRA_QUEUED = "fastify.queued"
 private const val EXTRA_UID = "fastify.uid"
+private const val EXTRA_ADDED_BY = "fastify.addedBy"
+private const val EXTRA_QUEUE_META = "fastify.queueMeta"
+
+/** [MediaItem.addedBy] of tracks queued on this phone (Spotify usernames never contain ':'). */
+const val ADDED_BY_YOU = ":you"
 
 /** Queue item id for Spotify Connect (uid): stays the same while items around it move. */
 fun newUid(): String = "fy" + java.lang.Long.toHexString(kotlin.random.Random.nextLong())
@@ -25,8 +30,15 @@ fun trackUri(id: String): Uri = Uri.Builder().scheme(TRACK_SCHEME).authority("tr
 /**
  * `autoplay`: a recommendation appended after the queue ran out (shown under "Recommended").
  * `queued`: added by hand ("Add to queue"): plays before the rest, never shuffled.
+ * `addedBy`/`queueMeta`: queued items from Spotify Connect (see [RemoteTrack]); null = queued here.
  */
-fun Track.toMediaItem(autoplay: Boolean = false, queued: Boolean = false, uid: String = newUid()): MediaItem = MediaItem.Builder()
+fun Track.toMediaItem(
+    autoplay: Boolean = false,
+    queued: Boolean = false,
+    uid: String = newUid(),
+    addedBy: String? = null,
+    queueMeta: Map<String, String> = emptyMap(),
+): MediaItem = MediaItem.Builder()
     .setMediaId(id)
     .setUri(trackUri(id))
     .setMediaMetadata(
@@ -48,6 +60,10 @@ fun Track.toMediaItem(autoplay: Boolean = false, queued: Boolean = false, uid: S
                     if (autoplay) putBoolean(EXTRA_AUTOPLAY, true)
                     if (queued) putBoolean(EXTRA_QUEUED, true)
                     putString(EXTRA_UID, uid)
+                    if (queued) putString(EXTRA_ADDED_BY, addedBy ?: ADDED_BY_YOU)
+                    if (queued && queueMeta.isNotEmpty()) {
+                        putBundle(EXTRA_QUEUE_META, Bundle().apply { queueMeta.forEach { (k, v) -> putString(k, v) } })
+                    }
                 },
             )
             .build(),
@@ -72,6 +88,16 @@ fun MediaItem.toTrack(): Track {
 
 val MediaItem.isAutoplay: Boolean get() = mediaMetadata.extras?.getBoolean(EXTRA_AUTOPLAY) == true
 val MediaItem.isQueued: Boolean get() = mediaMetadata.extras?.getBoolean(EXTRA_QUEUED) == true
+/**
+ * Queued items: Spotify user who added it in a Jam (username or id), [ADDED_BY_YOU] when queued
+ * on this phone, "" when Spotify didn't say. Null for other items and older builds.
+ */
+val MediaItem.addedBy: String? get() = mediaMetadata.extras?.getString(EXTRA_ADDED_BY)
+/** Queued items' Spotify metadata, published back unchanged (see [RemoteTrack.metadata]). */
+val MediaItem.queueMeta: Map<String, String> get() {
+    val b = mediaMetadata.extras?.getBundle(EXTRA_QUEUE_META) ?: return emptyMap()
+    return b.keySet().mapNotNull { k -> b.getString(k)?.let { k to it } }.toMap()
+}
 /** See [newUid]. Items from older builds have none: fall back to the track id. */
 val MediaItem.uid: String get() = mediaMetadata.extras?.getString(EXTRA_UID) ?: "fy$mediaId"
 

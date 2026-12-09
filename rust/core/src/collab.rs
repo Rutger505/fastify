@@ -152,26 +152,37 @@ fn permission_path(playlist_id: &str) -> String {
 
 /// Display name + avatar from the public profile; best effort (empty on failure).
 async fn profile(session: &Session, username: &str) -> (String, Option<String>) {
-    let path = format!(
-        "/user-profile-view/v3/profile/{}?playlist_limit=0&artist_limit=0&episode_limit=0",
-        percent_encode(username)
-    );
-    match call_json(session, Method::GET, &path, None).await {
-        Ok(v) => (
-            v.get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned(),
-            v.get("image_url")
-                .and_then(Value::as_str)
-                .filter(|u| !u.is_empty())
-                .map(str::to_owned),
-        ),
+    match user_profile(session, username).await {
+        Ok(p) => (p.display_name, p.image_url),
         Err(e) => {
             log::warn!("collab: no profile for {username}: {e}");
             (String::new(), None)
         }
     }
+}
+
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct UserProfile {
+    pub username: String,
+    /// "" when the profile has none.
+    pub display_name: String,
+    pub image_url: Option<String>,
+}
+
+/// Public profile of any user (`/user-profile-view/v3/profile/<u>`).
+pub async fn user_profile(session: &Session, username: &str) -> Result<UserProfile, CoreError> {
+    let path = format!(
+        "/user-profile-view/v3/profile/{}?playlist_limit=0&artist_limit=0&episode_limit=0",
+        percent_encode(username)
+    );
+    let v = call_json(session, Method::GET, &path, None).await?;
+    let text = |k: &str| v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
+    Ok(UserProfile {
+        username: username.to_owned(),
+        display_name: text("name").unwrap_or("").chars().take(200).collect(),
+        // Spotify sends some avatars over http.
+        image_url: text("image_url").map(|u| u.replacen("http://", "https://", 1)),
+    })
 }
 
 /// Collaborative flag + people with access: owner first, then members (permission-level map

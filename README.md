@@ -130,6 +130,11 @@ them), UI in `JamSheet` (player bottom bar, Group icon), state in `JamController
   the app re-reads it every ~50 s without pushes (missed during a dealer reconnect).
 - Invites: open.spotify.com/socialsession links open Fastify (unverified domain: enable under App
   info > Open by default), any Jam link can be shared to Fastify, or pasted in the sheet.
+- Queue "Added by <name>" (queue sheet, Jam only): queued tracks' Connect metadata names the
+  adder (`ADDED_BY_KEYS` in `connect.rs`; real key unverified, queued tracks' metadata is logged
+  at DEBUG once per uid), kept on the media item and published back unchanged. Name/avatar from
+  the Jam members (username or id), else `/user-profile-view/v3/profile/<u>` (cached per process).
+  Tracks queued on this phone: "Added by you".
 - Probe: `fastify-probe <dir> jam get|start|preview|join|leave|watch`. Testing with Rutger's
   account starts/ends a real Jam: ask first.
 

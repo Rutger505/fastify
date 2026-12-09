@@ -240,6 +240,7 @@ class ConnectRemote(private val core: () -> FastifyCore, private val local: () -
             index = index.coerceAtLeast(0),
             autoplayFrom = all.indices.firstOrNull { it > index && all[it].provider == "autoplay" } ?: -1,
             queued = all.indices.filter { all[it].provider == "queue" }.toSet(),
+            addedBy = all.indices.filter { all[it].provider == "queue" && all[it].addedBy.isNotEmpty() }.associateWith { all[it].addedBy },
             error = error ?: s.error,
             remoteDevice = name,
             contextUri = s.contextUri,

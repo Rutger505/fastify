@@ -47,7 +47,7 @@ class JamAwarePlayer(
             sameTrack -> RemoteCommand.SeekTo(positionMs.coerceAtLeast(0).toULong())
             else -> getMediaItemAt(mediaItemIndex).let { item ->
                 val provider = if (item.isQueued) "queue" else if (item.isAutoplay) "autoplay" else "context"
-                RemoteCommand.SkipTo(RemoteTrack("spotify:track:${item.mediaId}", item.uid, provider))
+                RemoteCommand.SkipTo(RemoteTrack("spotify:track:${item.mediaId}", item.uid, provider, "", item.queueMeta))
             }
         }
         if (cmd == null || !redirect("jump to item $mediaItemIndex", cmd)) super.seekTo(mediaItemIndex, positionMs)

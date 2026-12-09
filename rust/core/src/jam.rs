@@ -20,6 +20,8 @@ const SHARE_BASE: &str = "https://open.spotify.com/socialsession/";
 #[derive(uniffi::Record, Clone, Debug, Default)]
 pub struct JamMember {
     pub id: String,
+    /// Spotify username ("" when the session doesn't say); queued tracks may name it.
+    pub username: String,
     pub name: String,
     pub image_url: String,
     pub is_host: bool,
@@ -186,6 +188,7 @@ fn members(value: &Value, owner_id: &str) -> Vec<JamMember> {
             let name = str_of(member, &["display_name", "displayName", "username"]).unwrap_or("Spotify user");
             JamMember {
                 id: id.to_owned(),
+                username: str_of(member, &["username", "user_name", "userName"]).unwrap_or_default().to_owned(),
                 name: name.chars().take(200).collect(),
                 image_url: image(member),
                 is_host: !owner_id.is_empty() && id == owner_id,
@@ -477,6 +480,7 @@ mod tests {
         assert_eq!(jam.invite_url, "https://open.spotify.com/socialsession/tok123");
         assert_eq!(jam.host_name, "Me");
         assert_eq!(jam.members[1].name, "guest", "no display name: username");
+        assert_eq!(jam.members[1].username, "guest");
         assert_eq!(jam.members[1].image_url, "https://i.scdn.co/image/abc");
         assert_eq!(jam.max_member_count, 32);
         assert_eq!(jam.host_device_id, "dev");

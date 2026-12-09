@@ -46,6 +46,8 @@ data class PlayerUiState(
     val autoplayFrom: Int = -1,
     /** Queue indices added by hand. */
     val queued: Set<Int> = emptySet(),
+    /** Queued items' adder (Jam): Spotify username/id or [ADDED_BY_YOU]; unknown ones missing. */
+    val addedBy: Map<Int, String> = emptyMap(),
     val error: String? = null,
     /** Name of the Spotify Connect device being controlled, null = playing on this phone. */
     val remoteDevice: String? = null,
@@ -292,6 +294,11 @@ class PlayerConnection(
             index = c.currentMediaItemIndex,
             autoplayFrom = autoplayFrom,
             queued = if (whole) (0 until c.mediaItemCount).filter { c.getMediaItemAt(it).isQueued }.toSet() else _state.value.queued,
+            addedBy = if (whole) {
+                (0 until c.mediaItemCount).mapNotNull { i ->
+                    c.getMediaItemAt(i).takeIf { it.isQueued }?.addedBy?.takeIf { it.isNotEmpty() }?.let { i to it }
+                }.toMap()
+            } else _state.value.addedBy,
             error = c.playerError?.let(::describe),
             contextUri = c.sessionExtras.getString(ARG_CONTEXT_URI),
         )

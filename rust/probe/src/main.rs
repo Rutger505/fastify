@@ -98,7 +98,7 @@ async fn main() {
                             if s.ready { break; }
                             s = core.clone().connect_watch(s.version).await.expect("watch");
                         }
-                        let mut next = vec![fastify_core::RemoteTrack { uri: format!("spotify:track:{}", a(5)), uid: String::new(), provider: "queue".into() }];
+                        let mut next = vec![fastify_core::RemoteTrack { uri: format!("spotify:track:{}", a(5)), uid: String::new(), provider: "queue".into(), ..Default::default() }];
                         // Not the active device: the cluster's queue isn't its own, send just the new track.
                         if s.active_device_id.as_deref() != Some(dev.as_str()) {
                             C::SetQueue { next, prev: Vec::new(), revision: String::new() }
@@ -429,7 +429,7 @@ fn tracks(t: &Vec<fastify_core::TrackInfo>) -> String {
 async fn target(core: Arc<FastifyCore>, name: String, secs: u64, track: Option<String>) {
     use fastify_core::{ConnectRequest as R, LocalPlayer, RemoteTrack};
     let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
-    let rt = |id: &str, i: usize, provider: &str| RemoteTrack { uri: format!("spotify:track:{id}"), uid: format!("fy{i}"), provider: provider.into() };
+    let rt = |id: &str, i: usize, provider: &str| RemoteTrack { uri: format!("spotify:track:{id}"), uid: format!("fy{i}"), provider: provider.into(), ..Default::default() };
     // queue (id, provider), index, playing, position at time
     let mut queue: Vec<(String, String)> = Vec::new();
     let mut index = 0usize;
@@ -490,12 +490,13 @@ async fn target(core: Arc<FastifyCore>, name: String, secs: u64, track: Option<S
         };
         let cur = |pos: u64, at: u64, playing: bool| if playing { pos + (now() - at) } else { pos };
         match &req.command {
-            R::Load { tracks, start_index, position_ms, paused, context_uri, shuffle: sh, repeat_context, repeat_track, queued } => {
+            R::Load { tracks, start_index, position_ms, paused, context_uri, shuffle: sh, repeat_context, repeat_track, queued, queued_meta } => {
                 println!("LOAD {} tracks ({} stubs) start={start_index} pos={position_ms} paused={paused} ctx={context_uri:?} shuffle={sh:?} repeat={repeat_context:?}/{repeat_track:?} queued={}", tracks.len(), tracks.iter().filter(|t| t.title.is_empty()).count(), queued.len());
                 for t in tracks.iter().skip((*start_index).max(0) as usize).take(3) { println!("    {} - {} ({})", t.title, t.artists, t.id) }
                 index = (*start_index).max(0) as usize;
                 queue = tracks.iter().map(|t| (t.id.clone(), "context".to_string())).collect();
                 for (i, q) in queued.iter().enumerate() { queue.insert(index + 1 + i, (q.id.clone(), "queue".into())) }
+                for m in queued_meta { println!("    queued {} added_by={:?} metadata={:?}", m.uri, m.added_by, m.metadata) }
                 playing = !paused; pos = *position_ms; at = now();
                 shuffle = sh.unwrap_or(shuffle);
                 repeat = (repeat_context.unwrap_or(repeat.0), repeat_track.unwrap_or(repeat.1));
@@ -515,11 +516,11 @@ async fn target(core: Arc<FastifyCore>, name: String, secs: u64, track: Option<S
                 repeat = (repeat_context.unwrap_or(repeat.0), repeat_track.unwrap_or(repeat.1));
                 println!("OPTIONS shuffle={shuffle} repeat={repeat:?}");
             }
-            R::AddToQueue { track } => {
+            R::AddToQueue { track, meta } => {
                 let mut at_i = index + 1;
                 while at_i < queue.len() && queue[at_i].1 == "queue" { at_i += 1 }
                 queue.insert(at_i, (track.id.clone(), "queue".into()));
-                println!("QUEUE {} - {}", track.title, track.artists);
+                println!("QUEUE {} - {} added_by={:?} metadata={:?}", track.title, track.artists, meta.added_by, meta.metadata);
             }
             R::SetQueue { next, added } => {
                 for t in added { println!("SET_QUEUE adds {} - {}", t.title, t.artists); }
