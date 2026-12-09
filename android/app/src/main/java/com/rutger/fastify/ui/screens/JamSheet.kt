@@ -6,8 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -71,7 +69,6 @@ import com.rutger.fastify.core.JamInfo
 import com.rutger.fastify.core.JamMember
 import com.rutger.fastify.core.NearbyJam
 import com.rutger.fastify.playback.JamController
-import com.rutger.fastify.playback.NearbyJamScanner
 import com.rutger.fastify.ui.theme.Green
 
 /** Jam sheet, shown app-wide while [JamController.sheet] is set. */
@@ -169,7 +166,7 @@ private fun NearbyList(busy: Boolean, jam: JamController) {
             TextButton(onClick = { c.nearbyJams.clearNudge(); jam.openNearby(j) }, enabled = !busy) { Text("Join") }
         }
     }
-    if (nearby.needsPermission) LocalNetworkHint()
+    if (nearby.needsPermission) NearbyPermissionHint()
     nearby.error?.let { Text("Nearby Jams: $it", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
     if (nearby.jams.isNotEmpty() || nearby.needsPermission) Spacer(Modifier.height(8.dp))
 }
@@ -235,10 +232,7 @@ private fun HostNearby(busy: Boolean) {
     val autoInvite by c.jamSettings.autoInvite.collectAsStateWithLifecycle()
     val nearby by c.nearbyJams.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { c.jamHost.refresh() }
-    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        c.nearbyJams.onPermissionResult(granted)
-        c.jamHost.onPermissionResult(granted)
-    }
+    val request = rememberNearbyPermissionRequest()
     val status = host.broadcast?.status
     // The server's state once read; the saved choice until then.
     val on = if (status == null || status == JamBroadcastStatus.UNKNOWN) autoInvite else status == JamBroadcastStatus.ON
@@ -254,10 +248,11 @@ private fun HostNearby(busy: Boolean) {
         if (host.busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
         Switch(checked = on, enabled = !busy && !host.busy, onCheckedChange = { value ->
             c.jamHost.setAutoInvite(value)
-            if (value && !NearbyJamScanner.localNetworkGranted(c.app)) request.launch(NearbyJamScanner.LOCAL_NETWORK_PERMISSION)
+            if (value) request()
         })
     }
-    if (on && nearby.needsPermission) LocalNetworkHint()
+    if (on && nearby.needsPermission) NearbyPermissionHint()
+    if (on) BluetoothOffHint()
     if (host.requests.isNotEmpty()) {
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

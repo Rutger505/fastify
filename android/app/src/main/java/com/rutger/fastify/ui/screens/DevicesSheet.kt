@@ -110,25 +110,47 @@ fun DevicesSheet(onDismiss: () -> Unit) {
                 onDismiss()
             }
         }
-        if (nearbySetting && nearby.needsPermission) LocalNetworkHint()
+        if (nearbySetting && nearby.needsPermission) NearbyPermissionHint()
+        if (nearbySetting) BluetoothOffHint()
         nearby.error?.let { Hint("Nearby Jams: $it", error = true) }
         Spacer(Modifier.padding(bottom = 16.dp))
     }
 }
 
-/** Android 17+: LAN discovery needs the local network permission (Nearby devices). */
+/** Asks the whole Nearby devices group at once: local network (Android 17+) + Bluetooth (social radar). */
 @Composable
-fun LocalNetworkHint() {
+fun rememberNearbyPermissionRequest(): () -> Unit {
     val c = LocalContext.current.container
-    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        c.nearbyJams.onPermissionResult(granted)
-        c.jamHost.onPermissionResult(granted)
+    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+        c.nearbyJams.onPermissionResult(results)
+        c.jamHost.onPermissionResult(NearbyJamScanner.localNetworkGranted(c.app))
+        c.socialRadar.onPermissionResult()
     }
+    return {
+        val missing = NearbyJamScanner.missingNearbyPermissions(c.app)
+        if (missing.isNotEmpty()) request.launch(missing)
+    }
+}
+
+/** A Nearby devices permission is missing (Wi-Fi discovery and/or Bluetooth social radar). */
+@Composable
+fun NearbyPermissionHint() {
+    val request = rememberNearbyPermissionRequest()
     Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Allow Nearby devices to find Jams on your Wi-Fi", style = MaterialTheme.typography.bodySmall,
+        Text("Allow Nearby devices to find Jams on your Wi-Fi and with Bluetooth", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-        TextButton(onClick = { request.launch(NearbyJamScanner.LOCAL_NETWORK_PERMISSION) }) { Text("Allow") }
+        TextButton(onClick = request) { Text("Allow") }
     }
+}
+
+/** Bluetooth off: the social radar is skipped, Wi-Fi/Connect discovery still works. */
+@Composable
+fun BluetoothOffHint() {
+    val c = LocalContext.current.container
+    val off by c.socialRadar.bluetoothOff.collectAsStateWithLifecycle()
+    if (!off) return
+    Text("Bluetooth is off: only Jams on your Wi-Fi are found", style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp))
 }
 
 @Composable

@@ -220,7 +220,7 @@ private fun NearbyJamsSection(c: AppContainer) {
         }
         Switch(checked = on, onCheckedChange = null, modifier = Modifier.padding(start = 12.dp))
     }
-    if (on && nearby.needsPermission) LocalNetworkHint()
+    if (on && nearby.needsPermission) NearbyPermissionHint()
 }
 
 /** Volume normalisation: on/off + level. Applies from the next audio buffer, no restart. */

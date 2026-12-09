@@ -91,6 +91,7 @@ class MainActivity : ComponentActivity() {
             container.jam.startWatching()
             container.jamHost.startWatching()
             container.nearbyJams.start()
+            container.socialRadar.start()
         }
     }
 

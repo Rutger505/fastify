@@ -161,8 +161,17 @@ them), UI in `JamSheet` (player bottom bar, Group icon), state in `JamController
   re-applied to every Jam we start; broadcast ON + mdns token -> NSD registers
   `_spotify-social-listening._tcp` TXT `token` (dropped on off / Jam end / process death). Join
   requests: list in the sheet (Accept / Reject / Reject all) + top banner.
-- Android 17 (target 37): mDNS + LAN HTTP need runtime `ACCESS_LOCAL_NETWORK` (Nearby devices);
-  asked from the picker / sheet / Settings hint, without it only cluster devices are resolved.
+- Bluetooth social radar (`BleSocialRadar`, Spotify's format, foreground only): service
+  `3E1D50CD-…`, advert = service data uint16 LE bitmask (1 Device ID, 2 Readable Token, 4 inbox
+  Close/Far), BALANCED/LOW tx, connectable, no name. Guest (Nearby Jams on, not in a Jam): bits 5,
+  GATT inbox; a write = invite (`onToken(…, invite = true)`); also reads hosts' Readable Token.
+  Host (broadcast ON + `social_radar_token`): bits 3 + Readable Token, scans inboxes and writes the
+  token to Close (≤ 3 m) or Far: distance `10^((rx - rssi) / 35)`, rx -39 Android / -47 iOS / -30
+  else (peer's Device Type byte). One GATT connection at a time, per-peer cooldowns. Bluetooth
+  off / no permission: skipped (DEBUG), hint in picker / sheet.
+- Nearby devices permissions, one request (picker / sheet / Settings hint): `ACCESS_LOCAL_NETWORK`
+  (Android 17: mDNS + LAN HTTP, without it only cluster devices) + `BLUETOOTH_SCAN`
+  (neverForLocation) / `_ADVERTISE` / `_CONNECT`.
 - Probe: `fastify-probe <dir> jam get|start|preview|join|leave|watch|status|resolve|broadcast|accept|reject|rejectall|socialwatch`.
   Testing with Rutger's account starts/ends a real Jam (also broadcast/accept/reject): ask first.
 

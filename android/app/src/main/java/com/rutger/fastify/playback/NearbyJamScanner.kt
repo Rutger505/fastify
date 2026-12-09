@@ -44,7 +44,7 @@ data class NearbyUiState(
     val active: Boolean = false,
     /** Last resolve error, cleared by the next good one. */
     val error: String? = null,
-    /** Android 17+: no local network permission, so only our own Connect devices are checked. */
+    /** A Nearby devices permission is missing: local network (Android 17+: own Connect devices only) or Bluetooth (no social radar). */
     val needsPermission: Boolean = false,
 )
 
@@ -122,7 +122,7 @@ class NearbyJamScanner(
     /** Start following app state; call once. */
     fun start() {
         if (loop != null) return
-        _state.value = _state.value.copy(needsPermission = !localNetworkGranted(context))
+        _state.value = _state.value.copy(needsPermission = missingNearbyPermissions(context).isNotEmpty())
         loop = scope.launch {
             combine(settings.nearby, foreground, loggedIn, jam, forced) { on, fg, li, j, force ->
                 when {
@@ -184,11 +184,11 @@ class NearbyJamScanner(
         forced.value = on
     }
 
-    /** Permission dialog answered (device picker, Settings): start LAN discovery if granted now. */
-    fun onPermissionResult(granted: Boolean) {
-        AppLog.i(TAG, "local network permission ${if (granted) "granted" else "denied"}")
-        _state.value = _state.value.copy(needsPermission = !granted)
-        if (granted) onNetworkChange("permission granted")
+    /** Nearby devices dialog answered (device picker, Jam sheet, Settings): start LAN discovery if granted now. */
+    fun onPermissionResult(results: Map<String, Boolean>) {
+        AppLog.i(TAG, "nearby permissions: ${results.entries.joinToString { "${it.key.substringAfterLast('.')} ${if (it.value) "granted" else "denied"}" }}")
+        _state.value = _state.value.copy(needsPermission = missingNearbyPermissions(context).isNotEmpty())
+        if (results[LOCAL_NETWORK_PERMISSION] == true) onNetworkChange("permission granted")
     }
 
     @Synchronized
@@ -226,7 +226,7 @@ class NearbyJamScanner(
         lastTokens = null
         val had = _state.value.jams
         if (had.isNotEmpty()) AppLog.d(TAG, "dropping ${had.size} nearby Jams ($reason)")
-        _state.value = NearbyUiState(needsPermission = !localNetworkGranted(context))
+        _state.value = NearbyUiState(needsPermission = missingNearbyPermissions(context).isNotEmpty())
         _nudge.value = null
     }
 
@@ -249,7 +249,7 @@ class NearbyJamScanner(
 
     private fun startNsd() {
         val allowed = localNetworkGranted(context)
-        _state.value = _state.value.copy(needsPermission = !allowed)
+        _state.value = _state.value.copy(needsPermission = missingNearbyPermissions(context).isNotEmpty())
         if (!allowed) return AppLog.d(TAG, "no local network permission: skipping mDNS discovery")
         runCatching { multicast.acquire() }.onFailure { AppLog.w(TAG, "multicast lock failed", it) }
         browse(CONNECT_SERVICE) { key, info -> onConnectService(key, info) }
@@ -450,6 +450,11 @@ class NearbyJamScanner(
         private const val KEY_DISMISSED = "dismissed"
         /** Manifest.permission.ACCESS_LOCAL_NETWORK (API 37): mDNS + LAN HTTP for apps targeting 37. */
         const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
+
+        /** The Nearby devices group as one request: local network (API 37+) + Bluetooth (social radar). */
+        fun missingNearbyPermissions(context: Context): Array<String> =
+            (listOfNotNull(LOCAL_NETWORK_PERMISSION.takeIf { Build.VERSION.SDK_INT >= 37 }) + BleSocialRadar.PERMISSIONS)
+                .filter { context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }.toTypedArray()
 
         fun localNetworkGranted(context: Context): Boolean =
             Build.VERSION.SDK_INT < 37 || context.checkSelfPermission(LOCAL_NETWORK_PERMISSION) == PackageManager.PERMISSION_GRANTED
