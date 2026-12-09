@@ -4,7 +4,9 @@ import com.rutger.fastify.core.FastifyCore
 import com.rutger.fastify.core.JamInfo
 import com.rutger.fastify.core.JamPreview
 import com.rutger.fastify.core.RemoteCommand
+import com.rutger.fastify.core.UserProfile
 import com.rutger.fastify.diag.AppLog
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -32,6 +34,9 @@ data class JamUiState(
     val preview: JamPreview? = null,
 )
 
+/** Who queued a track in the Jam (queue sheet). */
+data class QueueAdder(val name: String, val imageUrl: String?, val isYou: Boolean)
+
 /**
  * Spotify Jam (social-connect) through the native session. Pushes come over the Connect dealer
  * ([FastifyCore.jamWatch]); every push re-reads the Jam.
@@ -56,6 +61,42 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
     private var watcher: Job? = null
     /** Jam Spotify told us is over; sessions/current can keep answering it for a while after. */
     @Volatile private var endedId: String? = null
+
+    private val _profiles = MutableStateFlow<Map<String, UserProfile>>(emptyMap())
+    /** Public profiles of queue adders who aren't Jam members (left, or named by user id). */
+    val profiles: StateFlow<Map<String, UserProfile>> = _profiles
+    private val profileLookups = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * [addedBy] (MediaItem.addedBy / RemoteTrack.addedBy) as a person: [ADDED_BY_YOU], a Jam
+     * member (username or id), else a fetched profile. Null = not known (yet): call [lookupProfile].
+     */
+    fun adder(addedBy: String, jam: JamInfo, profiles: Map<String, UserProfile>): QueueAdder? {
+        if (addedBy == ADDED_BY_YOU) return QueueAdder("you", null, isYou = true)
+        if (addedBy.isEmpty()) return null
+        jam.members.firstOrNull { it.username.equals(addedBy, ignoreCase = true) || it.id == addedBy }?.let { m ->
+            return QueueAdder(if (m.isCurrentUser) "you" else m.name, m.imageUrl.ifEmpty { null }, m.isCurrentUser)
+        }
+        val p = profiles[addedBy] ?: return null
+        return QueueAdder(p.displayName.ifEmpty { addedBy }, p.imageUrl, isYou = false)
+    }
+
+    /** Fetch [username]'s profile once per process; a failure caches the bare username. */
+    fun lookupProfile(username: String) {
+        if (username.isEmpty() || username == ADDED_BY_YOU || !profileLookups.add(username)) return
+        scope.launch(Dispatchers.IO) {
+            val profile = try {
+                core().userProfile(username).also { AppLog.d(TAG, "queue adder $username: profile \"${it.displayName}\"") }
+            } catch (e: CancellationException) {
+                profileLookups.remove(username)
+                throw e
+            } catch (e: Exception) {
+                AppLog.w(TAG, "queue adder $username: profile failed, showing the username", e)
+                UserProfile(username, "", null)
+            }
+            _profiles.value = _profiles.value + (username to profile)
+        }
+    }
 
     /** Session to redirect player commands to: guest playing the Jam on this phone. */
     val guestSessionId: String?

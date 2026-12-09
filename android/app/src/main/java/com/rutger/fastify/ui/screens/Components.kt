@@ -117,11 +117,13 @@ fun TrackRow(
     queued: Boolean = false,
     /** Tapping the playing track opens the full-screen player instead of restarting it. */
     openPlayerIfPlaying: Boolean = true,
+    /** Who queued it in a Jam (queue sheet), shown as a third line. */
+    addedBy: com.rutger.fastify.playback.QueueAdder? = null,
 ) {
     val nav = com.rutger.fastify.ui.LocalNavigator.current
     val onClick: () -> Unit = if (playing && openPlayerIfPlaying) { { nav.openPlayer() } } else onClick
     if (onSwipeQueue == null && onSwipeRemove == null) {
-        TrackRowContent(track, playing, onClick, modifier, onMore, number, subtitle, trailing, queued)
+        TrackRowContent(track, playing, onClick, modifier, onMore, number, subtitle, trailing, queued, addedBy)
         return
     }
     val scope = rememberCoroutineScope()
@@ -180,7 +182,7 @@ fun TrackRow(
                         }
                     },
                 ),
-            onMore, number, subtitle, trailing, queued,
+            onMore, number, subtitle, trailing, queued, addedBy,
         )
     }
 }
@@ -196,6 +198,7 @@ private fun TrackRowContent(
     subtitle: String?,
     trailing: String?,
     queued: Boolean,
+    addedBy: com.rutger.fastify.playback.QueueAdder? = null,
 ) {
     Row(
         modifier.fillMaxWidth().clickable(onClick = onClick)
@@ -227,6 +230,23 @@ private fun TrackRowContent(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,
                 )
+            }
+            if (addedBy != null) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+                    if (addedBy.imageUrl != null) {
+                        AsyncImage(addedBy.imageUrl, null, Modifier.size(14.dp).clip(CircleShape))
+                    } else {
+                        Icon(Icons.Default.Person, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        "Added by ${addedBy.name}",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
             }
         }
         if (trailing != null) {

@@ -342,6 +342,7 @@ fun PlayerScreen(onClose: () -> Unit) {
     val state by player.state.collectAsStateWithLifecycle()
     val jam = c.jam
     val jamState by jam.state.collectAsStateWithLifecycle()
+    val adderProfiles by jam.profiles.collectAsStateWithLifecycle()
     val likedIds by c.library.likedIds.collectAsStateWithLifecycle()
     var showQueue by remember { mutableStateOf(false) }
     var showArtists by remember { mutableStateOf(false) }
@@ -557,8 +558,14 @@ fun PlayerScreen(onClose: () -> Unit) {
                             modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
                         )
                     }
+                    // Jam: who queued it (members from the session, else their public profile).
+                    val rawAdder = state.addedBy[i]?.takeIf { i in state.queued }
+                    val jamInfo = jamState.jam
+                    val adder = if (rawAdder != null && jamInfo != null) jam.adder(rawAdder, jamInfo, adderProfiles) else null
+                    if (rawAdder != null && jamInfo != null && adder == null) LaunchedEffect(rawAdder) { jam.lookupProfile(rawAdder) }
                     TrackRow(t, playing = i == state.index, onClick = { player.playQueueIndex(i) },
                         onMore = { menu = TrackMenu(t, queueIndex = i.takeIf { it != state.index }) }, queued = i in state.queued,
+                        addedBy = adder,
                         onSwipeQueue = { player.addToQueue(t) },
                         onSwipeRemove = if (i != state.index) { { player.removeFromQueue(i) } } else null,
                         openPlayerIfPlaying = false)

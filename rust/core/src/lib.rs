@@ -39,7 +39,7 @@ use tokio::sync::Mutex;
 pub use applog::{LogSink, set_log_sink};
 pub use catalog::{AlbumPage, ArtistPage};
 pub use lyrics::{LyricLine, LyricWord, Lyrics, LyricsSource, LyricsSync};
-pub use collab::{CollabMember, PlaylistCollab};
+pub use collab::{CollabMember, PlaylistCollab, UserProfile};
 pub use pathfinder::ArtistCity;
 pub use connect::{
     ConnectRequest, IncomingRequest, LocalPlayer, RemoteCommand, RemoteDevice, RemoteState,
@@ -608,6 +608,11 @@ impl FastifyCore {
     pub async fn playlist_rename(self: Arc<Self>, playlist_id: String, name: String) -> Result<(), CoreError> {
         self.with_session(|s| async move { edit::playlist_rename(&s, &playlist_id, &name).await })
             .await
+    }
+
+    /// Public profile (display name + avatar) of a Spotify user, e.g. who queued a Jam track.
+    pub async fn user_profile(self: Arc<Self>, username: String) -> Result<UserProfile, CoreError> {
+        self.with_session(|s| async move { collab::user_profile(&s, &username).await }).await
     }
 
     /// Collaborative flag + owner + members (owner first). Own playlists only.

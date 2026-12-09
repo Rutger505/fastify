@@ -70,6 +70,11 @@ pub struct RemoteTrack {
     pub uid: String,
     /// "context", "queue" (hand-queued) or "autoplay".
     pub provider: String,
+    /// Queued tracks: Spotify user (username or id) who added it in a Jam, "" = unknown.
+    pub added_by: String,
+    /// Queued tracks: Spotify's track metadata (minus is_queued), published back unchanged so
+    /// other clients keep e.g. who added it. Empty for other tracks.
+    pub metadata: HashMap<String, String>,
 }
 
 #[derive(uniffi::Record, Clone, Debug, Default)]
@@ -169,6 +174,8 @@ pub enum ConnectRequest {
         repeat_context: Option<bool>,
         repeat_track: Option<bool>,
         queued: Vec<TrackInfo>,
+        /// The sender's queue entries (uri, added_by, metadata) in order; match `queued` by uri.
+        queued_meta: Vec<RemoteTrack>,
     },
     Pause,
     Resume,
@@ -177,7 +184,8 @@ pub enum ConnectRequest {
     SkipPrev,
     SeekTo { position_ms: u64 },
     SetOptions { shuffle: Option<bool>, repeat_context: Option<bool>, repeat_track: Option<bool> },
-    AddToQueue { track: TrackInfo },
+    /// meta: the sender's queue entry (added_by, metadata).
+    AddToQueue { track: TrackInfo, meta: RemoteTrack },
     /// New upcoming list (order, removals, additions), uids as published. Covers at most the
     /// published window (MAX_NEXT): items past it are kept. added: metadata for tracks in next
     /// we never published (a Jam guest's "add to queue" arrives like this).
@@ -902,6 +910,7 @@ fn provided(t: &RemoteTrack) -> ProvidedTrack {
         ..Default::default()
     };
     if t.provider == "queue" {
+        p.metadata.extend(t.metadata.iter().map(|(k, v)| (k.clone(), v.clone())));
         p.metadata.insert("is_queued".into(), "true".into());
     }
     p
@@ -1036,7 +1045,10 @@ async fn to_request(
         Command::SetOptions(o) => {
             (none(o.shuffling_context, o.repeating_context, o.repeating_track), false)
         }
-        Command::AddToQueue(a) => (add_to_queue(session, &a.track.uri).await?, false),
+        Command::AddToQueue(a) => {
+            let meta = queue_entry(&a.track.uri, &a.track.uid, "queue", a.track.metadata.iter());
+            (add_to_queue(session, meta).await?, false)
+        }
         Command::SetQueue(q) => {
             (set_queue(session, sh, q.next_tracks.iter().map(remote_track).collect()).await?, false)
         }
@@ -1046,8 +1058,8 @@ async fn to_request(
         // Strict parsing failed (e.g. set_queue without queue_revision): read what we need.
         Command::Unknown(v) => match v.get("endpoint").and_then(Value::as_str) {
             Some("add_to_queue") => {
-                let uri = v.pointer("/track/uri").and_then(Value::as_str).unwrap_or_default();
-                (add_to_queue(session, uri).await?, false)
+                let meta = v.get("track").map(|t| json_queue_track(t, Some("queue"))).unwrap_or_default();
+                (add_to_queue(session, meta).await?, false)
             }
             Some("set_queue") => {
                 let next = v
@@ -1064,11 +1076,91 @@ async fn to_request(
 }
 
 fn json_track(t: &Value) -> RemoteTrack {
-    let s = |k: &str| t.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
-    RemoteTrack { uri: s("uri"), uid: s("uid"), provider: s("provider") }
+    json_queue_track(t, None)
 }
 
-async fn add_to_queue(session: &Session, uri: &str) -> Result<ConnectRequest, CoreError> {
+/// provider: override (add_to_queue items are queued whatever they say).
+fn json_queue_track(t: &Value, provider: Option<&str>) -> RemoteTrack {
+    let s = |k: &str| t.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let meta = t.get("metadata").and_then(Value::as_object);
+    let pairs = meta.into_iter().flatten().filter_map(|(k, v)| Some((k, v.as_str()?)));
+    queue_entry(&s("uri"), &s("uid"), provider.unwrap_or(&s("provider")), pairs)
+}
+
+/// Metadata keys that may name who queued a track in a Jam. Unverified: no Jam queue state was
+/// captured yet, so read the plausible ones (first non-empty wins) and log queued tracks'
+/// metadata at DEBUG ([log_queue_metadata]) to find the real one on device.
+const ADDED_BY_KEYS: &[&str] = &[
+    "added_by_username",
+    "added_by_user_id",
+    "added_by_user",
+    "added_by",
+    "queued_by_username",
+    "queued_by_user_id",
+    "queued_by",
+    "provider_username",
+    "user_id",
+    "username",
+];
+const MAX_META_ENTRIES: usize = 32;
+const MAX_META_LEN: usize = 512;
+
+/// Spotify user from a metadata value: plain username/id or `spotify:user:<u>`.
+fn user_of(value: &str) -> Option<String> {
+    let v = value.trim();
+    let v = v.strip_prefix("spotify:user:").unwrap_or(v);
+    let ok = !v.is_empty() && v.len() <= 128 && !v.contains(':') && !v.chars().any(char::is_whitespace);
+    ok.then(|| v.to_owned())
+}
+
+/// Queue entry with added_by + metadata kept for queued tracks (others: none, like before).
+fn queue_entry<K, V>(uri: &str, uid: &str, provider: &str, meta: impl Iterator<Item = (K, V)>) -> RemoteTrack
+where
+    K: AsRef<str>,
+    V: AsRef<str>,
+{
+    let mut t = RemoteTrack { uri: uri.to_owned(), uid: uid.to_owned(), provider: provider.to_owned(), ..Default::default() };
+    if provider != "queue" {
+        return t;
+    }
+    t.metadata = meta
+        .filter(|(k, v)| k.as_ref() != "is_queued" && k.as_ref().len() <= 64 && v.as_ref().len() <= MAX_META_LEN)
+        .take(MAX_META_ENTRIES)
+        .map(|(k, v)| (k.as_ref().to_owned(), v.as_ref().to_owned()))
+        .collect();
+    t.added_by = ADDED_BY_KEYS
+        .iter()
+        .find_map(|k| t.metadata.get(*k).and_then(|v| user_of(v)))
+        .unwrap_or_default();
+    log_queue_metadata(&t);
+    t
+}
+
+/// DEBUG once per queued uid (cluster updates repeat the same queue): the metadata Spotify
+/// sends with queued tracks, to verify which key names who added it in a Jam.
+fn log_queue_metadata(t: &RemoteTrack) {
+    static SEEN: Mutex<std::collections::VecDeque<String>> = Mutex::new(std::collections::VecDeque::new());
+    let key = format!("{}|{}", t.uid, t.uri);
+    {
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.contains(&key) {
+            return;
+        }
+        if seen.len() >= 200 {
+            seen.pop_front();
+        }
+        seen.push_back(key);
+    }
+    let mut keys: Vec<_> = t.metadata.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    keys.sort();
+    log::debug!(
+        "connect: queued {} (uid {}) added_by {:?}, metadata {{{}}}",
+        t.uri, t.uid, t.added_by, keys.join(", ")
+    );
+}
+
+async fn add_to_queue(session: &Session, meta: RemoteTrack) -> Result<ConnectRequest, CoreError> {
+    let uri = &meta.uri;
     let id = library::id_from_uri(uri, "track")
         .ok_or_else(|| CoreError::NotFound { msg: format!("can't queue {uri}") })?
         .to_owned();
@@ -1076,7 +1168,10 @@ async fn add_to_queue(session: &Session, uri: &str) -> Result<ConnectRequest, Co
         .await?
         .pop()
         .ok_or_else(|| CoreError::NotFound { msg: format!("track {id}") })?;
-    Ok(ConnectRequest::AddToQueue { track })
+    if !meta.added_by.is_empty() {
+        log::debug!("add_to_queue {id} added by {}", meta.added_by);
+    }
+    Ok(ConnectRequest::AddToQueue { track, meta })
 }
 
 /// Tracks in next we never published (no or unknown uid) are additions: Jam guests queue by
@@ -1226,6 +1321,7 @@ async fn load_from_play(
         repeat_context: over.and_then(|o| o.repeating_context),
         repeat_track: over.and_then(|o| o.repeating_track),
         queued: Vec::new(),
+        queued_meta: Vec::new(),
     }, stubs))
 }
 
@@ -1250,6 +1346,13 @@ async fn load_from_transfer(
         .skip(usize::from(playing_queue))
         .filter_map(library::context_track_id)
         .collect();
+    let queued_meta: Vec<RemoteTrack> = t
+        .queue
+        .tracks
+        .iter()
+        .skip(usize::from(playing_queue))
+        .map(|q| queue_entry(q.uri(), q.uid(), "queue", q.metadata.iter()))
+        .collect();
     let queued = if queued_ids.is_empty() {
         Vec::new()
     } else {
@@ -1272,13 +1375,14 @@ async fn load_from_transfer(
         repeat_context: Some(opts.is_some_and(|o| o.repeating_context())),
         repeat_track: Some(opts.is_some_and(|o| o.repeating_track())),
         queued,
+        queued_meta,
     }, stubs))
 }
 
 // ---- Cluster -> RemoteState, remote control ----
 
 fn remote_track(t: &ProvidedTrack) -> RemoteTrack {
-    RemoteTrack { uri: t.uri.clone(), uid: t.uid.clone(), provider: t.provider.clone() }
+    queue_entry(&t.uri, &t.uid, &t.provider, t.metadata.iter())
 }
 
 /// One line: active device + its play state and origin, then all devices.
@@ -1377,7 +1481,10 @@ fn publish(tx: &watch::Sender<RemoteState>, c: &Cluster, me: &str, confirmed: bo
 fn track_json(t: &RemoteTrack) -> Value {
     let mut v = json!({ "uri": t.uri, "uid": t.uid, "provider": t.provider });
     if t.provider == "queue" {
-        v["metadata"] = json!({ "is_queued": "true" });
+        let mut meta: serde_json::Map<String, Value> =
+            t.metadata.iter().map(|(k, v)| (k.clone(), Value::from(v.as_str()))).collect();
+        meta.insert("is_queued".into(), "true".into());
+        v["metadata"] = Value::Object(meta);
     }
     v
 }
@@ -1563,5 +1670,27 @@ mod tests {
         hub.sh.on_cluster(&other_active_paused("spotatui"), ME);
         assert_eq!(*hub.sh.activity.lock().unwrap(), Activity::Inactive);
         assert!(deactivated(&hub));
+    }
+
+    #[test]
+    fn queued_track_keeps_metadata_and_added_by() {
+        let t = json_track(&json!({
+            "uri": "spotify:track:abc", "uid": "q1", "provider": "queue",
+            "metadata": {"is_queued": "true", "added_by_username": "spotify:user:alice", "x": "1"},
+        }));
+        assert_eq!(t.added_by, "alice");
+        assert_eq!(t.metadata.get("x").map(String::as_str), Some("1"));
+        assert!(!t.metadata.contains_key("is_queued"));
+        let back = track_json(&t);
+        assert_eq!(back["metadata"]["added_by_username"], "spotify:user:alice");
+        assert_eq!(back["metadata"]["is_queued"], "true");
+    }
+
+    #[test]
+    fn context_track_has_no_queue_metadata() {
+        let t = json_track(&json!({"uri": "spotify:track:abc", "provider": "context", "metadata": {"added_by": "bob"}}));
+        assert!(t.added_by.is_empty() && t.metadata.is_empty());
+        let q = json_queue_track(&json!({"uri": "spotify:track:abc", "metadata": {"queued_by": "bob"}}), Some("queue"));
+        assert_eq!(q.added_by, "bob");
     }
 }

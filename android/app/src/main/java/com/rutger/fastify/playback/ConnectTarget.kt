@@ -168,8 +168,8 @@ class ConnectTarget(
             "options shuffle ${cmd.shuffle}, repeat context ${cmd.repeatContext}, track ${cmd.repeatTrack}"
         }
         is ConnectRequest.AddToQueue -> {
-            addQueued(cmd.track.toTrack().toMediaItem(queued = true))
-            "queued ${cmd.track.id}"
+            addQueued(cmd.track.toTrack().toMediaItem(queued = true, addedBy = cmd.meta.addedBy, queueMeta = cmd.meta.metadata))
+            "queued ${cmd.track.id}" + if (cmd.meta.addedBy.isNotEmpty()) " (added by ${cmd.meta.addedBy})" else ""
         }
         is ConnectRequest.SetQueue -> { setQueue(cmd.next, cmd.added); "queue set: ${cmd.next.size} next, ${cmd.added.size} added" }
         is ConnectRequest.Metadata -> { fillStubs(cmd); "metadata for ${cmd.tracks.size} tracks, ${cmd.missing.size} missing" }
@@ -207,8 +207,13 @@ class ConnectTarget(
             if (t.uid.isNotEmpty() && t.uid in known) return@map t.uid
             val track = info[t.uri.removePrefix("spotify:track:")] ?: return@map t.uid
             val uid = t.uid.ifEmpty { newUid() }
-            addQueued(track.toTrack().toMediaItem(autoplay = t.provider == "autoplay", queued = t.provider == "queue", uid = uid))
-            AppLog.i(TAG, "set_queue added ${track.id} (${t.provider})")
+            addQueued(
+                track.toTrack().toMediaItem(
+                    autoplay = t.provider == "autoplay", queued = t.provider == "queue", uid = uid,
+                    addedBy = t.addedBy, queueMeta = t.metadata,
+                ),
+            )
+            AppLog.i(TAG, "set_queue added ${track.id} (${t.provider}${if (t.addedBy.isNotEmpty()) ", added by ${t.addedBy}" else ""})")
             uid
         }
         val order = playOrder()
@@ -263,7 +268,12 @@ class ConnectTarget(
         player.shuffleModeEnabled = false
         player.setMediaItems(items, start, cmd.positionMs.toLong())
         if (cmd.queued.isNotEmpty()) {
-            player.addMediaItems(start + 1, cmd.queued.map { it.toTrack().toMediaItem(queued = true) })
+            // Who queued what (Jam): the sender's entries in order, matched by uri.
+            val meta = cmd.queuedMeta.toMutableList()
+            player.addMediaItems(start + 1, cmd.queued.map { t ->
+                val m = meta.indexOfFirst { it.uri == "spotify:track:${t.id}" }.takeIf { it >= 0 }?.let(meta::removeAt)
+                t.toTrack().toMediaItem(queued = true, addedBy = m?.addedBy.orEmpty(), queueMeta = m?.metadata.orEmpty())
+            })
         }
         player.shuffleModeEnabled = shuffle
         setRepeat(cmd.repeatContext, cmd.repeatTrack)
@@ -311,7 +321,9 @@ class ConnectTarget(
             item.isAutoplay -> "autoplay"
             else -> "context"
         }
-        return RemoteTrack("spotify:track:${item.mediaId}", uid(index), provider)
+        // Our own adds have no Spotify metadata; never publish the local marker.
+        val addedBy = item.addedBy?.takeUnless { it == ADDED_BY_YOU }.orEmpty()
+        return RemoteTrack("spotify:track:${item.mediaId}", uid(index), provider, addedBy, item.queueMeta)
     }
 
     private fun publish() {
