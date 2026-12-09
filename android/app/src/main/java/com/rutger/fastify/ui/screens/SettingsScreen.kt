@@ -155,6 +155,7 @@ fun SettingsScreen(onBack: () -> Unit, onDiagnostics: () -> Unit) {
             )
 
             NormalisationSection(c)
+            NearbyJamsSection(c)
 
             SectionHeader("Audio cache limit")
             Text(
@@ -195,6 +196,31 @@ fun SettingsScreen(onBack: () -> Unit, onDiagnostics: () -> Unit) {
             AccountSection(c)
         }
     }
+}
+
+/** Guest discovery of nearby Jams (device picker, Jam sheet, "Join X's Jam?" banner). */
+@Composable
+private fun NearbyJamsSection(c: AppContainer) {
+    val on by c.jamSettings.nearby.collectAsStateWithLifecycle()
+    val nearby by c.nearbyJams.state.collectAsStateWithLifecycle()
+    SectionHeader("Jam")
+    Row(
+        Modifier.fillMaxWidth()
+            .selectable(on, role = Role.Switch) { c.jamSettings.setNearby(!on) }
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Nearby Jams", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                "Find Jams on your Wi-Fi and on speakers nearby, and offer to join them.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = on, onCheckedChange = null, modifier = Modifier.padding(start = 12.dp))
+    }
+    if (on && nearby.needsPermission) NearbyPermissionHint()
 }
 
 /** Volume normalisation: on/off + level. Applies from the next audio buffer, no restart. */

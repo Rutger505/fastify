@@ -18,7 +18,7 @@ Cache-first Spotify client for Android: Kotlin/Compose app (`android/`) + libres
 - `rust/core`: librespot 0.8 session, login, key store, CDN fetch/decrypt, audio cache (cache only, LRU by last play, limit in Settings; README "Architecture"), prefetch, spclient, Connect, Jam. `rust/build-android.sh` builds the .so + Kotlin bindings (Gradle task `cargoBuild<Variant>`).
 - `rust/probe`: `fastify-probe <data-dir> …`, exercises the core against a real account without an emulator (`run` = every library call the app makes; usage at top of `src/main.rs`).
 - `android/`: app `com.rutger.fastify`, minSdk 35, target/compile 37.
-- `rust/vendor/librespot-core`: **FASTIFY PATCH**es (grep): Android reports as Linux (else login5/client-token fail, empty home), dealer reconnect, plain-JSON dealer pushes, cache `set_size_limit` + vanished files in prune, error body snippet in `StatusCode`, `RequestOptions::once()` (no retries for non-idempotent writes). Keep them.
+- `rust/vendor/librespot-core`: **FASTIFY PATCH**es (grep): Android reports as Linux (else login5/client-token fail, empty home), dealer reconnect, plain-JSON dealer pushes, cache `set_size_limit` + vanished files in prune, error body snippet in `StatusCode`, `RequestOptions::once()` (no retries for non-idempotent writes), `RequestOptions::no_query()` (no product/country/salt params: social-connect token/resolve 404s on them). Keep them.
 - `vergen` pinned to 9.0.6 in `Cargo.lock` (9.1 breaks librespot build.rs). Don't `cargo update` it.
 
 ## Release

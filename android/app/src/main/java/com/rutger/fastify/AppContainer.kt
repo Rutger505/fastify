@@ -7,6 +7,7 @@ import com.rutger.fastify.auth.AuthManager
 import com.rutger.fastify.core.FastifyCore
 import com.rutger.fastify.data.AudioCacheSettings
 import com.rutger.fastify.data.ContextHistory
+import com.rutger.fastify.data.JamSettings
 import com.rutger.fastify.data.LibraryRepository
 import com.rutger.fastify.data.NormalisationSettings
 import com.rutger.fastify.data.SnapshotStore
@@ -16,6 +17,9 @@ import com.rutger.fastify.data.SearchHistory
 import com.rutger.fastify.data.ShazamHistory
 import com.rutger.fastify.playback.ConnectRemote
 import com.rutger.fastify.playback.JamController
+import com.rutger.fastify.playback.BleSocialRadar
+import com.rutger.fastify.playback.JamNearbyHost
+import com.rutger.fastify.playback.NearbyJamScanner
 import com.rutger.fastify.playback.Normalisation
 import com.rutger.fastify.playback.PlayerConnection
 import com.rutger.fastify.playback.Prefetcher
@@ -72,6 +76,14 @@ class AppContainer(val app: Application) {
     val contextTitles by lazy { ContextTitles(app.getSharedPreferences("context_titles", android.content.Context.MODE_PRIVATE)) }
     val player: PlayerConnection by lazy { PlayerConnection(app, remote, shuffle, contextTitles, unplayable.skipped) { jam } }
     val jam: JamController by lazy { JamController(scope, { core }, { http }) }
+    val jamSettings by lazy { JamSettings(app) }
+    val nearbyJams: NearbyJamScanner by lazy {
+        NearbyJamScanner(app, scope, { core }, { http }, jamSettings, foreground, auth.loggedIn, remote.state, jam.state)
+    }
+    val jamHost: JamNearbyHost by lazy { JamNearbyHost(app, scope, { core }, jam, jamSettings) }
+    val socialRadar: BleSocialRadar by lazy {
+        BleSocialRadar(app, scope, jamSettings, foreground, auth.loggedIn, jam.state, jamHost.state, nearbyJams)
+    }
     val audioCache by lazy { AudioCacheSettings(app) }
 
     /** MainActivity is started (visible). */
