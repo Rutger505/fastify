@@ -135,7 +135,7 @@ them), UI in `JamSheet` (player bottom bar, Group icon), state in `JamController
   at DEBUG once per uid), kept on the media item and published back unchanged. Name/avatar from
   the Jam members (username or id), else `/user-profile-view/v3/profile/<u>` (cached per process).
   Tracks queued on this phone: "Added by you".
-- Nearby / auto-invite (core only so far): `jam_status` (our broadcast state, mdns/social radar/link
+- Nearby / auto-invite core: `jam_status` (our broadcast state, mdns/social radar/link
   tokens, pending join requests, session), `jam_set_broadcast` ("Auto-invite people nearby"),
   `jam_resolve` (discovered tokens -> joinable Jams: host, members, device, join options),
   `jam_join_as` (join_type `discovered_device` etc.; host approval -> join request,
@@ -145,6 +145,24 @@ them), UI in `JamSheet` (player bottom bar, Group icon), state in `JamController
 - Pushes `broadcast_status_update` and `join_request_updates` (matched by last path segment)
   -> `jam_social_watch` (own revision, latest of each kind; session_update stays on `jam_watch`).
   Other social-connect pushes are logged once per path.
+- Nearby, guest (`NearbyJamScanner`, Settings "Nearby Jams", default on): while the app is visible
+  and not in a Jam, tokens = our cluster's inactive devices + LAN speakers (NSD `_spotify-connect._tcp`,
+  getInfo `deviceID`) as CONNECT, NSD `_spotify-social-listening._tcp` TXT `token` as MDNS, plus
+  `onToken(token, method, invite)` (Bluetooth part, shared `spotify:nearbyjaminvite:<token>` text).
+  Resolved debounced on changes, every 60 s (15 s while the device picker / Jam sheet is open), on
+  network switches. Multicast lock only while browsing. Debug: `am start … --ez nearby_in_jam true`
+  scans while in a Jam.
+- Picker: a device hosting a Jam shows "Join <host>'s Jam" and opens the join confirm (Jam sheet)
+  instead of transferring; Jams on no device of ours get "Nearby Jams" rows. A new Jam with `nudge`
+  (or from an invite) gets a top banner "Join X's Jam?" (Not now = never for that join token).
+  Join = `jam_join_as(discovered_device)`; host approval -> "Waiting for X to accept", polled every
+  5 s + join request pushes, max 5 min.
+- Nearby, host (`JamNearbyHost`): "Auto-invite people nearby" switch in the sheet, saved and
+  re-applied to every Jam we start; broadcast ON + mdns token -> NSD registers
+  `_spotify-social-listening._tcp` TXT `token` (dropped on off / Jam end / process death). Join
+  requests: list in the sheet (Accept / Reject / Reject all) + top banner.
+- Android 17 (target 37): mDNS + LAN HTTP need runtime `ACCESS_LOCAL_NETWORK` (Nearby devices);
+  asked from the picker / sheet / Settings hint, without it only cluster devices are resolved.
 - Probe: `fastify-probe <dir> jam get|start|preview|join|leave|watch|status|resolve|broadcast|accept|reject|rejectall|socialwatch`.
   Testing with Rutger's account starts/ends a real Jam (also broadcast/accept/reject): ask first.
 

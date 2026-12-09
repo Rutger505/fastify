@@ -1,5 +1,7 @@
 package com.rutger.fastify.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.DevicesOther
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.Tv
@@ -21,7 +24,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +40,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rutger.fastify.container
+import com.rutger.fastify.diag.AppLog
+import com.rutger.fastify.playback.NearbyJamScanner
 import com.rutger.fastify.ui.theme.Green
 
 /** Spotify Connect picker: this phone or another device on the account. */
@@ -48,6 +55,12 @@ fun DevicesSheet(onDismiss: () -> Unit) {
     val volumes by c.remote.volumes.collectAsStateWithLifecycle()
     // While switching, the destination is the selected one (with a spinner), not the old device.
     val selectedId = switching?.let { it.to ?: PHONE } ?: target ?: PHONE
+    val nearby by c.nearbyJams.state.collectAsStateWithLifecycle()
+    val nearbySetting by c.jamSettings.nearby.collectAsStateWithLifecycle()
+    DisposableEffect(Unit) {
+        c.nearbyJams.setBoost("device picker", true)
+        onDispose { c.nearbyJams.setBoost("device picker", false) }
+    }
     FastifySheet(onDismiss = onDismiss) {
         SheetTitle("Connect to a device")
         DeviceRow(Icons.Default.Smartphone, "This phone", null, selected = selectedId == PHONE,
@@ -68,20 +81,58 @@ fun DevicesSheet(onDismiss: () -> Unit) {
                 active -> "Paused"
                 else -> null
             }
-            DeviceRow(kindIcon(d.kind), d.name, status, selected = selectedId == d.id, busy = switching?.to == d.id) {
-                c.player.transferTo(d.id)
+            // A device hosting a Jam joins it instead of taking over playback (like Spotify).
+            val jam = nearby.jams.firstOrNull { j -> j.matchedTokens.any { it.discoveryMethod == NearbyJamScanner.METHOD_CONNECT && it.token == d.id } }
+            DeviceRow(kindIcon(d.kind), d.name, jam?.let { "Join ${it.hostName}'s Jam" } ?: status,
+                selected = selectedId == d.id, busy = switching?.to == d.id, jam = jam != null) {
+                if (jam != null) {
+                    AppLog.i("NearbyJam", "device picker: ${d.name} hosts ${jam.hostName}'s Jam, opening join")
+                    c.nearbyJams.clearNudge()
+                    c.jam.openNearby(jam)
+                } else {
+                    c.player.transferTo(d.id)
+                }
                 onDismiss()
             }
             if (target == d.id && d.volumeSteps > 0u) {
                 VolumeRow(volumes[d.id] ?: d.volume.toInt()) { c.remote.setVolume(d.id, it) }
             }
         }
+        // Jams found nearby that aren't on one of our devices (others' speakers, Wi-Fi, Bluetooth).
+        val ours = s?.devices.orEmpty().map { it.id }.toSet()
+        val others = nearby.jams.filter { j -> j.matchedTokens.none { it.discoveryMethod == NearbyJamScanner.METHOD_CONNECT && it.token in ours } }
+        if (others.isNotEmpty()) SheetTitle("Nearby Jams")
+        others.forEach { j ->
+            DeviceRow(Icons.Default.Groups, j.deviceName.ifBlank { "${j.hostName}'s device" }, "Join ${j.hostName}'s Jam", selected = false, busy = false, jam = true) {
+                AppLog.i("NearbyJam", "device picker: nearby Jam ${j.hostName}'s on ${j.deviceName}, opening join")
+                c.nearbyJams.clearNudge()
+                c.jam.openNearby(j)
+                onDismiss()
+            }
+        }
+        if (nearbySetting && nearby.needsPermission) LocalNetworkHint()
+        nearby.error?.let { Hint("Nearby Jams: $it", error = true) }
         Spacer(Modifier.padding(bottom = 16.dp))
     }
 }
 
+/** Android 17+: LAN discovery needs the local network permission (Nearby devices). */
 @Composable
-private fun DeviceRow(icon: ImageVector, name: String, status: String?, selected: Boolean, busy: Boolean, onClick: () -> Unit) {
+fun LocalNetworkHint() {
+    val c = LocalContext.current.container
+    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        c.nearbyJams.onPermissionResult(granted)
+        c.jamHost.onPermissionResult(granted)
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Allow Nearby devices to find Jams on your Wi-Fi", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+        TextButton(onClick = { request.launch(NearbyJamScanner.LOCAL_NETWORK_PERMISSION) }) { Text("Allow") }
+    }
+}
+
+@Composable
+private fun DeviceRow(icon: ImageVector, name: String, status: String?, selected: Boolean, busy: Boolean, jam: Boolean = false, onClick: () -> Unit) {
     val tint = if (selected) Green else MaterialTheme.colorScheme.onSurface
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 24.dp, vertical = 12.dp),
@@ -92,9 +143,10 @@ private fun DeviceRow(icon: ImageVector, name: String, status: String?, selected
         Column(Modifier.weight(1f)) {
             Text(name, color = tint, fontWeight = if (selected) FontWeight.SemiBold else null)
             (if (busy) "Switching…" else status)?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(it, style = MaterialTheme.typography.bodySmall, color = if (jam && !busy) Green else MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        if (jam) Icon(Icons.Default.Groups, "Jam", tint = Green)
         if (busy) CircularProgressIndicator(Modifier.size(18.dp), color = Green, strokeWidth = 2.dp)
     }
 }

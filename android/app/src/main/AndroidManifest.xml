@@ -9,6 +9,10 @@
     <!-- Stealth recognize result (double-tap Herkennen tab). -->
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Nearby Jams: mDNS discovery/publishing (NsdManager) + speaker getInfo. Android 17 asks for local network
+         access (runtime, Nearby devices group); the multicast lock keeps mDNS replies coming while scanning. -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />

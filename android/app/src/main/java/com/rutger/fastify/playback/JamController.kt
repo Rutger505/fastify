@@ -2,7 +2,10 @@ package com.rutger.fastify.playback
 
 import com.rutger.fastify.core.FastifyCore
 import com.rutger.fastify.core.JamInfo
+import com.rutger.fastify.core.JamJoinOutcome
+import com.rutger.fastify.core.JamJoinType
 import com.rutger.fastify.core.JamPreview
+import com.rutger.fastify.core.NearbyJam
 import com.rutger.fastify.core.RemoteCommand
 import com.rutger.fastify.core.UserProfile
 import com.rutger.fastify.diag.AppLog
@@ -32,6 +35,10 @@ data class JamUiState(
     /** Invite being looked at before joining (deep link, share, pasted). */
     val invite: String? = null,
     val preview: JamPreview? = null,
+    /** Invite is a nearby Jam (device picker, nudge): joined as discovered_device. */
+    val nearby: NearbyJam? = null,
+    /** Asked to join a Jam that needs the host's approval: its host, until accepted/rejected. */
+    val waitingFor: String? = null,
 )
 
 /** Who queued a track in the Jam (queue sheet). */
@@ -103,7 +110,7 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
         get() = _state.value.jam?.takeIf { !it.isHost && it.listeningHere }?.sessionId
 
     fun openSheet() { _sheet.value = true; refresh() }
-    fun closeSheet() { _sheet.value = false; _state.value = _state.value.copy(invite = null, preview = null, error = null) }
+    fun closeSheet() { _sheet.value = false; _state.value = _state.value.copy(invite = null, preview = null, nearby = null, error = null) }
 
     /** Watch pushes for the app's lifetime: the service needs the Jam state in the background too. */
     @Synchronized
@@ -179,6 +186,106 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
                     _state.value = _state.value.copy(error = describe(e))
                 }
         }
+    }
+
+    /** Confirm joining a Jam found nearby (device picker, nudge) in the sheet. */
+    fun openNearby(nearby: NearbyJam) {
+        generation.incrementAndGet() // a preview still loading mustn't replace it
+        _sheet.value = true
+        _state.value = _state.value.copy(invite = nearby.joinToken, preview = null, nearby = nearby, error = null)
+        AppLog.i(TAG, "nearby Jam opened: ${nearby.hostName}'s on \"${nearby.deviceName}\"")
+    }
+
+    /** Join a nearby Jam; one that needs the host's approval sends a join request and waits. */
+    fun joinNearby(nearby: NearbyJam, listenHere: Boolean) {
+        val request = generation.incrementAndGet()
+        _state.value = _state.value.copy(busy = true, error = null)
+        scope.launch(Dispatchers.IO) {
+            val r = runCatching { core().jamJoinAs(nearby.joinToken, listenHere, JamJoinType.DISCOVERED_DEVICE, nearby.needsHostApproval) }
+            if (request != generation.get()) return@launch
+            r.onSuccess { outcome ->
+                when (outcome) {
+                    is JamJoinOutcome.Joined -> {
+                        endedId = null
+                        val jam = outcome.jam
+                        AppLog.i(TAG, "in Jam ${jam.sessionId} (join nearby): host ${jam.hostName} on ${jam.hostDeviceName}, " +
+                            "${if (jam.listeningHere) "listening here" else "controlling"}, ${jam.members.size} members")
+                        _state.value = JamUiState(jam = jam, loaded = true)
+                    }
+                    JamJoinOutcome.WaitingForApproval -> {
+                        AppLog.i(TAG, "join request sent to ${nearby.hostName}, waiting for approval")
+                        _state.value = _state.value.copy(busy = false, waitingFor = nearby.hostName.ifBlank { "the host" })
+                        waitForApproval()
+                    }
+                }
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
+                AppLog.w(TAG, "join nearby Jam failed", e)
+                _state.value = _state.value.copy(busy = false, error = "join Jam: ${describe(e)}")
+            }
+        }
+    }
+
+    private var approvalPoll: Job? = null
+
+    /**
+     * Until the host answers: re-check every [APPROVAL_POLL_MS] (join request pushes wake it
+     * sooner, [approvalUpdate]); accepted -> the session shows up, rejected -> waiting is over.
+     */
+    @Synchronized
+    private fun waitForApproval() {
+        approvalPoll?.cancel()
+        approvalPoll = scope.launch(Dispatchers.IO) {
+            val until = System.currentTimeMillis() + APPROVAL_TIMEOUT_MS
+            while (isActive && _state.value.waitingFor != null) {
+                if (System.currentTimeMillis() > until) {
+                    AppLog.i(TAG, "no answer to the join request in ${APPROVAL_TIMEOUT_MS / 60_000} min, stopped waiting")
+                    _state.value = _state.value.copy(waitingFor = null, error = "The host didn't answer the join request")
+                    break
+                }
+                delay(APPROVAL_POLL_MS)
+                checkApproval()
+            }
+        }
+    }
+
+    /** Join request push (social watch): check now whether we're waiting. */
+    fun approvalUpdate(status: String) {
+        if (_state.value.waitingFor == null) return
+        AppLog.d(TAG, "join request update ($status) while waiting: checking")
+        scope.launch(Dispatchers.IO) { checkApproval() }
+    }
+
+    private suspend fun checkApproval() {
+        val host = _state.value.waitingFor ?: return
+        val status = try {
+            core().jamStatus("")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return AppLog.w(TAG, "join approval check failed", e, repeated = true)
+        }
+        when {
+            status.session != null -> {
+                AppLog.i(TAG, "join request accepted by $host")
+                _state.value = _state.value.copy(waitingFor = null)
+                refresh()
+            }
+            !status.waitingForApproval -> {
+                AppLog.i(TAG, "join request to $host no longer pending (rejected or cancelled)")
+                _state.value = _state.value.copy(waitingFor = null, error = "$host didn't accept the join request")
+                _notices.tryEmit("$host didn't let you join the Jam")
+            }
+            else -> AppLog.d(TAG, "join request to $host still pending")
+        }
+    }
+
+    /** Stop waiting here (the request stays with the host until it expires). */
+    fun stopWaiting() {
+        if (_state.value.waitingFor == null) return
+        AppLog.i(TAG, "stopped waiting for join approval (user)")
+        approvalPoll?.cancel()
+        _state.value = _state.value.copy(waitingFor = null)
     }
 
     /** Errors from outside the controller (QR scanner) shown in the sheet. */
@@ -265,8 +372,8 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
                         "in Jam ${jam.sessionId} ($label): host ${jam.hostName} on ${jam.hostDeviceName}, " +
                             "${if (jam.isHost) "we host" else "guest"}, ${if (jam.listeningHere) "listening here" else "controlling"}, ${jam.members.size} members")
                 }
-                // A finished join/start replaces the invite view with the Jam.
-                _state.value = JamUiState(jam = jam, loaded = true)
+                // A finished join/start replaces the invite view with the Jam; a pending join request survives a refresh.
+                _state.value = JamUiState(jam = jam, loaded = true, waitingFor = if (jam == null) _state.value.waitingFor else null)
             }.onFailure { e ->
                 if (e is CancellationException) throw e
                 AppLog.w(TAG, "$label failed", e, repeated = quiet)
@@ -282,6 +389,8 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
         val ENDED = setOf("SESSION_DELETED", "YOU_WERE_KICKED")
         /** Idle watch polls (~25 s each) before re-reading a Jam we're in. */
         const val RECHECK_POLLS = 2
+        const val APPROVAL_POLL_MS = 5_000L
+        const val APPROVAL_TIMEOUT_MS = 5 * 60_000L
         val TOKEN = Regex("""socialsession(?:/|:|%2F|%3A)([A-Za-z0-9_-]{8,64})""", RegexOption.IGNORE_CASE)
     }
 }
