@@ -119,6 +119,14 @@ impl RequestOptions {
             ..Default::default()
         }
     }
+
+    /// FASTIFY PATCH: no product/country/salt query params; some endpoints 404 on them
+    /// (social-connect v1/token/resolve).
+    pub fn no_query(mut self) -> Self {
+        self.metrics = false;
+        self.salt = false;
+        self
+    }
 }
 
 #[derive(Debug, Serialize)]

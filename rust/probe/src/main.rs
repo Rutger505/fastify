@@ -20,6 +20,9 @@
 //!     (PROBE_NO_ACTIVATE=1: refuse loads/resumes, never becomes the active device)
 //!   fastify-probe <data-dir> jam get|start|preview <invite>|join <invite> [control]|leave <id>|queueonly <id> <bool>|watch [secs]
 //!     (start registers a paused Connect device first, like target)
+//!   fastify-probe <data-dir> jam status [device] | resolve <method> <token>... | broadcast on|off | accept|reject <username> | rejectall | socialwatch [secs]
+//!     (status: broadcast state + tokens, join requests, session; resolve: method MDNS|CONNECT|SOCIAL_RADAR_NEARBY|LINK|LISTENING_ACTIVITY;
+//!      broadcast/accept/reject change the real account: ask first)
 //!   fastify-probe <data-dir> shazam <file.s16>  # raw 16 kHz mono s16le, e.g. ffmpeg -i x.mp3 -ss 60 -t 12 -ac 1 -ar 16000 -f s16le x.s16
 //!
 //! The OAuth redirect goes to 127.0.0.1:8898 on this machine. When logging in from another
@@ -578,6 +581,28 @@ async fn jam(core: Arc<FastifyCore>, args: &[String]) {
                 }
             }
         }
-        _ => eprintln!("jam get|start|preview <invite>|join <invite> [control]|leave <id>|queueonly <id> <bool>|watch [secs]"),
+        "status" => println!("{:#?}", core.clone().jam_status(a(1)).await),
+        "resolve" => {
+            let tokens = args.iter().skip(2)
+                .map(|t| fastify_core::JamToken { discovery_method: a(1), token: t.clone() })
+                .collect();
+            println!("{:#?}", core.clone().jam_resolve(tokens).await);
+        }
+        "broadcast" if matches!(a(1).as_str(), "on" | "off") => println!("{:?}", core.clone().jam_set_broadcast(a(1) == "on").await),
+        "accept" => println!("{:?}", core.clone().jam_accept_join_request(a(1)).await),
+        "reject" => println!("{:?}", core.clone().jam_reject_join_request(a(1)).await),
+        "rejectall" => println!("{:?}", core.clone().jam_reject_all_join_requests().await),
+        "socialwatch" => {
+            let end = Instant::now() + std::time::Duration::from_secs(a(1).parse().unwrap_or(60));
+            let mut v = 0;
+            while Instant::now() < end {
+                match core.clone().jam_social_watch(v).await {
+                    Ok(e) if e.version != v => { v = e.version; println!("update {v}: {e:#?}") }
+                    Ok(_) => {}
+                    Err(e) => { println!("ERR {e}"); break }
+                }
+            }
+        }
+        _ => eprintln!("jam get|start|preview <invite>|join <invite> [control]|leave <id>|queueonly <id> <bool>|watch [secs]|status [device]|resolve <method> <token>...|broadcast on|off|accept|reject <user>|rejectall|socialwatch [secs]"),
     }
 }

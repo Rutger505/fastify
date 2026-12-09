@@ -286,6 +286,8 @@ struct Shared {
     kick: Notify,
     /// Jam push revision + its reason (session_update), bumped per push.
     jam_version: watch::Sender<(u64, String)>,
+    /// Other social-connect pushes (broadcast status, join requests), latest of each.
+    jam_social: watch::Sender<crate::jam::JamSocialEvent>,
     /// Last logged cluster: INFO for active device / play state / device list changes only.
     last_cluster: Mutex<LastCluster>,
     /// Device id -> name, from every cluster (also devices that left since), for the log.
@@ -501,6 +503,7 @@ impl Hub {
                 put_active: AtomicBool::new(false),
                 kick: Notify::new(),
                 jam_version: watch::channel((0, String::new())).0,
+                jam_social: watch::channel(Default::default()).0,
                 last_cluster: Mutex::new(LastCluster::default()),
                 names: Mutex::new(HashMap::new()),
                 connected_at: Mutex::new(HashMap::new()),
@@ -543,6 +546,18 @@ impl Hub {
         let mut rx = self.sh.jam_version.subscribe();
         let _ = tokio::time::timeout(timeout, rx.wait_for(|(version, _)| *version != after)).await;
         rx.borrow().clone()
+    }
+
+    /// Social push state once its version is past after (or the current one after timeout).
+    pub async fn wait_jam_social(&self, after: u64, timeout: Duration) -> crate::jam::JamSocialEvent {
+        let mut rx = self.sh.jam_social.subscribe();
+        let _ = tokio::time::timeout(timeout, rx.wait_for(|e| e.version != after)).await;
+        rx.borrow().clone()
+    }
+
+    /// Our Connect name (the local player's, else "Fastify" like the hidden observer).
+    pub fn device_name(&self) -> String {
+        self.sh.local.borrow().as_ref().map_or_else(|| "Fastify".into(), |l| l.name.clone())
     }
 
     /// The remote state once its version is past after (or after timeout, whatever comes first).
@@ -638,6 +653,42 @@ impl Drop for AbortOnDrop {
     }
 }
 
+fn on_social_push(sh: &Shared, uri: &str, v: &Value, me: &str, unknown: &mut std::collections::HashSet<String>) {
+    use crate::jam::{JamSocialKind, SocialPush};
+    match crate::jam::social_push(uri, v, me) {
+        // Any session push means "read the Jam again"; the payload only adds the reason.
+        SocialPush::SessionUpdate => {
+            let reason = crate::jam::push_reason(v);
+            log::info!("jam push {reason}");
+            sh.jam_version.send_modify(|(version, r)| { *version = version.wrapping_add(1); *r = reason; });
+        }
+        SocialPush::Broadcast(b) => {
+            log::info!("jam push broadcast_status_update: {:?} (device {})", b.status, if b.device_id == me { "me" } else { "other/none" });
+            sh.jam_social.send_modify(|e| {
+                e.version = e.version.wrapping_add(1);
+                e.kind = JamSocialKind::BroadcastStatus;
+                e.broadcast = Some(b);
+            });
+        }
+        SocialPush::JoinRequests { status, requests } => {
+            log::info!("jam push join_request_updates: status {status:?}, {} pending", requests.len());
+            sh.jam_social.send_modify(|e| {
+                e.version = e.version.wrapping_add(1);
+                e.kind = JamSocialKind::JoinRequests;
+                e.join_requests = Some(requests);
+                e.join_request_status = status;
+            });
+        }
+        SocialPush::Other(path) => {
+            if unknown.len() < 50 && unknown.insert(path.clone()) {
+                log::info!("jam push {path} -> ignored: not handled (logged once)");
+            } else {
+                log::debug!("jam push {path} -> ignored: not handled");
+            }
+        }
+    }
+}
+
 async fn run(session: &Session, sh: &Arc<Shared>) -> Result<(), CoreError> {
     let dealer = session.dealer();
     let mut connection_ids = dealer.listen_for("hm://pusher/v1/connections/", |m: Message| {
@@ -652,14 +703,21 @@ async fn run(session: &Session, sh: &Arc<Shared>) -> Result<(), CoreError> {
         "hm://connect-state/v1/connect/volume",
         Message::from_raw::<SetVolumeCommand>,
     )?;
-    // Any push means "read the Jam again"; the payload only adds the reason.
-    let mut jam_updates = dealer.listen_for("hm://social-connect/v2/session_update", |m: Message| {
-        Ok(match m.payload {
+    // Every social-connect push (session_update, broadcast_status_update, join_request_updates,
+    // ...), with and without hm://; classified by jam::social_push.
+    let social = |m: Message| {
+        let value = match m.payload {
             PayloadValue::Json(text) => serde_json::from_str::<Value>(&text).unwrap_or_default(),
             PayloadValue::Raw(bytes) => serde_json::from_slice::<Value>(&bytes).unwrap_or_default(),
             PayloadValue::Empty => Value::Null,
-        })
-    })?;
+        };
+        Ok((m.uri, value))
+    };
+    let mut jam_updates = futures_util::stream::select(
+        dealer.listen_for("hm://social-connect", social)?,
+        dealer.listen_for("social-connect/", social)?,
+    );
+    let mut unknown_social: std::collections::HashSet<String> = Default::default();
     // One handler per uri per dealer: a restarted task on the same session can't register it
     // again. Carry on without commands then; the next session gets a fresh dealer.
     let mut commands: BoxStream<'static, RequestReply> =
@@ -736,11 +794,7 @@ async fn run(session: &Session, sh: &Arc<Shared>) -> Result<(), CoreError> {
                 None => return Err(CoreError::Network { msg: "dealer command handler closed".into() }),
             },
             update = jam_updates.next() => match update {
-                Some(Ok(v)) => {
-                    let reason = crate::jam::push_reason(&v);
-                    log::info!("jam push {reason}");
-                    sh.jam_version.send_modify(|(version, r)| { *version = version.wrapping_add(1); *r = reason; });
-                }
+                Some(Ok((uri, v))) => on_social_push(sh, &uri, &v, &me, &mut unknown_social),
                 Some(Err(e)) => log::warn!("Jam update: {e}"),
                 None => return Err(CoreError::Network { msg: "dealer closed".into() }),
             },

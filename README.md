@@ -135,8 +135,18 @@ them), UI in `JamSheet` (player bottom bar, Group icon), state in `JamController
   at DEBUG once per uid), kept on the media item and published back unchanged. Name/avatar from
   the Jam members (username or id), else `/user-profile-view/v3/profile/<u>` (cached per process).
   Tracks queued on this phone: "Added by you".
-- Probe: `fastify-probe <dir> jam get|start|preview|join|leave|watch`. Testing with Rutger's
-  account starts/ends a real Jam: ask first.
+- Nearby / auto-invite (core only so far): `jam_status` (our broadcast state, mdns/social radar/link
+  tokens, pending join requests, session), `jam_set_broadcast` ("Auto-invite people nearby"),
+  `jam_resolve` (discovered tokens -> joinable Jams: host, members, device, join options),
+  `jam_join_as` (join_type `discovered_device` etc.; host approval -> join request,
+  `WaitingForApproval`), host `jam_accept/reject[_all]_join_request(s)`.
+- The nearby endpoints go without librespot's product/country/salt query (`no_query()`):
+  `v1/token/resolve` 404s on it. A device's own link token resolves to the Jam its account is in.
+- Pushes `broadcast_status_update` and `join_request_updates` (matched by last path segment)
+  -> `jam_social_watch` (own revision, latest of each kind; session_update stays on `jam_watch`).
+  Other social-connect pushes are logged once per path.
+- Probe: `fastify-probe <dir> jam get|start|preview|join|leave|watch|status|resolve|broadcast|accept|reject|rejectall|socialwatch`.
+  Testing with Rutger's account starts/ends a real Jam (also broadcast/accept/reject): ask first.
 
 ## Pathfinder (web GraphQL)
 

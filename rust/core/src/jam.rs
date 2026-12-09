@@ -5,11 +5,21 @@
 //!   connection (x-spotify-connection-id). Host: our device plays, guests' commands reach it as
 //!   normal Connect commands. Guest listening here: social-connect transfers the Jam to us and
 //!   relays every change; our own skips/queue edits go to the Jam ([command]), not the player.
-//! - Changes arrive as dealer pushes hm://social-connect/v2/session_update {reason, session}.
+//! - Changes arrive as dealer pushes hm://social-connect/v2/session_update {reason, session};
+//!   also broadcast_status_update {deviceBroadcastStatus} and v1/join_request_updates
+//!   {request_status, request_queue} (matched by last segment: v1/v2, hm:// unverified).
+//! - Nearby / auto-invite (2026-12, from the Android/desktop clients; mostly unverified live):
+//!   GET v2/devices/<device>/jam_status (broadcast state + mdns/social_radar/link tokens, join
+//!   requests, session; confirmed live), POST v2/devices/set_broadcast_status?interaction_id=<uuid>
+//!   {device_broadcast_status}, POST v1/token/resolve {tokens: [{token, discovery_method}]} ->
+//!   resolved_jams (join token, members, device, join_options incl. host_approval; confirmed
+//!   live with a LINK token). Nearby calls without product/country/salt query: resolve 404s on it.
+//!   join_type deeplinking | discovered_device | listening_activity. Host approval:
+//!   v2/sessions/approval_request/{join,accept,reject,reject_all} (path prefix assumed).
 //! - POST/PUT without a body gets 411 from the frontend: always send `{}`.
 
 use http::{HeaderMap, HeaderValue, Method, header};
-use librespot_core::{Session, error::ErrorKind};
+use librespot_core::{Session, error::ErrorKind, spclient::RequestOptions};
 use serde_json::{Value, json};
 
 use crate::CoreError;
@@ -53,6 +63,137 @@ pub struct JamPreview {
     pub token: String,
     pub host_name: String,
     pub members: Vec<JamMember>,
+}
+
+/// How a Jam was found (join_type of a join).
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JamJoinType {
+    /// Invite link / QR / pasted token.
+    Deeplinking,
+    /// Nearby (mDNS, Bluetooth) or a Connect device in the picker.
+    DiscoveredDevice,
+    /// A friend's listening activity.
+    ListeningActivity,
+}
+
+impl JamJoinType {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Deeplinking => "deeplinking",
+            Self::DiscoveredDevice => "discovered_device",
+            Self::ListeningActivity => "listening_activity",
+        }
+    }
+}
+
+#[derive(uniffi::Enum, Clone, Debug)]
+pub enum JamJoinOutcome {
+    Joined { jam: JamInfo },
+    /// Join request sent; the host accepts (session_update / join_request_updates push) or rejects.
+    WaitingForApproval,
+}
+
+/// A device's "Auto-invite people nearby" state.
+#[derive(uniffi::Enum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum JamBroadcastStatus {
+    On,
+    Off,
+    /// Spotify won't broadcast this device (e.g. not hosting, unknown device).
+    Unavailable,
+    #[default]
+    Unknown,
+}
+
+/// device_broadcast_status: broadcast state + the tokens others resolve this device's Jam with.
+/// Tokens "" when absent. mdns_token: WiFi (_spotify-social-listening._tcp TXT "token"),
+/// social_radar_token: Bluetooth (presumably; unverified), link_token: link sharing.
+#[derive(uniffi::Record, Clone, Debug, Default, PartialEq)]
+pub struct JamBroadcast {
+    pub status: JamBroadcastStatus,
+    pub device_id: String,
+    pub device_name: String,
+    pub mdns_token: String,
+    pub social_radar_token: String,
+    pub link_token: String,
+}
+
+/// A guest's pending request to join our Jam (host approval on).
+#[derive(uniffi::Record, Clone, Debug, Default, PartialEq)]
+pub struct JamJoinRequest {
+    pub username: String,
+    pub playback_control: String,
+    pub join_type: String,
+    pub request_type: String,
+}
+
+/// GET devices/<device>/jam_status.
+#[derive(uniffi::Record, Clone, Debug, Default)]
+pub struct JamStatus {
+    pub broadcast: JamBroadcast,
+    /// Requests waiting for our approval (we host).
+    pub join_requests: Vec<JamJoinRequest>,
+    /// Our own join request waits for a host's approval.
+    pub waiting_for_approval: bool,
+    pub session: Option<JamInfo>,
+}
+
+/// A token to resolve: what nearby discovery found (MDNS, CONNECT = a Connect device id,
+/// SOCIAL_RADAR_NEARBY, LINK, LISTENING_ACTIVITY).
+#[derive(uniffi::Record, Clone, Debug, Default, PartialEq)]
+pub struct JamToken {
+    pub discovery_method: String,
+    pub token: String,
+}
+
+#[derive(uniffi::Record, Clone, Debug, Default, PartialEq)]
+pub struct JamJoinOption {
+    /// CONTROL, LISTEN_AND_CONTROL, ...
+    pub playback_control: String,
+    pub host_approval_required: bool,
+    pub listen_mode_available: bool,
+}
+
+/// A Jam reachable from what discovery found (POST token/resolve).
+#[derive(uniffi::Record, Clone, Debug, Default, PartialEq)]
+pub struct NearbyJam {
+    /// For jam_join_as (invite).
+    pub join_token: String,
+    pub host_name: String,
+    pub member_names: Vec<String>,
+    pub device_id: String,
+    pub device_name: String,
+    pub device_type: String,
+    /// Which of our tokens led here.
+    pub matched_tokens: Vec<JamToken>,
+    /// Any join option needs the host's approval.
+    pub needs_host_approval: bool,
+    pub join_options: Vec<JamJoinOption>,
+    /// Spotify would show a nudge / an invite notification for it.
+    pub nudge: bool,
+    pub invite_notification: bool,
+}
+
+/// Social-connect pushes besides session_update, latest of each kind.
+#[derive(uniffi::Enum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum JamSocialKind {
+    /// Nothing since after_version (timeout).
+    #[default]
+    None,
+    BroadcastStatus,
+    JoinRequests,
+}
+
+#[derive(uniffi::Record, Clone, Debug, Default)]
+pub struct JamSocialEvent {
+    pub version: u64,
+    /// Kind of the latest push.
+    pub kind: JamSocialKind,
+    /// Latest broadcast_status_update (None: none yet on this dealer).
+    pub broadcast: Option<JamBroadcast>,
+    /// Latest join_request_updates queue (None: none yet).
+    pub join_requests: Option<Vec<JamJoinRequest>>,
+    /// Its request_status ("" if absent).
+    pub join_request_status: String,
 }
 
 fn valid_segment(value: &str) -> bool {
@@ -99,6 +240,11 @@ pub fn parse_join_token(input: &str) -> Result<String, CoreError> {
 /// Path for logs: no query (device id), join/info tokens masked.
 fn redact(path: &str) -> String {
     let path = path.split('?').next().unwrap_or(path);
+    if let Some((head, tail)) = path.split_once("/devices/") {
+        if let Some((_, rest)) = tail.split_once('/') {
+            return format!("{head}/devices/<device>/{rest}");
+        }
+    }
     for marker in ["/sessions/join/", "/sessions/info/"] {
         if let Some((head, _)) = path.split_once(marker) {
             return format!("{head}{marker}<token>");
@@ -117,12 +263,39 @@ fn json_body(body: &[u8]) -> Result<Value, CoreError> {
     serde_json::from_slice(body).map_err(|e| CoreError::other(format!("Jam response: {e}")))
 }
 
+/// How a request is sent and logged.
+#[derive(Clone, Copy, Default)]
+struct Opts {
+    /// Single attempt (`RequestOptions::once()`): non-idempotent writes, a retry after a lost
+    /// reply could replay them.
+    once: bool,
+    /// Log the call at DEBUG even when it isn't a GET (read-only POSTs called repeatedly).
+    quiet: bool,
+    /// No product/country/salt query (`RequestOptions::no_query()`): v1/token/resolve 404s on
+    /// them; the other nearby endpoints get none either, like the official clients.
+    bare: bool,
+}
+
+/// Nearby endpoints: no query params; writes once.
+const BARE: Opts = Opts { once: false, quiet: false, bare: true };
+const BARE_ONCE: Opts = Opts { once: true, quiet: false, bare: true };
+
 /// None: 404 on a GET (no session).
 async fn request(
     session: &Session,
     method: Method,
     path: &str,
     body: Option<Value>,
+) -> Result<Option<Value>, CoreError> {
+    request_with(session, method, path, body, Opts::default()).await
+}
+
+async fn request_with(
+    session: &Session,
+    method: Method,
+    path: &str,
+    body: Option<Value>,
+    opts: Opts,
 ) -> Result<Option<Value>, CoreError> {
     let mut headers = HeaderMap::new();
     headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
@@ -137,14 +310,16 @@ async fn request(
         (None, &Method::GET) => None,
         (None, _) => Some(b"{}".to_vec()),
     };
-    if method == Method::GET {
+    if method == Method::GET || opts.quiet {
         log::debug!("jam {method} {}", redact(path));
     } else {
         log::info!("jam {method} {}", redact(path));
     }
+    let options = if opts.once { RequestOptions::once() } else { RequestOptions::default() };
+    let options = if opts.bare { options.no_query() } else { options };
     match tokio::time::timeout(
         std::time::Duration::from_secs(15),
-        session.spclient().request(&method, path, Some(headers), body.as_deref()),
+        session.spclient().request_with_options(&method, path, Some(headers), body.as_deref(), &options),
     )
     .await
     {
@@ -332,6 +507,53 @@ pub async fn preview(session: &Session, invite: &str) -> Result<JamPreview, Core
 /// listen_here: play the Jam on this device (LISTEN_AND_CONTROL), else control the host's
 /// speaker (CONTROL). Spotify refuses the first to free accounts (403): falls back to CONTROL.
 pub async fn join(session: &Session, invite: &str, listen_here: bool) -> Result<JamInfo, CoreError> {
+    join_direct(session, invite, listen_here, JamJoinType::Deeplinking).await
+}
+
+/// join with how the Jam was found. host_approval (resolve's join option): send a join request
+/// (approval_request/join) instead; the host accepts or rejects it (join_request_updates push).
+pub async fn join_as(
+    session: &Session,
+    invite: &str,
+    listen_here: bool,
+    join_type: JamJoinType,
+    host_approval: bool,
+) -> Result<JamJoinOutcome, CoreError> {
+    if !host_approval {
+        return Ok(JamJoinOutcome::Joined { jam: join_direct(session, invite, listen_here, join_type).await? });
+    }
+    let token = parse_join_token(invite)?;
+    let device = device(session)?;
+    let join_type = join_type.as_str();
+    let modes: &[&str] = if listen_here { &["LISTEN_AND_CONTROL", "CONTROL"] } else { &["CONTROL"] };
+    let mut last = CoreError::other("join request not tried");
+    for mode in modes {
+        let body = json!({
+            "join_token": token,
+            "join_type": join_type,
+            "playback_control": mode,
+            "local_device_id": device,
+            "join_attempt_id": uuid::Uuid::new_v4().to_string(),
+        });
+        match request_with(session, Method::POST, "/social-connect/v2/sessions/approval_request/join", Some(body), BARE_ONCE).await {
+            Ok(_) => {
+                log::info!("jam join request ({join_type}) as {mode}: waiting for host approval");
+                return Ok(JamJoinOutcome::WaitingForApproval);
+            }
+            Err(CoreError::NotFound { .. }) => {
+                return Err(CoreError::NotFound { msg: "Jam has ended or the invite is invalid".into() });
+            }
+            Err(e) => {
+                log::warn!("jam join request ({join_type}) as {mode}: {e}");
+                last = e;
+            }
+        }
+    }
+    Err(last)
+}
+
+async fn join_direct(session: &Session, invite: &str, listen_here: bool, join_type: JamJoinType) -> Result<JamInfo, CoreError> {
+    let join_type = join_type.as_str();
     let token = parse_join_token(invite)?;
     let device = device(session)?;
     let modes: &[&str] = if listen_here { &["LISTEN_AND_CONTROL", "CONTROL"] } else { &["CONTROL"] };
@@ -339,7 +561,7 @@ pub async fn join(session: &Session, invite: &str, listen_here: bool) -> Result<
     for mode in modes {
         let body = json!({
             "join_token": token,
-            "join_type": "deeplinking",
+            "join_type": join_type,
             "playback_control": mode,
             "local_device_id": device,
             "join_attempt_id": uuid::Uuid::new_v4().to_string(),
@@ -348,9 +570,9 @@ pub async fn join(session: &Session, invite: &str, listen_here: bool) -> Result<
         let mut r = request(session, Method::POST, "/social-connect/v3/sessions/join", Some(body)).await;
         if matches!(r, Err(CoreError::NotFound { .. })) {
             // v3 404'd on a Jam whose info/<token> answered (2026-11-24); other clients join via v2.
-            log::info!("jam join as {mode}: v3 404, trying v2 join/<token>");
+            log::info!("jam join ({join_type}) as {mode}: v3 404, trying v2 join/<token>");
             let path = format!(
-                "/social-connect/v2/sessions/join/{token}?playback_control={mode}&join_type=deeplinking&local_device_id={device}"
+                "/social-connect/v2/sessions/join/{token}?playback_control={mode}&join_type={join_type}&local_device_id={device}"
             );
             r = request(session, Method::POST, &path, None).await;
         }
@@ -365,7 +587,7 @@ pub async fn join(session: &Session, invite: &str, listen_here: bool) -> Result<
                 return Err(CoreError::NotFound { msg: "Jam has ended or the invite is invalid".into() });
             }
             Err(e) => {
-                log::warn!("jam join as {mode}: {e}");
+                log::warn!("jam join ({join_type}) as {mode}: {e}");
                 last = e;
             }
         }
@@ -438,6 +660,255 @@ pub async fn command(session: &Session, session_id: &str, cmd: &RemoteCommand) -
     Ok(())
 }
 
+fn field<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a Value> {
+    keys.iter().find_map(|k| v.get(*k)).filter(|x| !x.is_null())
+}
+
+fn text(v: &Value, keys: &[&str], max: usize) -> String {
+    str_of(v, keys).unwrap_or_default().chars().take(max).collect()
+}
+
+/// {"token": "..."} or a plain string.
+fn token_of(v: &Value, keys: &[&str]) -> String {
+    field(v, keys)
+        .and_then(|t| t.as_str().or_else(|| str_of(t, &["token"])))
+        .unwrap_or_default()
+        .chars()
+        .take(512)
+        .collect()
+}
+
+fn array<'a>(v: Option<&'a Value>, keys: &[&str]) -> impl Iterator<Item = &'a Value> {
+    v.and_then(|v| field(v, keys)).and_then(Value::as_array).into_iter().flatten().take(100)
+}
+
+/// "BROADCAST_ON" etc. (proto enum names); anything else is Unknown.
+fn broadcast_status(v: &Value) -> JamBroadcastStatus {
+    match str_of(v, &["broadcast_status", "broadcastStatus"]).map(|s| s.trim_start_matches("BROADCAST_")) {
+        Some("ON") => JamBroadcastStatus::On,
+        Some("OFF") => JamBroadcastStatus::Off,
+        Some("UNAVAILABLE") => JamBroadcastStatus::Unavailable,
+        _ => JamBroadcastStatus::Unknown,
+    }
+}
+
+/// One DeviceBroadcastStatus (REST snake_case, pushes camelCase).
+fn parse_broadcast(v: &Value) -> JamBroadcast {
+    JamBroadcast {
+        status: broadcast_status(v),
+        device_id: text(v, &["device_id", "deviceId"], 128),
+        device_name: text(v, &["device_name", "deviceName"], 200),
+        mdns_token: token_of(v, &["mdns_token", "mdnsToken"]),
+        social_radar_token: token_of(v, &["social_radar_token", "socialRadarToken"]),
+        link_token: token_of(v, &["link_token", "linkToken"]),
+    }
+}
+
+/// request_queue {pending_requests: [...]} (or the bare list).
+fn parse_requests(queue: Option<&Value>) -> Vec<JamJoinRequest> {
+    let list = match queue {
+        Some(Value::Array(a)) => a.iter().take(100).collect::<Vec<_>>(),
+        q => array(q, &["pending_requests", "pendingRequests"]).collect(),
+    };
+    list.into_iter()
+        .map(|r| JamJoinRequest {
+            username: text(r, &["requester_username", "requesterUsername", "username"], 128),
+            playback_control: text(r, &["playback_control", "playbackControl"], 64),
+            join_type: text(r, &["join_type", "joinType"], 64),
+            request_type: text(r, &["request_type", "requestType"], 64),
+        })
+        .filter(|r| !r.username.is_empty())
+        .collect()
+}
+
+pub(crate) fn parse_status(v: &Value) -> JamStatus {
+    let active = field(v, &["active_join_request", "activeJoinRequest"]);
+    JamStatus {
+        broadcast: field(v, &["device_broadcast_status", "deviceBroadcastStatus"]).map(parse_broadcast).unwrap_or_default(),
+        join_requests: parse_requests(field(v, &["request_queue", "requestQueue"])),
+        waiting_for_approval: active.is_some_and(|a| a.as_object().is_some_and(|o| !o.is_empty())),
+        session: field(v, &["session"]).and_then(parse),
+    }
+}
+
+pub(crate) fn parse_resolved(v: &Value) -> Vec<NearbyJam> {
+    array(Some(v), &["resolved_jams", "resolvedJams"])
+        .filter_map(|r| {
+            let jam = field(r, &["available_jam", "availableJam"]).unwrap_or(&Value::Null);
+            let join_token = token_of(jam, &["join_token", "joinToken"]);
+            if join_token.is_empty() {
+                log::debug!("jam resolve: resolved Jam without join token skipped");
+                return None;
+            }
+            let members: Vec<&Value> = array(Some(jam), &["available_members", "availableMembers"]).collect();
+            let name = |m: &Value| -> String {
+                str_of(m, &["display_name", "displayName", "username"]).unwrap_or("Spotify user").chars().take(200).collect()
+            };
+            let device = field(jam, &["playback_device_info", "playbackDeviceInfo"]).unwrap_or(&Value::Null);
+            let visibility = field(r, &["visibility"]).unwrap_or(&Value::Null);
+            let join_options: Vec<JamJoinOption> = array(Some(r), &["join_options", "joinOptions"])
+                .map(|o| JamJoinOption {
+                    playback_control: text(o, &["playback_control", "playbackControl"], 64),
+                    host_approval_required: field(o, &["host_approval", "hostApproval"])
+                        .and_then(|h| bool_of(h, &["required"]))
+                        .unwrap_or(false),
+                    listen_mode_available: field(o, &["listen_mode", "listenMode"])
+                        .and_then(|h| bool_of(h, &["available"]))
+                        .unwrap_or(false),
+                })
+                .collect();
+            Some(NearbyJam {
+                join_token,
+                host_name: members
+                    .iter()
+                    .find(|m| bool_of(m, &["is_host", "isHost"]) == Some(true))
+                    .map(|m| name(m))
+                    .unwrap_or_default(),
+                member_names: members.iter().map(|m| name(m)).collect(),
+                device_id: text(device, &["device_id", "deviceId"], 128),
+                device_name: text(device, &["device_name", "deviceName"], 200),
+                device_type: text(device, &["device_type", "deviceType"], 64),
+                matched_tokens: array(Some(r), &["resolved_token", "resolvedToken", "resolved_tokens", "resolvedTokens"])
+                    .map(|t| JamToken {
+                        discovery_method: text(t, &["discovery_method", "discoveryMethod"], 64),
+                        token: token_of(t, &["token"]),
+                    })
+                    .collect(),
+                needs_host_approval: join_options.iter().any(|o| o.host_approval_required),
+                join_options,
+                nudge: bool_of(visibility, &["nudge"]).unwrap_or(false),
+                invite_notification: bool_of(visibility, &["invite_notification", "inviteNotification"]).unwrap_or(false),
+            })
+        })
+        .collect()
+}
+
+/// A dealer push under hm://social-connect/.
+pub(crate) enum SocialPush {
+    SessionUpdate,
+    Broadcast(JamBroadcast),
+    JoinRequests { status: String, requests: Vec<JamJoinRequest> },
+    /// Not handled; the path (no query) for the log.
+    Other(String),
+}
+
+/// Classified by the last path segment: v1/v2 and with or without hm:// alike. Broadcast:
+/// deviceBroadcastStatus, else our entry in deviceBroadcastStatuses.
+pub(crate) fn social_push(uri: &str, v: &Value, me: &str) -> SocialPush {
+    let path = uri.split('?').next().unwrap_or(uri);
+    let path = path.strip_prefix("hm://").unwrap_or(path).trim_end_matches('/');
+    match path.rsplit('/').next().unwrap_or_default() {
+        "session_update" => SocialPush::SessionUpdate,
+        "broadcast_status_update" => {
+            let own = field(v, &["deviceBroadcastStatus", "device_broadcast_status"]).or_else(|| {
+                let all: Vec<&Value> = array(Some(v), &["deviceBroadcastStatuses", "device_broadcast_statuses"]).collect();
+                all.iter().find(|b| str_of(b, &["deviceId", "device_id"]) == Some(me)).or(all.first()).copied()
+            });
+            SocialPush::Broadcast(own.map(parse_broadcast).unwrap_or_default())
+        }
+        "join_request_updates" => SocialPush::JoinRequests {
+            status: text(v, &["request_status", "requestStatus"], 64),
+            requests: parse_requests(field(v, &["request_queue", "requestQueue"])),
+        },
+        _ => SocialPush::Other(path.chars().take(200).collect()),
+    }
+}
+
+/// Broadcast state, tokens, join requests and session of a device ("" = ours).
+pub async fn status(session: &Session, device_id: &str) -> Result<JamStatus, CoreError> {
+    let device = if device_id.is_empty() { device(session)? } else { segment(device_id, "device id")?.to_owned() };
+    let path = format!("/social-connect/v2/devices/{device}/jam_status");
+    let status = request_with(session, Method::GET, &path, None, BARE).await?.as_ref().map(parse_status).unwrap_or_default();
+    log::debug!(
+        "jam status: broadcast {:?}, {} join requests, waiting {}, session {}",
+        status.broadcast.status,
+        status.join_requests.len(),
+        status.waiting_for_approval,
+        status.session.is_some()
+    );
+    Ok(status)
+}
+
+/// "Auto-invite people nearby" for our device. Required body fields unverified (web sends
+/// status + device id); device_type "SMARTPHONE" like our Connect device.
+pub async fn set_broadcast(session: &Session, enabled: bool, device_name: &str) -> Result<(), CoreError> {
+    let device = device(session)?;
+    let status = if enabled { "BROADCAST_ON" } else { "BROADCAST_OFF" };
+    let path = format!("/social-connect/v2/devices/set_broadcast_status?interaction_id={}", uuid::Uuid::new_v4());
+    let body = json!({"device_broadcast_status": {
+        "broadcast_status": status,
+        "device_id": device,
+        "device_name": device_name,
+        "device_type": "SMARTPHONE",
+    }});
+    request_with(session, Method::POST, &path, Some(body), Opts { quiet: true, ..BARE_ONCE }).await?;
+    log::info!("jam broadcast -> {status}");
+    Ok(())
+}
+
+fn valid_token(t: &JamToken) -> bool {
+    !t.token.is_empty()
+        && t.token.len() <= 512
+        && !t.token.chars().any(char::is_control)
+        && !t.discovery_method.is_empty()
+        && t.discovery_method.len() <= 64
+        && t.discovery_method.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
+}
+
+/// Jams behind discovered tokens. No tokens: no request.
+pub async fn resolve(session: &Session, tokens: &[JamToken]) -> Result<Vec<NearbyJam>, CoreError> {
+    let (valid, invalid): (Vec<&JamToken>, Vec<&JamToken>) = tokens.iter().partition(|t| valid_token(t));
+    if !invalid.is_empty() {
+        log::debug!("jam resolve: {} invalid tokens dropped", invalid.len());
+    }
+    if valid.is_empty() {
+        log::debug!("jam resolve: no tokens, no request");
+        return Ok(Vec::new());
+    }
+    let methods: Vec<&str> = valid.iter().take(50).map(|t| t.discovery_method.as_str()).collect();
+    let body = json!({"tokens": valid.iter().take(50)
+        .map(|t| json!({"token": t.token, "discovery_method": t.discovery_method, "tags": {}}))
+        .collect::<Vec<_>>()});
+    // Read-only and repeated (every scan): retries fine, DEBUG.
+    let opts = Opts { quiet: true, ..BARE };
+    let jams = request_with(session, Method::POST, "/social-connect/v1/token/resolve", Some(body), opts)
+        .await?
+        .as_ref()
+        .map(parse_resolved)
+        .unwrap_or_default();
+    log::debug!("jam resolve {} tokens ({}) -> {} Jams", methods.len(), methods.join(","), jams.len());
+    Ok(jams)
+}
+
+fn username_arg(username: &str) -> Result<&str, CoreError> {
+    let u = username.trim();
+    (!u.is_empty() && u.len() <= 128 && !u.chars().any(char::is_control))
+        .then_some(u)
+        .ok_or_else(|| CoreError::other("invalid username"))
+}
+
+async fn approval(session: &Session, action: &str, body: Value) -> Result<(), CoreError> {
+    let path = format!("/social-connect/v2/sessions/approval_request/{action}");
+    request_with(session, Method::POST, &path, Some(body), BARE_ONCE).await?;
+    Ok(())
+}
+
+/// Host: let a pending guest in.
+pub async fn accept_request(session: &Session, username: &str) -> Result<(), CoreError> {
+    let username = username_arg(username)?;
+    let device = device(session)?;
+    approval(session, "accept", json!({"username": username, "local_device_id": device})).await
+}
+
+pub async fn reject_request(session: &Session, username: &str) -> Result<(), CoreError> {
+    let username = username_arg(username)?;
+    approval(session, "reject", json!({"username": username})).await
+}
+
+pub async fn reject_all_requests(session: &Session) -> Result<(), CoreError> {
+    approval(session, "reject_all", json!({})).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,6 +934,8 @@ mod tests {
         assert_eq!(redact("/social-connect/v2/sessions/join/AbC?local_device_id=d"), "/social-connect/v2/sessions/join/<token>");
         assert_eq!(redact("/social-connect/v2/sessions/info/AbC"), "/social-connect/v2/sessions/info/<token>");
         assert_eq!(redact("/social-connect/v3/sessions/join"), "/social-connect/v3/sessions/join");
+        assert_eq!(redact("/social-connect/v2/devices/abc/jam_status"), "/social-connect/v2/devices/<device>/jam_status");
+        assert_eq!(redact("/social-connect/v2/devices/set_broadcast_status?interaction_id=x"), "/social-connect/v2/devices/set_broadcast_status");
     }
 
     /// Trimmed from a live GET sessions/current (other project's capture, 2026-10), ids invented.
@@ -509,5 +982,117 @@ mod tests {
         body["command"]["logging_params"]["device_identifier"] = json!("d");
         assert_eq!(body["command"]["endpoint"], "skip_next");
         assert_eq!(body["command"]["logging_params"]["device_identifier"], "d");
+    }
+
+    /// Shapes from the APK models + live jam_status / token/resolve (2026-12), values invented.
+    #[test]
+    fn parses_jam_status() {
+        let v = json!({
+            "device_broadcast_status": {"timestamp": "1", "broadcast_status": "BROADCAST_ON", "device_id": "d1",
+                "device_name": "Fastify (Pixel)", "device_type": "SMARTPHONE",
+                "output_device_info": {"device_name": "x"}, "mdns_token": {"token": "m1"},
+                "social_radar_token": {"token": "r1"}, "link_token": {"token": "l1"}},
+            "session": {"session_id": "s1", "join_session_token": "t", "session_owner_id": "u1",
+                "session_members": [{"id": "u1", "display_name": "Me", "is_current_user": true}],
+                "is_session_owner": true, "wifi_broadcast": true, "initialSessionType": "IN_PERSON",
+                "host_device_info": {"device_id": "d1", "device_name": "Phone", "device_type": "SMARTPHONE", "is_group": false}},
+            "active_join_request": null,
+            "request_queue": {"pending_requests": [
+                {"requester_username": "guest", "playback_control": "CONTROL", "join_type": "discovered_device", "request_type": "JOIN"},
+                {"playback_control": "CONTROL"}]},
+            "device_broadcast_statuses": []
+        });
+        let st = parse_status(&v);
+        assert_eq!(st.broadcast.status, JamBroadcastStatus::On);
+        assert_eq!((st.broadcast.mdns_token.as_str(), st.broadcast.social_radar_token.as_str(), st.broadcast.link_token.as_str()), ("m1", "r1", "l1"));
+        assert_eq!(st.broadcast.device_name, "Fastify (Pixel)");
+        assert_eq!(st.join_requests.len(), 1, "no username: dropped");
+        assert_eq!(st.join_requests[0].username, "guest");
+        assert_eq!(st.join_requests[0].join_type, "discovered_device");
+        assert!(!st.waiting_for_approval);
+        let jam = st.session.unwrap();
+        assert!(jam.is_host);
+        assert_eq!(jam.host_device_name, "Phone");
+    }
+
+    /// Unknown device (live): only a link token, UNAVAILABLE.
+    #[test]
+    fn parses_minimal_jam_status() {
+        let st = parse_status(&json!({"device_broadcast_status": {"broadcast_status": "BROADCAST_UNAVAILABLE",
+            "link_token": {"token": "l"}}, "active_join_request": {"join_token": "x"}}));
+        assert_eq!(st.broadcast.status, JamBroadcastStatus::Unavailable);
+        assert_eq!(st.broadcast.link_token, "l");
+        assert!(st.broadcast.mdns_token.is_empty() && st.session.is_none() && st.join_requests.is_empty());
+        assert!(st.waiting_for_approval);
+        let empty = parse_status(&json!({}));
+        assert_eq!(empty.broadcast.status, JamBroadcastStatus::Unknown);
+        assert_eq!(parse_status(&json!({"device_broadcast_status": {"broadcast_status": "SOMETHING_NEW"}})).broadcast.status, JamBroadcastStatus::Unknown);
+    }
+
+    #[test]
+    fn parses_resolved_jams() {
+        let v = json!({"resolved_jams": [
+            {"available_jam": {"join_token": {"token": "jt1"},
+                "available_members": [{"username": "g", "display_name": "Guest", "is_host": false, "is_anonymous": false},
+                    {"username": "h", "display_name": "Host", "is_host": true}, {"username": "anon", "is_anonymous": true}],
+                "playback_device_info": {"device_id": "dev", "device_name": "Kitchen", "device_type": "SPEAKER", "is_group": false},
+                "capabilities": {"block_host": false}},
+             "visibility": {"nudge": true, "persistent_surface": false, "invite_notification": true},
+             "resolved_token": [{"discovery_method": "MDNS", "token": "m1"}],
+             "join_options": [{"playback_control": "CONTROL", "host_approval": {"required": true}, "listen_mode": {"available": false}},
+                 {"playback_control": "LISTEN_AND_CONTROL", "listen_mode": {"available": true}}],
+             "correlation_id": "c"},
+            {"available_jam": {}, "visibility": {}},
+            {"available_jam": {"join_token": "jt2"}}
+        ]});
+        let jams = parse_resolved(&v);
+        assert_eq!(jams.len(), 2, "no join token: skipped");
+        let j = &jams[0];
+        assert_eq!(j.join_token, "jt1");
+        assert_eq!(j.host_name, "Host");
+        assert_eq!(j.member_names, ["Guest", "Host", "anon"]);
+        assert_eq!((j.device_id.as_str(), j.device_name.as_str(), j.device_type.as_str()), ("dev", "Kitchen", "SPEAKER"));
+        assert_eq!(j.matched_tokens, [JamToken { discovery_method: "MDNS".into(), token: "m1".into() }]);
+        assert!(j.needs_host_approval && j.nudge && j.invite_notification);
+        assert_eq!(j.join_options.len(), 2);
+        assert!(j.join_options[1].listen_mode_available && !j.join_options[1].host_approval_required);
+        let bare = &jams[1];
+        assert_eq!(bare.join_token, "jt2");
+        assert!(bare.host_name.is_empty() && bare.member_names.is_empty() && !bare.needs_host_approval);
+        assert!(parse_resolved(&json!({})).is_empty());
+        assert!(parse_resolved(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn classifies_social_pushes() {
+        let b = json!({"deviceBroadcastStatus": {"broadcastStatus": "BROADCAST_OFF", "deviceId": "me", "mdnsToken": {"token": "m"}}});
+        for uri in ["hm://social-connect/v2/broadcast_status_update", "social-connect/v1/broadcast_status_update/"] {
+            match social_push(uri, &b, "me") {
+                SocialPush::Broadcast(x) => assert_eq!((x.status, x.mdns_token.as_str()), (JamBroadcastStatus::Off, "m")),
+                _ => panic!("{uri}"),
+            }
+        }
+        let list = json!({"deviceBroadcastStatuses": [{"deviceId": "other", "broadcastStatus": "BROADCAST_OFF"},
+            {"deviceId": "me", "broadcastStatus": "BROADCAST_ON"}]});
+        assert!(matches!(social_push("hm://social-connect/v2/broadcast_status_update", &list, "me"),
+            SocialPush::Broadcast(JamBroadcast { status: JamBroadcastStatus::On, .. })));
+        let j = json!({"request_status": "PENDING", "request_queue": {"pending_requests": [{"requester_username": "g"}]}});
+        match social_push("hm://social-connect/v2/join_request_updates?x=1", &j, "me") {
+            SocialPush::JoinRequests { status, requests } => assert_eq!((status.as_str(), requests.len()), ("PENDING", 1)),
+            _ => panic!(),
+        }
+        assert!(matches!(social_push("hm://social-connect/v2/session_update", &Value::Null, "me"), SocialPush::SessionUpdate));
+        assert!(matches!(social_push("hm://social-connect/v2/upsell_messages", &Value::Null, "me"),
+            SocialPush::Other(p) if p == "social-connect/v2/upsell_messages"));
+    }
+
+    #[test]
+    fn token_validation() {
+        let t = |m: &str, t: &str| JamToken { discovery_method: m.into(), token: t.into() };
+        assert!(valid_token(&t("SOCIAL_RADAR_NEARBY", "abc")));
+        assert!(!valid_token(&t("mdns", "abc")));
+        assert!(!valid_token(&t("MDNS", "")));
+        assert!(!valid_token(&t("MDNS", "a\nb")));
+        assert_eq!(JamJoinType::DiscoveredDevice.as_str(), "discovered_device");
     }
 }

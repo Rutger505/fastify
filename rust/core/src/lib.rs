@@ -46,7 +46,10 @@ pub use connect::{
     RemoteTrack,
 };
 pub use error::CoreError;
-pub use jam::{JamInfo, JamMember, JamPreview};
+pub use jam::{
+    JamBroadcast, JamBroadcastStatus, JamInfo, JamJoinOption, JamJoinOutcome, JamJoinRequest, JamJoinType, JamMember,
+    JamPreview, JamSocialEvent, JamSocialKind, JamStatus, JamToken, NearbyJam,
+};
 pub use normalisation::{NormalisationData, NormalisationGain, NormalisationLevel, is_album_context, normalisation_gain};
 
 /// A Jam push: read the Jam again. reason: Spotify's (YOU_WERE_KICKED, SESSION_DELETED, ...).
@@ -317,6 +320,60 @@ impl FastifyCore {
             Ok(JamEvent { version, reason })
         })
         .await
+    }
+
+    /// Long-poll the other social-connect pushes (broadcast status, join requests): returns once
+    /// the revision is past `after_version` or after ~25 s, with the latest of each kind.
+    pub async fn jam_social_watch(self: Arc<Self>, after_version: u64) -> Result<JamSocialEvent, CoreError> {
+        let this = self.clone();
+        self.spawn_abortable(async move {
+            let session = this.session_waiting().await?;
+            this.connect.ensure(&session);
+            Ok(this.connect.wait_jam_social(after_version, Duration::from_secs(25)).await)
+        })
+        .await
+    }
+
+    /// Broadcast ("Auto-invite people nearby") state + discovery tokens, join requests and
+    /// session of a device; device_id "" = this one.
+    pub async fn jam_status(self: Arc<Self>, device_id: String) -> Result<JamStatus, CoreError> {
+        self.with_jam(move |s| async move { jam::status(&s, &device_id).await }).await
+    }
+
+    /// Turn "Auto-invite people nearby" on/off for this device (host).
+    pub async fn jam_set_broadcast(self: Arc<Self>, enabled: bool) -> Result<(), CoreError> {
+        let name = self.connect.device_name();
+        self.with_jam(move |s| async move { jam::set_broadcast(&s, enabled, &name).await }).await
+    }
+
+    /// Jams behind discovered tokens (mDNS, Bluetooth, Connect device ids). Empty: no request.
+    pub async fn jam_resolve(self: Arc<Self>, tokens: Vec<JamToken>) -> Result<Vec<NearbyJam>, CoreError> {
+        self.with_jam(move |s| async move { jam::resolve(&s, &tokens).await }).await
+    }
+
+    /// Join with how the Jam was found; host_approval (NearbyJam.needs_host_approval) sends a
+    /// join request instead -> WaitingForApproval.
+    pub async fn jam_join_as(
+        self: Arc<Self>,
+        invite: String,
+        listen_here: bool,
+        join_type: JamJoinType,
+        host_approval: bool,
+    ) -> Result<JamJoinOutcome, CoreError> {
+        self.with_jam(move |s| async move { jam::join_as(&s, &invite, listen_here, join_type, host_approval).await }).await
+    }
+
+    /// Host: accept / reject a pending join request (JamJoinRequest.username).
+    pub async fn jam_accept_join_request(self: Arc<Self>, username: String) -> Result<(), CoreError> {
+        self.with_jam(move |s| async move { jam::accept_request(&s, &username).await }).await
+    }
+
+    pub async fn jam_reject_join_request(self: Arc<Self>, username: String) -> Result<(), CoreError> {
+        self.with_jam(move |s| async move { jam::reject_request(&s, &username).await }).await
+    }
+
+    pub async fn jam_reject_all_join_requests(self: Arc<Self>) -> Result<(), CoreError> {
+        self.with_jam(|s| async move { jam::reject_all_requests(&s).await }).await
     }
 
     /// Host a Jam on this Connect device (Premium only).
