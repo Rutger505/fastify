@@ -15,6 +15,8 @@ import com.rutger.fastify.data.Unplayable
 import com.rutger.fastify.data.PlayHistory
 import com.rutger.fastify.data.SearchHistory
 import com.rutger.fastify.data.ShazamHistory
+import com.rutger.fastify.playback.CastConnector
+import com.rutger.fastify.playback.CastScanner
 import com.rutger.fastify.playback.ConnectRemote
 import com.rutger.fastify.playback.JamController
 import com.rutger.fastify.playback.BleSocialRadar
@@ -80,6 +82,8 @@ class AppContainer(val app: Application) {
     val nearbyJams: NearbyJamScanner by lazy {
         NearbyJamScanner(app, scope, { core }, { http }, jamSettings, foreground, auth.loggedIn, remote.state, jam.state)
     }
+    val cast: CastScanner by lazy { CastScanner(app, scope, foreground, auth.loggedIn) }
+    val castConnector: CastConnector by lazy { CastConnector(scope, { core }, remote) { player } }
     val jamHost: JamNearbyHost by lazy { JamNearbyHost(app, scope, { core }, jam, jamSettings) }
     val socialRadar: BleSocialRadar by lazy {
         BleSocialRadar(app, scope, jamSettings, foreground, auth.loggedIn, jam.state, jamHost.state, nearbyJams)
