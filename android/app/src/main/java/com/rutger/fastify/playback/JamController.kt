@@ -9,6 +9,7 @@ import com.rutger.fastify.core.NearbyJam
 import com.rutger.fastify.core.RemoteCommand
 import com.rutger.fastify.core.UserProfile
 import com.rutger.fastify.diag.AppLog
+import com.rutger.fastify.data.ErrorAutoDismiss
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
@@ -55,6 +56,7 @@ data class QueueAdder(val name: String, val imageUrl: String?, val isYou: Boolea
 class JamController(private val scope: CoroutineScope, private val core: () -> FastifyCore, private val http: () -> OkHttpClient) {
     private val _state = MutableStateFlow(JamUiState())
     val state: StateFlow<JamUiState> = _state
+    private val errorDismiss = ErrorAutoDismiss(scope, _state, TAG, { it.error }) { it.copy(error = null) }
 
     private val _sheet = MutableStateFlow(false)
     /** Jam sheet shown (opened from the player, a deep link or a share). */
@@ -184,6 +186,7 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
                     if (e is CancellationException) throw e
                     AppLog.w(TAG, "invite preview failed (${inviteKind(invite)})", e)
                     _state.value = _state.value.copy(error = describe(e))
+                    errorDismiss.arm()
                 }
         }
     }
@@ -222,6 +225,7 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
                 if (e is CancellationException) throw e
                 AppLog.w(TAG, "join nearby Jam failed", e)
                 _state.value = _state.value.copy(busy = false, error = "join Jam: ${describe(e)}")
+                errorDismiss.arm()
             }
         }
     }
@@ -241,6 +245,7 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
                 if (System.currentTimeMillis() > until) {
                     AppLog.i(TAG, "no answer to the join request in ${APPROVAL_TIMEOUT_MS / 60_000} min, stopped waiting")
                     _state.value = _state.value.copy(waitingFor = null, error = "The host didn't answer the join request")
+                    errorDismiss.arm()
                     break
                 }
                 delay(APPROVAL_POLL_MS)
@@ -274,6 +279,7 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
             !status.waitingForApproval -> {
                 AppLog.i(TAG, "join request to $host no longer pending (rejected or cancelled)")
                 _state.value = _state.value.copy(waitingFor = null, error = "$host didn't accept the join request")
+                errorDismiss.arm()
                 _notices.tryEmit("$host didn't let you join the Jam")
             }
             else -> AppLog.d(TAG, "join request to $host still pending")
@@ -289,7 +295,10 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
     }
 
     /** Errors from outside the controller (QR scanner) shown in the sheet. */
-    fun showError(message: String) { _state.value = _state.value.copy(error = message) }
+    fun showError(message: String) {
+        _state.value = _state.value.copy(error = message)
+        errorDismiss.arm()
+    }
 
     fun join(invite: String, listenHere: Boolean) = run("join Jam") {
         core().jamJoin(resolveInvite(invite), listenHere).also { endedId = null } // rejoining after a kick is allowed
@@ -378,6 +387,7 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
                 if (e is CancellationException) throw e
                 AppLog.w(TAG, "$label failed", e, repeated = quiet)
                 _state.value = _state.value.copy(busy = false, loaded = true, error = if (quiet && !_sheet.value) null else "$label: ${describe(e)}")
+                errorDismiss.arm()
             }
         }
     }

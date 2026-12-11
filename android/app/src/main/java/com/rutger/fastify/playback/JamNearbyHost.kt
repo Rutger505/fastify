@@ -11,6 +11,7 @@ import com.rutger.fastify.core.JamJoinRequest
 import com.rutger.fastify.core.JamSocialKind
 import com.rutger.fastify.data.JamSettings
 import com.rutger.fastify.diag.AppLog
+import com.rutger.fastify.data.ErrorAutoDismiss
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +50,7 @@ class JamNearbyHost(
 ) {
     private val _state = MutableStateFlow(JamHostUiState())
     val state: StateFlow<JamHostUiState> = _state
+    private val errorDismiss = ErrorAutoDismiss(scope, _state, TAG, { it.error }) { it.copy(error = null) }
 
     private val _banner = MutableStateFlow<JamJoinRequest?>(null)
     /** Newest join request to show as an in-app banner; [dismissBanner] hides it. */
@@ -147,6 +149,7 @@ class JamNearbyHost(
         } catch (e: Exception) {
             AppLog.w(TAG, "set broadcast ${if (on) "on" else "off"} failed", e)
             _state.value = _state.value.copy(busy = false, error = "Auto-invite: ${describe(e)}")
+            errorDismiss.arm()
         }
     }
 
@@ -162,6 +165,7 @@ class JamNearbyHost(
     } catch (e: Exception) {
         AppLog.w(TAG, "Jam status failed", e)
         _state.value = _state.value.copy(error = "Jam status: ${describe(e)}")
+        errorDismiss.arm()
         null
     }
 
@@ -203,6 +207,7 @@ class JamNearbyHost(
             } catch (e: Exception) {
                 AppLog.w(TAG, "$label failed", e)
                 _state.value = _state.value.copy(busy = false, error = "${label.replaceFirstChar { it.uppercase() }}: ${describe(e)}")
+                errorDismiss.arm()
             }
         }
     }
@@ -226,6 +231,7 @@ class JamNearbyHost(
         if (!NearbyJamScanner.localNetworkGranted(context)) {
             AppLog.w(TAG, "not publishing the Jam on the Wi-Fi: no local network permission")
             _state.value = _state.value.copy(error = "Wi-Fi invite needs the Nearby devices permission")
+            errorDismiss.arm()
             return
         }
         val info = NsdServiceInfo().apply {
@@ -240,6 +246,7 @@ class JamNearbyHost(
             override fun onRegistrationFailed(info: NsdServiceInfo, errorCode: Int) {
                 AppLog.w(TAG, "publishing the Jam on the Wi-Fi failed: NSD error $errorCode")
                 _state.value = _state.value.copy(error = "Wi-Fi invite: NSD error $errorCode")
+                errorDismiss.arm()
             }
             override fun onServiceUnregistered(info: NsdServiceInfo) { AppLog.d(TAG, "mDNS service unregistered") }
             override fun onUnregistrationFailed(info: NsdServiceInfo, errorCode: Int) { AppLog.d(TAG, "mDNS unregister failed: NSD error $errorCode") }
@@ -249,6 +256,7 @@ class JamNearbyHost(
             .onFailure {
                 AppLog.w(TAG, "publishing the Jam on the Wi-Fi not started", it)
                 _state.value = _state.value.copy(error = "Wi-Fi invite: ${describe(it)}")
+                errorDismiss.arm()
             }
     }
 

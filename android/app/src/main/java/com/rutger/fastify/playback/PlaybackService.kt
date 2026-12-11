@@ -323,7 +323,7 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            // The skip notice stays for the track we skipped to, until the next change.
+            // The skip notice stays for the track we skipped to, until the next change (max ERROR_DISMISS_MS).
             if (skippingUnplayable) skippingUnplayable = false else container.unplayable.reportSkip(null)
             mediaItem?.let { item ->
                 container.scope.launch(Dispatchers.IO) { container.history.record(item.toTrack()) }

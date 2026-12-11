@@ -71,7 +71,7 @@ fun LoginScreen(onLoggedIn: () -> Unit) {
                     }
                 }) { Text("Log in with Spotify") }
             }
-            error?.let {
+            rememberAutoDismiss(error)?.let {
                 Spacer(Modifier.height(16.dp))
                 com.rutger.fastify.ui.screens.ErrorCard("Login failed", it)
             }

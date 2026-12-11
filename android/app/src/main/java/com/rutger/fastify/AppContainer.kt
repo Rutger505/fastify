@@ -68,7 +68,7 @@ class AppContainer(val app: Application) {
     val contextHistory by lazy { ContextHistory(File(app.filesDir, "played_contexts.json"), scope) }
     val queueStore by lazy { QueueStore(File(app.filesDir, "queue.json")) }
     val shuffle by lazy { ShuffleStore(app.getSharedPreferences("shuffle", android.content.Context.MODE_PRIVATE)) }
-    val unplayable by lazy { Unplayable(app.getSharedPreferences("unplayable", android.content.Context.MODE_PRIVATE)) }
+    val unplayable by lazy { Unplayable(app.getSharedPreferences("unplayable", android.content.Context.MODE_PRIVATE), scope) }
     val streams by lazy { StreamPool(unplayable, normalisation) { core } }
     val normalisation by lazy { Normalisation(NormalisationSettings(app)) }
     val prefetcher by lazy { Prefetcher(scope, unplayable) { core } }
