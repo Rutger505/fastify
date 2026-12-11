@@ -45,7 +45,7 @@ import com.rutger.fastify.core.AudioCacheStats
 import com.rutger.fastify.core.NormalisationLevel
 import com.rutger.fastify.data.AudioCacheSettings
 import com.rutger.fastify.diag.AppLog
-import com.rutger.fastify.ui.ErrorAutoDismiss
+import com.rutger.fastify.data.ErrorAutoDismiss
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay

@@ -53,8 +53,8 @@ import com.rutger.fastify.core.CollabMember
 import com.rutger.fastify.core.PlaylistCollab
 import com.rutger.fastify.data.LibraryRepository
 import com.rutger.fastify.diag.AppLog
-import com.rutger.fastify.ui.ERROR_DISMISS_MS
-import com.rutger.fastify.ui.ErrorAutoDismiss
+import com.rutger.fastify.data.ERROR_DISMISS_MS
+import com.rutger.fastify.data.ErrorAutoDismiss
 import com.rutger.fastify.ui.theme.Green
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow

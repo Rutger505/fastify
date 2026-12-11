@@ -11,7 +11,7 @@ import com.rutger.fastify.core.JamJoinRequest
 import com.rutger.fastify.core.JamSocialKind
 import com.rutger.fastify.data.JamSettings
 import com.rutger.fastify.diag.AppLog
-import com.rutger.fastify.ui.ErrorAutoDismiss
+import com.rutger.fastify.data.ErrorAutoDismiss
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers

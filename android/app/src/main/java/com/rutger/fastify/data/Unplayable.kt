@@ -3,8 +3,6 @@ package com.rutger.fastify.data
 import android.content.SharedPreferences
 import com.rutger.fastify.core.CoreException
 import com.rutger.fastify.diag.AppLog
-import com.rutger.fastify.ui.ERROR_DISMISS_MS
-import com.rutger.fastify.ui.TransientError
 import java.io.FileNotFoundException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow

@@ -9,7 +9,7 @@ import com.rutger.fastify.core.NearbyJam
 import com.rutger.fastify.core.RemoteCommand
 import com.rutger.fastify.core.UserProfile
 import com.rutger.fastify.diag.AppLog
-import com.rutger.fastify.ui.ErrorAutoDismiss
+import com.rutger.fastify.data.ErrorAutoDismiss
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException

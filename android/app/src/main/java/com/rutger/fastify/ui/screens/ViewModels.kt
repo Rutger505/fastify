@@ -11,8 +11,8 @@ import com.rutger.fastify.data.LibraryRepository
 import com.rutger.fastify.data.Loadable
 import com.rutger.fastify.data.SearchResults
 import com.rutger.fastify.data.Track
-import com.rutger.fastify.ui.ERROR_DISMISS_MS
-import com.rutger.fastify.ui.TransientError
+import com.rutger.fastify.data.ERROR_DISMISS_MS
+import com.rutger.fastify.data.TransientError
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job

@@ -8,8 +8,8 @@ import com.rutger.fastify.core.RemoteTrack
 import com.rutger.fastify.data.Track
 import com.rutger.fastify.data.toTrack
 import com.rutger.fastify.diag.AppLog
-import com.rutger.fastify.ui.DismissTimer
-import com.rutger.fastify.ui.ERROR_DISMISS_MS
+import com.rutger.fastify.data.DismissTimer
+import com.rutger.fastify.data.ERROR_DISMISS_MS
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
