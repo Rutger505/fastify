@@ -435,6 +435,20 @@ class ConnectRemote(private val core: () -> FastifyCore, private val local: () -
         }
     }
 
+    /**
+     * A switch that can't start a transfer yet (Chromecast still launching Spotify): shows it to
+     * [name] under the placeholder [key] until [transfer] replaces it or [endPendingSwitch].
+     */
+    fun beginPendingSwitch(key: String, name: String) {
+        AppLog.d(TAG, "pending switch to $name")
+        _switching.value = Switch(key, name)
+    }
+
+    /** Ends the pending switch [key], unless something else replaced it already. */
+    fun endPendingSwitch(key: String) {
+        if (_switching.value?.to == key) endSwitch()
+    }
+
     private fun endSwitch() {
         val sw = _switching.value ?: return
         AppLog.i(TAG, "switch to ${sw.name} done")

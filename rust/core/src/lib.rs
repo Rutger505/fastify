@@ -5,6 +5,7 @@
 
 mod applog;
 mod audio_cache;
+mod cast;
 mod catalog;
 mod collab;
 mod connect;
@@ -458,6 +459,33 @@ impl FastifyCore {
             })
             .await
             .map_err(CoreError::other)?
+    }
+
+    /// Start Spotify on the Chromecast at host:port (mDNS `_googlecast._tcp`, TXT `fn` = name,
+    /// `md` "Google Cast Group" = group) and log it in. Returns its Connect device id; it then
+    /// shows up in the Connect cluster like any other device.
+    pub async fn cast_connect(
+        self: Arc<Self>,
+        host: String,
+        port: u16,
+        name: String,
+        is_group: bool,
+    ) -> Result<String, CoreError> {
+        self.with_session(move |s| async move { cast::connect(&s, &host, port, &name, is_group).await })
+            .await
+    }
+
+    /// Probe only: the Cast device-auth token step; the reply with the token redacted.
+    pub async fn debug_cast_device_auth(
+        self: Arc<Self>,
+        client_id: String,
+        device_id: String,
+    ) -> Result<String, CoreError> {
+        self.with_session(move |s| async move {
+            let t = cast::device_token(&s, &client_id, &device_id).await?;
+            Ok(t.redacted.to_string())
+        })
+        .await
     }
 
     /// This phone's Connect device id.

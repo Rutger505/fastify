@@ -23,6 +23,8 @@
 //!   fastify-probe <data-dir> jam status [device] | resolve <method> <token>... | broadcast on|off | accept|reject <username> | rejectall | socialwatch [secs]
 //!     (status: broadcast state + tokens, join requests, session; resolve: method MDNS|CONNECT|SOCIAL_RADAR_NEARBY|LINK|LISTENING_ACTIVITY;
 //!      broadcast/accept/reject change the real account: ask first)
+//!   fastify-probe <data-dir> cast <host> <port> <name> [group]  # start Spotify on a Chromecast + log it in -> Connect device id
+//!   fastify-probe <data-dir> device-auth <clientId> <deviceId>  # Cast token step only; reply with the token redacted
 //!   fastify-probe <data-dir> shazam <file.s16>  # raw 16 kHz mono s16le, e.g. ffmpeg -i x.mp3 -ss 60 -t 12 -ac 1 -ar 16000 -f s16le x.s16
 //!
 //! The OAuth redirect goes to 127.0.0.1:8898 on this machine. When logging in from another
@@ -140,6 +142,19 @@ async fn main() {
             };
             println!("{}", json.expect("json"));
         }
+        "cast" => {
+            // Start Spotify on a Chromecast and log it in (real device on this LAN only).
+            let port = args[4].parse().expect("port");
+            let group = args.get(6).is_some_and(|a| a == "group");
+            match core.clone().cast_connect(args[3].clone(), port, args[5].clone(), group).await {
+                Ok(id) => println!("Connect device id {id}"),
+                Err(e) => println!("ERR {e}"),
+            }
+        }
+        "device-auth" => match core.clone().debug_cast_device_auth(args[3].clone(), args[4].clone()).await {
+            Ok(j) => println!("{j}"),
+            Err(e) => println!("ERR {e}"),
+        },
         "files" => match core.clone().debug_track_files(args[3].clone()).await {
             Ok(lines) => for l in lines { println!("{l}") },
             Err(e) => println!("ERR {e}"),

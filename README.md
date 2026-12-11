@@ -109,6 +109,16 @@ can move playback anywhere, both ways.
   player) and cleared once the cluster names the target, on failure, or after 8 s.
 - Shuffle is per context (`ShuffleStore`): playing a playlist/album/artist starts in the mode it
   was last left in; page shuffle buttons only change that context.
+- Chromecast (`rust/core/src/cast.rs`, `cast_connect`): Cast devices aren't Connect devices
+  until a sender starts Spotify's receiver app (`CC32E753`) on them over CASTV2 (TLS, any cert,
+  port from mDNS `_googlecast._tcp`) and logs it in: `getInfo` -> `clientID`, token from spclient
+  POST `/device-auth/v1/refresh` (`{"clientId","deviceId"}`, text/plain), `addUser`. Device id
+  = md5 hex of the friendly name (TXT `fn`). `deviceAPI_isGroup` is always false, as in spotcast,
+  spotifast, spotatui. One retry on addUser 409 / `ERROR-CANNOT-LOAD`. Probe: `cast`, `device-auth`.
+  App: `CastScanner` browses `_googlecast._tcp` only while the device picker is open (local
+  network permission, multicast lock while browsing); "Cast devices" lists those not in the
+  cluster yet (name or md5(fn) match). Tap -> `CastConnector`: pending switch (`cast:<id>`),
+  `castConnect`, wait max 15 s for the device in the cluster, then `PlayerConnection.transferTo`.
 
 ## Jam
 
