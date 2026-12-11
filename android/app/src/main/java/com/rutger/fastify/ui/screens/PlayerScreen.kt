@@ -90,6 +90,7 @@ import com.rutger.fastify.playback.PlayerConnection
 import com.rutger.fastify.playback.PlayerUiState
 import com.rutger.fastify.ui.LocalNavigator
 import com.rutger.fastify.ui.theme.Green
+import com.rutger.fastify.ui.rememberAutoDismiss
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -461,7 +462,8 @@ fun PlayerScreen(onClose: () -> Unit) {
         }
         val waited = waitingSeconds(state.waitingSinceMs)
         if (waited != null) WaitingLabel(waited)
-        state.error?.let {
+        // Media3 player errors, skip notices, Connect failures: whatever the source, gone after ERROR_DISMISS_MS.
+        rememberAutoDismiss(state.error)?.let {
             androidx.compose.foundation.text.selection.SelectionContainer {
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }

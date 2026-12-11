@@ -34,6 +34,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.rutger.fastify.container
 import com.rutger.fastify.data.mergePlayed
 import com.rutger.fastify.ui.LocalNavigator
+import com.rutger.fastify.ui.rememberAutoDismiss
 import kotlinx.coroutines.launch
 
 private const val JUMP_BACK_IN = 6
@@ -54,6 +55,8 @@ fun HomeScreen() {
     val recentTracks by c.history.live.collectAsStateWithLifecycle()
     val localPlayed by c.contextHistory.items.collectAsStateWithLifecycle()
     val home = state.data
+    // Refresh failure over cached data: transient. Nothing loaded: stays.
+    val shownError = rememberAutoDismiss(state.error, enabled = home != null)
     var menu by remember { mutableStateOf<TrackMenu?>(null) }
     val jumpBackIn = remember(home?.played, localPlayed) {
         mergePlayed(home?.played.orEmpty(), localPlayed).take(JUMP_BACK_IN).map { it.collection }
@@ -81,7 +84,7 @@ fun HomeScreen() {
                 }
             }
             item(key = "h:update") { UpdateCard(c.updater) }
-            state.error?.let { err ->
+            shownError?.let { err ->
                 item(key = "h:error") {
                     ErrorCard(
                         if (home == null) "Couldn't load your library" else "Refresh failed, showing cached library",

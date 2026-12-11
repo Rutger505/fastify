@@ -11,6 +11,8 @@ import com.rutger.fastify.data.LibraryRepository
 import com.rutger.fastify.data.Loadable
 import com.rutger.fastify.data.SearchResults
 import com.rutger.fastify.data.Track
+import com.rutger.fastify.ui.ERROR_DISMISS_MS
+import com.rutger.fastify.ui.TransientError
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
@@ -75,8 +77,9 @@ class ArtistViewModel(private val repo: LibraryRepository, private val id: Strin
     private val pending = MutableStateFlow<Boolean?>(null)
     private var followJob: Job? = null
 
-    /** Last follow/unfollow failure ("Follow failed" title + error), cleared on the next attempt. */
-    val followError = MutableStateFlow<Pair<String, String>?>(null)
+    /** Last follow/unfollow failure ("Follow failed" title + error), cleared on the next attempt or after [ERROR_DISMISS_MS]. */
+    private val _followError = TransientError<Pair<String, String>>(viewModelScope, "Artist")
+    val followError: StateFlow<Pair<String, String>?> = _followError.value
 
     /** Pending change, else the followed id set, else the artist snapshot; null = unknown. */
     val followed: StateFlow<Boolean?> = combine(_state, repo.followedIds, pending) { s, ids, p ->
@@ -100,7 +103,7 @@ class ArtistViewModel(private val repo: LibraryRepository, private val id: Strin
             return
         }
         val target = !current
-        followError.value = null
+        _followError.clear()
         pending.value = target
         followJob = viewModelScope.launch {
             try {
@@ -109,7 +112,7 @@ class ArtistViewModel(private val repo: LibraryRepository, private val id: Strin
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 AppLog.d("Artist", "follow $id: rolled back to followed=$current")
-                followError.value = (if (target) "Follow failed" else "Unfollow failed") to describe(e)
+                _followError.show((if (target) "Follow failed" else "Unfollow failed") to describe(e))
             } finally {
                 pending.value = null
             }

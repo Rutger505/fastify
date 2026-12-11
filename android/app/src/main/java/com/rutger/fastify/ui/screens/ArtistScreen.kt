@@ -66,6 +66,7 @@ import com.rutger.fastify.data.ArtistPageData
 import com.rutger.fastify.data.Collection
 import com.rutger.fastify.diag.AppLog
 import com.rutger.fastify.ui.LocalNavigator
+import com.rutger.fastify.ui.rememberAutoDismiss
 
 /** Popular tracks shown at first, and how many more each "Show more" adds. */
 private const val POPULAR_STEP = 5
@@ -84,6 +85,8 @@ fun ArtistScreen(artistId: String) {
     var menu by remember { mutableStateOf<TrackMenu?>(null) }
     var popularShown by remember { mutableIntStateOf(POPULAR_STEP) }
     val artist = state.data
+    // Refresh failure over cached data: transient. Nothing loaded: stays.
+    val shownError = rememberAutoDismiss(state.error, enabled = artist != null)
     val followed by vm.followed.collectAsStateWithLifecycle()
     val followError by vm.followError.collectAsStateWithLifecycle()
     val liked by vm.liked.collectAsStateWithLifecycle()
@@ -128,7 +131,7 @@ fun ArtistScreen(artistId: String) {
                     )
                 }
             }
-            state.error?.let { err ->
+            shownError?.let { err ->
                 item { ErrorCard(if (artist == null) "Couldn't load artist" else "Refresh failed, showing cached artist", err, onRetry = vm::refresh) }
             }
             if (artist == null) {
