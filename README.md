@@ -252,6 +252,13 @@ The app updates itself from the CDN (`update/Updater.kt`), the way app stores do
 - Updates only install over the same signing key (`~/.local/share/android/debug.keystore` on the VM).
 - Debug builds only update when built with `FASTIFY_UPDATE_URL=<base url>`.
 
+Release notes: `scripts/release-notes` turns the `Merge <branch>: <description>` subjects on main
+since the previous `v<versionCode>` tag into notes (publish tags each release). Gradle bundles all of
+them as `assets/release-notes.json` (task `releaseNotes<Variant>`), publish copies the new version's
+into `version.json` (`notes`, optional). The app shows them on the Home update card before
+installing, in a dismissable "What's new" card after an update (every version since the last one
+seen, `release_notes_seen` in the `settings` prefs; nothing on a fresh install) and in Settings → About.
+
 `vergen` is pinned to 9.0.6 in `Cargo.lock`, because 9.1 breaks librespot-core 0.8's build script.
 
 ## Caveats

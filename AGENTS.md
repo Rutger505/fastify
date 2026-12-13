@@ -4,7 +4,7 @@ Cache-first Spotify client for Android: Kotlin/Compose app (`android/`) + libres
 
 ## Rules
 
-- **Merge to main**: no PRs, never commit on `main` itself: branch in a worktree `../fastify-<name>`, commit there, then in the main checkout `git pull --ff-only && git merge --no-ff <branch> && git push`.
+- **Merge to main**: no PRs, never commit on `main` itself: branch in a worktree `../fastify-<name>`, commit there, then in the main checkout `git pull --ff-only && git merge --no-ff <branch> && git push` with subject `Merge <branch>: <what changed, for users>` (`-m`): that text becomes the in-app release notes; merges without `: <description>` are left out.
 - **License GPL-3.0** (LICENSE); `rust/core/src/shazam/` is ported from SongRec (GPL-3.0).
 - **UI text English only.** Rutger's label examples may be Dutch ("Door Spotify samengesteld"): use the English equivalent ("Made for you").
 - **Errors**: show real errors in the UI (status, message), no polished copy.
@@ -24,7 +24,7 @@ Cache-first Spotify client for Android: Kotlin/Compose app (`android/`) + libres
 ## Release
 
 - `versionCode` = git commit count; version shown as `v<versionCode>`.
-- Commit + push first, then `android/scripts/publish`: uploads `fastify-<versionCode>.apk`, `fastify.apk`, then `version.json`, verifies each by sha256. Refuses dirty builds and non-newer versions. App auto-updates from `version.json` (README "Updates").
+- Commit + push first, then `android/scripts/publish` (from the main checkout; tags `v<versionCode>`, release notes = merge subjects since the previous tag): uploads `fastify-<versionCode>.apk`, `fastify.apk`, then `version.json`, verifies each by sha256. Refuses dirty builds and non-newer versions. App auto-updates from `version.json` (README "Updates").
 - **Never copy APKs to the CDN by hand**: the app wouldn't see the new version.
 - **Never upload debug APKs** (~85 MB) to the CDN: large uploads OOM the SeaweedFS VM. Test the updater locally: debug build with `FASTIFY_UPDATE_URL=http://10.0.2.2:<port>/` + `python3 -m http.server` on 127.0.0.1.
 - Signing key `~/.local/share/android/debug.keystore`: losing it breaks updates (reinstall needed).

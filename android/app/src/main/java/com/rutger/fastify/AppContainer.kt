@@ -29,6 +29,7 @@ import com.rutger.fastify.playback.QueueStore
 import com.rutger.fastify.playback.ShuffleStore
 import com.rutger.fastify.playback.ContextTitles
 import com.rutger.fastify.playback.StreamPool
+import com.rutger.fastify.update.ReleaseNotes
 import com.rutger.fastify.update.Updater
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -93,6 +94,7 @@ class AppContainer(val app: Application) {
     /** MainActivity is started (visible). */
     val foreground = MutableStateFlow(false)
     val updater by lazy { Updater(app, scope, { http }, foreground) }
+    val releaseNotes by lazy { ReleaseNotes(app, scope) }
 
     private val sessionPrefs by lazy { app.getSharedPreferences("session", android.content.Context.MODE_PRIVATE) }
     private val _username by lazy { MutableStateFlow(sessionPrefs.getString("username", null)) }

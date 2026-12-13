@@ -57,6 +57,7 @@ import com.rutger.fastify.container
 import com.rutger.fastify.data.Collection
 import com.rutger.fastify.ui.screens.ArtistScreen
 import com.rutger.fastify.ui.screens.CollectionScreen
+import com.rutger.fastify.ui.screens.AboutScreen
 import com.rutger.fastify.ui.screens.DiagnosticsScreen
 import com.rutger.fastify.ui.screens.HistoryScreen
 import com.rutger.fastify.ui.screens.LibraryScreen
@@ -255,7 +256,10 @@ fun FastifyNavHost() {
             ) {
                 composable("home") { HomeScreen() }
                 composable("diagnostics") { DiagnosticsScreen(onBack = { nav.popBackStack() }) }
-                composable("settings") { SettingsScreen(onBack = { nav.popBackStack() }, onDiagnostics = { nav.navigate("diagnostics") }) }
+                composable("settings") {
+                    SettingsScreen(onBack = { nav.popBackStack() }, onDiagnostics = { nav.navigate("diagnostics") }, onAbout = { nav.navigate("about") })
+                }
+                composable("about") { AboutScreen(onBack = { nav.popBackStack() }) }
                 composable("search") { SearchScreen() }
                 composable("shazam") { ShazamScreen(shazam) }
                 composable("new") { NewReleasesScreen() }

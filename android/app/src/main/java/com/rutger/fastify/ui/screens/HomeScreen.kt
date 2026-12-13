@@ -84,6 +84,7 @@ fun HomeScreen() {
                 }
             }
             item(key = "h:update") { UpdateCard(c.updater) }
+            item(key = "h:whatsnew") { WhatsNewCard(c.releaseNotes) }
             shownError?.let { err ->
                 item(key = "h:error") {
                     ErrorCard(
