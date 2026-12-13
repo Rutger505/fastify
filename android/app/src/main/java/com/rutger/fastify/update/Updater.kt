@@ -237,8 +237,9 @@ class Updater(
         }
         val sha = digest.digest().joinToString("") { "%02x".format(it) }
         if (sha != r.sha256.lowercase()) {
+            val bytes = part.length()
             part.delete()
-            error("sha256 mismatch: got $sha, expected ${r.sha256} (${part.length()} bytes)")
+            error("sha256 mismatch: got $sha, expected ${r.sha256} ($bytes bytes)")
         }
         if (!part.renameTo(target)) error("rename ${part.name} failed")
         return target
