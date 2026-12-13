@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Release notes from git, as JSON: {"versions": [{"versionCode": N, "notes": ["…"]}, …]}, newest first.
+#
+#   scripts/release-notes [rev]     default: HEAD
+#
+# A release is a tag v<versionCode> (scripts/publish tags it after uploading). Its notes are the
+# subjects of the merges on main (--first-parent) since the previous release tag. Commits after the
+# newest tag form the release being built: v<commit count of rev>. The oldest release (or the first
+# one, before any tag exists) gets the last $BASE merges.
+#
+# Subjects are "Merge <branch>: <description>" (AGENTS.md): only the description is kept, merges
+# without one ("Merge liked-home", "Merge branch 'x'") are dropped, and so are issue refs "(closes #n)".
+# Used by Gradle (bundled as assets/release-notes.json) and scripts/publish (notes in version.json).
+set -euo pipefail
+
+REV="${1:-HEAD}"
+BASE=20
+
+notes() { # git-log range args…
+  git log --first-parent --merges --format=%s "$@" |
+    sed -n 's/^Merge [^:]*: *\(.\)/\u\1/p' |
+    sed -E 's/ *\((closes |fixes )?#[0-9]+\)//g' |
+    jq -R . | jq -s .
+}
+
+head_code="$(git rev-list --count "$REV")"
+mapfile -t tags < <(git tag -l 'v[0-9]*' --merged "$REV" | grep -E '^v[0-9]+$' | sort -t v -k2 -nr)
+
+# Release points, newest first: "<versionCode> <rev>".
+points=()
+if [ "${#tags[@]}" -eq 0 ] || [ "${tags[0]}" != "v$head_code" ]; then points+=("$head_code $REV"); fi
+for t in "${tags[@]}"; do points+=("${t#v} $t"); done
+
+{
+  for i in "${!points[@]}"; do
+    read -r code rev <<<"${points[$i]}"
+    next=$((i + 1))
+    if [ "$next" -lt "${#points[@]}" ]; then
+      read -r _ prev <<<"${points[$next]}"
+      n="$(notes "$prev..$rev")"
+    else
+      n="$(notes -n "$BASE" "$rev")"
+    fi
+    jq -n --argjson code "$code" --argjson notes "$n" '{versionCode: $code, notes: $notes}'
+  done
+} | jq -s '{versions: .}'

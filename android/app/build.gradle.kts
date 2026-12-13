@@ -84,7 +84,37 @@ abstract class CargoBuildTask : DefaultTask() {
     }
 }
 
+/**
+ * Bundles scripts/release-notes' JSON (every release's notes, newest first) as assets/release-notes.json:
+ * the What's new card, Settings → About and scripts/publish (notes in version.json) read it.
+ */
+abstract class ReleaseNotesTask : DefaultTask() {
+    @get:Inject abstract val execOps: ExecOperations
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val script: RegularFileProperty
+    @get:Internal abstract val repoDir: DirectoryProperty
+    /** HEAD + release tags: the notes only change with these, so this keeps the task up to date correctly. */
+    @get:Input abstract val gitState: Property<String>
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val out = outputDir.get().file("release-notes.json").asFile
+        out.parentFile.mkdirs()
+        out.outputStream().use { stream ->
+            execOps.exec {
+                workingDir = repoDir.get().asFile
+                commandLine("bash", script.get().asFile.absolutePath)
+                standardOutput = stream
+            }
+        }
+        logger.lifecycle("release notes: ${out.length()} bytes for ${gitState.get().lineSequence().first()}")
+    }
+}
+
 val rustRoot = rootProject.layout.projectDirectory.dir("../rust")
+
+val releaseGitState = providers.exec { commandLine("git", "rev-parse", "HEAD") }.standardOutput.asText
+    .zip(providers.exec { commandLine("git", "tag", "-l", "v*") }.standardOutput.asText) { head, tags -> head + tags }
 
 androidComponents {
     onVariants { variant: ApplicationVariant ->
@@ -102,6 +132,13 @@ androidComponents {
         }
         variant.sources.jniLibs?.addGeneratedSourceDirectory(cargo, CargoBuildTask::jniLibsDir)
         variant.sources.kotlin?.addGeneratedSourceDirectory(cargo, CargoBuildTask::kotlinDir)
+        // One task per variant: addGeneratedSourceDirectory points its outputDir at a variant dir.
+        val notes = tasks.register<ReleaseNotesTask>("releaseNotes$name") {
+            script.set(rootProject.layout.projectDirectory.file("scripts/release-notes"))
+            repoDir.set(rootProject.layout.projectDirectory)
+            gitState.set(releaseGitState)
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(notes, ReleaseNotesTask::outputDir)
     }
 }
 

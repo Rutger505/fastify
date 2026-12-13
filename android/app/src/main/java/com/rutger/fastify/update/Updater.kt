@@ -30,9 +30,16 @@ import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
-/** CDN manifest written by android/scripts/publish next to the APK. */
+/** CDN manifest written by android/scripts/publish next to the APK. [notes]: absent in version.json files before release notes. */
 @Serializable
-data class Release(val versionCode: Int, val versionName: String, val apk: String, val sha256: String, val size: Long)
+data class Release(
+    val versionCode: Int,
+    val versionName: String,
+    val apk: String,
+    val sha256: String,
+    val size: Long,
+    val notes: List<String> = emptyList(),
+)
 
 sealed interface UpdateStatus {
     data object Idle : UpdateStatus
@@ -128,7 +135,7 @@ class Updater(
             try {
                 val file = download(release)
                 val silent = canInstallSilently()
-                AppLog.i("Update", "v${release.versionCode} ready: ${file.name}, silent=$silent")
+                AppLog.i("Update", "v${release.versionCode} ready: ${file.name}, silent=$silent, ${release.notes.size} release notes")
                 if (silent) commit(release, interactive = false) else {
                     _status.value = UpdateStatus.Ready(release)
                     if (!foreground.value) notifyNeedsTap(release, null)

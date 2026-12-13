@@ -6,9 +6,11 @@
 # Uploads, in this order, so version.json never points at a missing or partial file:
 #   fastify-<versionCode>.apk   what the app downloads (named by version, never overwritten)
 #   fastify.apk                 stable link for manual installs
-#   version.json                {versionCode, versionName, apk, sha256, size}
+#   version.json                {versionCode, versionName, apk, sha256, size, notes}
 # Each upload is verified by downloading it again. Refuses dirty builds and versionCodes that
 # are not newer than the published one (FORCE=1 overrides). Keeps the last 3 versioned APKs.
+# notes come from the APK's assets/release-notes.json (scripts/release-notes, bundled by Gradle).
+# Afterwards tags HEAD v<versionCode> and pushes the tag: the next release's notes start there.
 #
 # Updates only install over a build signed with the same key: ~/.local/share/android/debug.keystore.
 set -euo pipefail
@@ -30,6 +32,12 @@ code="$(sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" <<<"$badging")"
 name="$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<<"$badging")"
 [ -n "$code" ] && [ -n "$name" ] || die "could not read version from: $badging"
 case "$name" in *dirty*) [ -n "${FORCE:-}" ] || die "$name is a dirty build: commit first (FORCE=1 overrides)";; esac
+head_code="$(git -C "$ANDROID_DIR" rev-list --count HEAD)"
+[ "$head_code" = "$code" ] || die "APK is v$code but HEAD is v$head_code: build from HEAD"
+git -C "$ANDROID_DIR" rev-parse -q --verify "refs/tags/v$code" >/dev/null && [ -z "${FORCE:-}" ] &&
+  die "tag v$code already exists (FORCE=1 overrides)"
+notes="$(unzip -p "$APK" assets/release-notes.json | jq -c --argjson c "$code" '[.versions[] | select(.versionCode == $c) | .notes[]]')" ||
+  die "no assets/release-notes.json in $APK"
 
 published="$(curl -fsS -H 'Cache-Control: no-cache' "$URL/version.json" 2>/dev/null | sed -n 's/.*"versionCode": *\([0-9]*\).*/\1/p' || true)"
 if [ -n "$published" ] && [ "$code" -le "$published" ] && [ -z "${FORCE:-}" ]; then
@@ -50,13 +58,18 @@ upload() { # local remote-name
 
 upload "$APK" "$versioned"
 upload "$APK" fastify.apk
-printf '{"versionCode": %s, "versionName": "%s", "apk": "%s", "sha256": "%s", "size": %s}\n' \
-  "$code" "$name" "$versioned" "$sha" "$size" >"$TMP/version.json"
+jq -n --argjson code "$code" --arg name "$name" --arg apk "$versioned" --arg sha "$sha" \
+  --argjson size "$size" --argjson notes "$notes" \
+  '{versionCode: $code, versionName: $name, apk: $apk, sha256: $sha, size: $size, notes: $notes}' \
+  >"$TMP/version.json"
 upload "$TMP/version.json" version.json
 
 # Prune old versioned APKs (newest $KEEP stay, so a phone mid-download still finds its file).
 mcli ls "$DEST/" | grep -o 'fastify-[0-9]*\.apk' | sort -t- -k2 -n | head -n -"$KEEP" |
   while read -r old; do mcli rm --quiet "$DEST/$old" >/dev/null && echo "pruned $old"; done
 
-echo "published $name ($code) sha256=$sha"
+git -C "$ANDROID_DIR" tag -f "v$code" HEAD >/dev/null
+git -C "$ANDROID_DIR" push -q -f origin "refs/tags/v$code" || die "published, but pushing tag v$code failed: git push origin v$code"
+echo "published $name ($code) sha256=$sha, tagged v$code"
+echo "notes: $notes"
 echo "$URL/fastify.apk"

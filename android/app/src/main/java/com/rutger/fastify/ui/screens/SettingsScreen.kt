@@ -39,6 +39,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.SingletonImageLoader
+import com.rutger.fastify.BuildConfig
 import com.rutger.fastify.AppContainer
 import com.rutger.fastify.container
 import com.rutger.fastify.core.AudioCacheStats
@@ -128,7 +129,7 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
 }
 
 @Composable
-fun SettingsScreen(onBack: () -> Unit, onDiagnostics: () -> Unit) {
+fun SettingsScreen(onBack: () -> Unit, onDiagnostics: () -> Unit, onAbout: () -> Unit) {
     val c = LocalContext.current.container
     val vm = viewModel { SettingsViewModel(c) }
     val state by vm.state.collectAsStateWithLifecycle()
@@ -192,6 +193,18 @@ fun SettingsScreen(onBack: () -> Unit, onDiagnostics: () -> Unit) {
                 Column(Modifier.weight(1f)) {
                     Text("Diagnostics", style = MaterialTheme.typography.bodyLarge)
                     Text("Checks, version, share logs", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            SectionHeader("About")
+            Row(
+                Modifier.fillMaxWidth().clickable(onClick = onAbout).padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Release notes", style = MaterialTheme.typography.bodyLarge)
+                    Text("${BuildConfig.VERSION_NAME} · what changed in each version", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
