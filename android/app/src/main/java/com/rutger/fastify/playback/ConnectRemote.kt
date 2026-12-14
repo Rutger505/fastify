@@ -8,8 +8,6 @@ import com.rutger.fastify.core.RemoteTrack
 import com.rutger.fastify.data.Track
 import com.rutger.fastify.data.toTrack
 import com.rutger.fastify.diag.AppLog
-import com.rutger.fastify.data.DismissTimer
-import com.rutger.fastify.data.ERROR_DISMISS_MS
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -62,7 +60,6 @@ class ConnectRemote(private val core: () -> FastifyCore, private val local: () -
     private var switchTimeout: Job? = null
 
     @Volatile private var error: String? = null
-    private val errorTimer = DismissTimer(scope)
     private val meta = ConcurrentHashMap<String, Track>()
     private val hydrating = Mutex()
     private var watcher: Job? = null
@@ -214,18 +211,6 @@ class ConnectRemote(private val core: () -> FastifyCore, private val local: () -
         return meta[id] ?: Track(id, "", "", "", null, 0)
     }
 
-    /** Command failure for the player UI; cleared on the next success or after [ERROR_DISMISS_MS]. Runs on [scope]. */
-    private fun showError(message: String) {
-        error = message
-        render()
-        errorTimer.schedule {
-            if (error !== message) return@schedule
-            AppLog.d(TAG, "error auto-dismissed after ${ERROR_DISMISS_MS / 1000} s")
-            error = null
-            render()
-        }
-    }
-
     private fun render() {
         val s = _state.value
         val t = _target.value
@@ -287,7 +272,8 @@ class ConnectRemote(private val core: () -> FastifyCore, private val local: () -
                 .onSuccess { if (error != null) { error = null; render() } }
                 .onFailure { e ->
                     AppLog.w(TAG, "command ${cmd.javaClass.simpleName} failed", e)
-                    showError("Connect ${cmd.javaClass.simpleName}: ${e.message}")
+                    error = "Connect ${cmd.javaClass.simpleName}: ${e.message}"
+                    render()
                 }
         }
     }
@@ -325,7 +311,8 @@ class ConnectRemote(private val core: () -> FastifyCore, private val local: () -
                     repeat(cur - index) { core().connectCommand(device, RemoteCommand.SkipPrev) }
                 }.onFailure { e ->
                     AppLog.w(TAG, "skip back", e)
-                    showError("Connect skip back: ${e.message}")
+                    error = "Connect skip back: ${e.message}"
+                    render()
                 }
             }
         }
@@ -373,7 +360,8 @@ class ConnectRemote(private val core: () -> FastifyCore, private val local: () -
                     .onFailure { e ->
                         if (e is CancellationException) throw e
                         AppLog.w(TAG, "volume ${want.volume} on $device failed", e)
-                        showError("Connect volume: ${e.message}")
+                        error = "Connect volume: ${e.message}"
+                        render()
                     }
                 sent[device] = want.volume
                 // Hold from when the PUT is done: the cluster echoing it comes after that.
@@ -430,7 +418,8 @@ class ConnectRemote(private val core: () -> FastifyCore, private val local: () -
                 .onFailure { e ->
                     AppLog.w(TAG, "transfer ${from ?: "phone"} -> ${to ?: "phone"} failed", e)
                     endSwitch()
-                    showError("Connect transfer: ${e.message}")
+                    error = "Connect transfer: ${e.message}"
+                    render()
                 }
         }
     }
