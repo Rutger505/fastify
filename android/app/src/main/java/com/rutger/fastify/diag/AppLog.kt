@@ -16,8 +16,9 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Logcat + log files, so logs from earlier runs (and crashes) survive restarts and can be shared
- * from the app. Policy in README "Logging": [d] is logcat only; [i]/[w]/[e] also go to the file.
- * Rust logs go to logcat (tag fastify-core) and, through [CoreSink], into the same file.
+ * from the app. Policy in README "Logging": [i]/[w]/[e] always go to the file, [d] in [debug] mode
+ * (on by default, Settings → Diagnostics) too, else logcat only. Rust logs go to logcat (tag
+ * fastify-core) and, through [CoreSink], into the same file.
  *
  * - Stack traces: the first one per kind (tag + message + exception) per process in full, later
  *   ones as one line.
@@ -25,13 +26,16 @@ import java.util.concurrent.TimeUnit
  *   written, further ones are counted and summed up as "xN more since <time>" when the window
  *   ends (or on [flush]). While the network is down they're only counted ([network]).
  * - Files: one per day (new one at [MAX_FILE_BYTES]), app-<start time>.log; kept max
- *   [MAX_AGE_MS] and [MAX_TOTAL_BYTES] in total, oldest deleted first. Small files, so deleting
- *   the oldest only loses a small chunk; bigger ones (old layout, earlier limits) keep their tail.
+ *   [MAX_AGE_MS] and [MAX_TOTAL_BYTES] in total (several days of debug logging), oldest deleted
+ *   first. Each file is a small part of the total, so deleting the oldest only loses a small
+ *   chunk; bigger ones (old layout) keep their tail.
  */
 object AppLog {
-    private const val MAX_TOTAL_BYTES = 300 * 1024L
-    private const val MAX_FILE_BYTES = 64 * 1024L
-    private const val MAX_AGE_MS = 5 * 24 * 3600_000L
+    private const val MAX_TOTAL_BYTES = 16 * 1024 * 1024L
+    private const val MAX_FILE_BYTES = 1024 * 1024L
+    private const val MAX_AGE_MS = 7 * 24 * 3600_000L
+    private const val PREFS = "settings"
+    private const val KEY_DEBUG = "debug_logging"
     private const val REPEAT_WINDOW_MS = 10 * 60_000L
     private val writer = Executors.newSingleThreadScheduledExecutor { Thread(it, "fastify-log").apply { isDaemon = true } }
     private val time = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss.SSS")
@@ -39,6 +43,11 @@ object AppLog {
     private val fileTime = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS")
     private val fileName = Regex("""app-\d{8}-\d{6}-\d{3}\.log""")
     @Volatile private var dir: File? = null
+    @Volatile private var prefs: android.content.SharedPreferences? = null
+    private val _debug = kotlinx.coroutines.flow.MutableStateFlow(true)
+
+    /** Debug mode: [d] lines (and the core's debug lines) also go to the file. On unless turned off. */
+    val debug: kotlinx.coroutines.flow.StateFlow<Boolean> = _debug
 
     // Guarded by this (writer thread, or the crash handler).
     private var file: File? = null
@@ -58,6 +67,8 @@ object AppLog {
 
     fun init(context: Context) {
         dir = File(context.filesDir, "logs").apply { mkdirs() }
+        // No stored value (new install, or one from before this setting existed) = on.
+        prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).also { _debug.value = it.getBoolean(KEY_DEBUG, true) }
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, e ->
             // Write synchronously: the process is about to die.
@@ -66,7 +77,7 @@ object AppLog {
         }
         writer.execute { open() }
         writer.scheduleWithFixedDelay({ sweep(System.currentTimeMillis(), all = false) }, 1, 1, TimeUnit.MINUTES)
-        i("App", "---- process start ----")
+        i("App", "---- process start ---- debug logging ${if (_debug.value) "on" else "off"}")
         NetworkLog.start(context)
     }
 
@@ -74,9 +85,20 @@ object AppLog {
     val files: List<File>
         get() = dir?.listFiles { f -> fileName.matches(f.name) }.orEmpty().sortedBy { it.name }
 
-    /** Logcat only (periodic, per-attempt, chatty). */
-    fun d(tag: String, msg: String) {
+    /** Settings → Diagnostics. Also switches the core ([com.rutger.fastify.core.setLogDebug]). */
+    fun setDebug(on: Boolean) {
+        if (_debug.value == on) return
+        prefs?.edit()?.putBoolean(KEY_DEBUG, on)?.apply()
+        if (on) _debug.value = true
+        i("Settings", "debug logging ${if (on) "on" else "off"}")
+        if (!on) _debug.value = false
+        writer.execute { runCatching { com.rutger.fastify.core.setLogDebug(on) }.onFailure { w("Log", "core debug switch failed", it) } }
+    }
+
+    /** Periodic, per-attempt, chatty detail: logcat, and the file in [debug] mode. */
+    fun d(tag: String, msg: String, repeated: Boolean = false) {
         Log.d("Fastify/$tag", msg)
+        if (_debug.value) async("D", tag, msg, null, repeated)
     }
 
     fun i(tag: String, msg: String) {
@@ -110,9 +132,10 @@ object AppLog {
         runCatching { writer.submit { sweep(System.currentTimeMillis(), all = true) }.get(5, TimeUnit.SECONDS) }
     }
 
-    /** Rust core lines: file only (the core writes logcat itself). Tag: core/<module>. */
+    /** Rust core lines: file only (the core writes logcat itself; debug lines only in debug mode). Tag: core/<module>. */
     object CoreSink : LogSink {
         override fun log(level: String, target: String, message: String) {
+            if (level == "D" && !_debug.value) return
             val tag = "core/" + target.removePrefix("fastify_core::")
             // librespot retries (AP resolve, dealer reconnect) on its own: aggregate its complaints.
             async(level, tag, message, null, repeated = level != "I" && target.startsWith("librespot"))

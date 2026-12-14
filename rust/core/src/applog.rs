@@ -2,7 +2,37 @@
 //! file. Logcat is a small shared ring buffer that's gone after an hour or a restart; the file
 //! keeps Connect events next to the player's, in order, for Share logs.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+
+/// Debug mode (Settings → Diagnostics, on by default): debug lines of the core and librespot
+/// also go to the log file. Off: file gets info and up, logcat keeps the core's debug lines.
+static DEBUG: AtomicBool = AtomicBool::new(true);
+
+/// Kotlin's debug-logging setting; call before creating FastifyCore and on every change.
+#[uniffi::export]
+pub fn set_log_debug(on: bool) {
+    if DEBUG.swap(on, Ordering::Relaxed) != on {
+        log::info!("debug logging {}", if on { "on" } else { "off" });
+    }
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn debug_enabled() -> bool {
+    DEBUG.load(Ordering::Relaxed)
+}
+
+/// Most verbose level a target logs at. Our crate always logs debug (logcat; file in debug
+/// mode), librespot only in debug mode. Third-party plumbing (hyper, h2, rustls, tokio, ...)
+/// stays at info: its debug output is per-frame noise.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn max_level(target: &str, debug: bool) -> log::Level {
+    if target.starts_with("fastify_core") || (debug && target.starts_with("librespot")) {
+        log::Level::Debug
+    } else {
+        log::Level::Info
+    }
+}
 
 /// Kotlin's AppLog: appends a core line to the log file (not to logcat, the core does that).
 #[uniffi::export(with_foreign)]
@@ -23,8 +53,7 @@ pub fn set_log_sink(sink: Arc<dyn LogSink>) {
 }
 
 /// Level a core line gets in the app log: librespot's per-attempt and follow-up lines are
-/// debug (logcat only, not in the file). Info and up go to the file, where Kotlin's AppLog
-/// aggregates repeats (README "Logging").
+/// debug (file only in debug mode). Kotlin's AppLog aggregates repeats (README "Logging").
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) fn file_level(target: &str, message: &str, level: log::Level) -> log::Level {
     const DEBUG: &[(&str, &str)] = &[
@@ -73,7 +102,7 @@ mod android {
 
     impl Log for CoreLogger {
         fn enabled(&self, metadata: &Metadata) -> bool {
-            metadata.level() <= max_level(metadata.target())
+            metadata.level() <= super::max_level(metadata.target(), super::debug_enabled())
         }
 
         fn log(&self, record: &Record) {
@@ -93,7 +122,7 @@ mod android {
                         .build(),
                 );
             }
-            if level > Level::Info {
+            if level > Level::Info && !(level == Level::Debug && super::debug_enabled()) {
                 return;
             }
             let Some(sink) = self.sink.read().unwrap().clone() else {
@@ -102,21 +131,13 @@ mod android {
             let level = match level {
                 Level::Error => "E",
                 Level::Warn => "W",
-                _ => "I",
+                Level::Info => "I",
+                _ => "D",
             };
             sink.log(level.into(), record.target().into(), message);
         }
 
         fn flush(&self) {}
-    }
-
-    /// Our own debug lines reach logcat; librespot's only from info up.
-    fn max_level(target: &str) -> Level {
-        if target.starts_with("fastify_core") {
-            Level::Debug
-        } else {
-            Level::Info
-        }
     }
 
     static LOGGER: OnceLock<CoreLogger> = OnceLock::new();
@@ -145,7 +166,17 @@ mod android {
 mod tests {
     use log::Level;
 
-    use super::file_level;
+    use super::{file_level, max_level};
+
+    #[test]
+    fn debug_mode_opens_librespot_only() {
+        assert_eq!(max_level("fastify_core::connect", false), Level::Debug);
+        assert_eq!(max_level("librespot_core::dealer", false), Level::Info);
+        assert_eq!(max_level("librespot_core::dealer", true), Level::Debug);
+        for noisy in ["hyper_util::client", "h2::codec", "rustls::client", "tokio::runtime"] {
+            assert_eq!(max_level(noisy, true), Level::Info);
+        }
+    }
 
     #[test]
     fn demotes_ap_attempts_only() {

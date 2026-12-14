@@ -1,5 +1,6 @@
 package com.rutger.fastify.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,9 +18,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +36,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.rutger.fastify.container
+import com.rutger.fastify.diag.AppLog
 import com.rutger.fastify.diag.Diagnostics
 import com.rutger.fastify.diag.LogShare
 import com.rutger.fastify.diag.ProbeResult
@@ -75,6 +79,7 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
             }) { Text("Share logs") }
             OutlinedButton(onClick = ::run, enabled = !running) { Text("Run again") }
         }
+        DebugLoggingRow()
         LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp)) {
             items(results) { r ->
                 Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
@@ -89,5 +94,25 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+/** Debug logging: on by default, so Share logs has the detail to diagnose a bug afterwards. */
+@Composable
+private fun DebugLoggingRow() {
+    val on by AppLog.debug.collectAsState()
+    Row(
+        Modifier.fillMaxWidth().clickable { AppLog.setDebug(!on) }.padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Debug logging", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                "Detailed lines from the app and the Spotify core in the shared logs. Uses up to 16 MB.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = on, onCheckedChange = null, modifier = Modifier.padding(start = 12.dp))
     }
 }

@@ -34,10 +34,23 @@ class Diagnostics(private val c: AppContainer) {
         }
         probe("App log (Share logs)") {
             withContext(Dispatchers.IO) {
-                val lines = AppLog.files.flatMap { it.readLines() }
-                val last = lines.lastOrNull { "core/connect" in it }
-                "${AppLog.files.sumOf { it.length() } / 1024} KB, ${lines.size} lines, " +
-                    "${lines.count { "/core/" in it }} core, ${lines.count { "/Playback: PAUSE" in it }} pauses, ${lines.count { "AUTO-RESUME" in it }} auto-resumes; last connect: ${last ?: "-"}"
+                // Streamed: in debug mode the files add up to megabytes.
+                var lines = 0
+                var core = 0
+                var pauses = 0
+                var resumes = 0
+                var last: String? = null
+                for (f in AppLog.files) f.useLines { seq ->
+                    for (l in seq) {
+                        lines++
+                        if ("/core/" in l) core++
+                        if ("/Playback: PAUSE" in l) pauses++
+                        if ("AUTO-RESUME" in l) resumes++
+                        if ("core/connect" in l) last = l
+                    }
+                }
+                "debug ${if (AppLog.debug.value) "on" else "off"}, ${AppLog.files.sumOf { it.length() } / 1024} KB, $lines lines, " +
+                    "$core core, $pauses pauses, $resumes auto-resumes; last connect: ${last ?: "-"}"
             }
         }
         probe("App update") {

@@ -49,6 +49,7 @@ class AppContainer(val app: Application) {
     val core: FastifyCore by lazy {
         // Core lines (Connect, session) into the log file too, before the core's first line.
         com.rutger.fastify.core.setLogSink(com.rutger.fastify.diag.AppLog.CoreSink)
+        com.rutger.fastify.core.setLogDebug(com.rutger.fastify.diag.AppLog.debug.value)
         FastifyCore(app.filesDir.absolutePath, app.cacheDir.absolutePath, audioCache.limitBytes.toULong())
             // The phone's own Spotify app shows up in Connect under the phone model.
             .also { it.connectSetPhoneApp(android.os.Build.MODEL) }
