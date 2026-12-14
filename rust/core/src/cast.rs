@@ -10,6 +10,10 @@
 //! 4. Token for that client + device: spclient POST `/device-auth/v1/refresh`.
 //! 5. `addUser` with the token -> the device joins the Connect cluster as `deviceID`.
 //!
+//! getInfo names the account already signed in on the receiver (`activeUser`). Another account
+//! there means someone else is using it: without `take_over` the handshake stops before
+//! addUser ([Login::InUse]) so the user can confirm first.
+//!
 //! The protocol part ([handshake]) runs on any stream, so tests drive it with a fake receiver.
 //! Tokens are never logged.
 
@@ -58,13 +62,31 @@ pub fn device_id(friendly_name: &str) -> String {
     hex::encode(Md5::digest(friendly_name.as_bytes()))
 }
 
-/// Connect to the Cast device at host:port, start Spotify on it and log it in. Returns the
-/// device's Connect device id.
-pub async fn connect(session: &Session, host: &str, port: u16, name: &str, is_group: bool) -> Result<String, CoreError> {
-    log::info!("cast {name:?}: connecting to {host}:{port} (group {is_group})");
+/// Handshake outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Login {
+    /// Logged in; the Connect device id.
+    LoggedIn(String),
+    /// Another account (username) is signed in on the receiver and take_over was false: nothing
+    /// was sent to it after getInfo.
+    InUse(String),
+}
+
+/// Connect to the Cast device at host:port, start Spotify on it and log it in, unless another
+/// account uses it and `take_over` is false.
+pub async fn connect(
+    session: &Session,
+    host: &str,
+    port: u16,
+    name: &str,
+    is_group: bool,
+    take_over: bool,
+) -> Result<Login, CoreError> {
+    log::info!("cast {name:?}: connecting to {host}:{port} (group {is_group}, take over {take_over})");
+    let own_user = session.username();
     let attempt = async {
         let stream = open_tls(host, port).await?;
-        handshake(stream, name, is_group, |client_id, device_id| async move {
+        handshake(stream, name, is_group, &own_user, take_over, |client_id, device_id| async move {
             device_token(session, &client_id, &device_id).await.map(|t| t.access_token)
         })
         .await
@@ -74,8 +96,36 @@ pub async fn connect(session: &Session, host: &str, port: u16, name: &str, is_gr
         Err(_) => Err(CoreError::Network { msg: format!("Cast device {name} ({host}:{port}): no result within {}s", TOTAL_TIMEOUT.as_secs()) }),
     };
     match &result {
-        Ok(id) => log::info!("cast {name:?}: Spotify logged in, Connect device id {id}"),
+        Ok(Login::LoggedIn(id)) => log::info!("cast {name:?}: Spotify logged in, Connect device id {id}"),
+        Ok(Login::InUse(user)) => log::info!("cast {name:?}: in use by {user}, not logged in (needs confirmation)"),
         Err(e) => log::warn!("cast {name:?} ({host}:{port}): failed: {e}"),
+    }
+    result
+}
+
+/// Diagnostics only: which apps run on the Cast device now (no LAUNCH, no login). For the log
+/// when a cast device leaves Connect: did Spotify's receiver quit, or only its Connect login?
+pub async fn status(host: &str, port: u16, name: &str) -> Result<String, CoreError> {
+    let attempt = async {
+        let mut ch = Channel::new(open_tls(host, port).await?, name);
+        ch.send(PLATFORM, NS_CONNECTION, &json!({ "type": "CONNECT" })).await?;
+        ch.send(PLATFORM, NS_RECEIVER, &json!({ "type": "GET_STATUS", "requestId": 1 })).await?;
+        let status = ch
+            .wait(NS_RECEIVER, "GET_STATUS", REPLY_TIMEOUT, |m| match m["type"].as_str() {
+                Some("RECEIVER_STATUS") => Pick::Done(describe_status(m)),
+                _ => Pick::Wait,
+            })
+            .await;
+        ch.close().await;
+        status
+    };
+    let result = match tokio::time::timeout(CONNECT_TIMEOUT + REPLY_TIMEOUT, attempt).await {
+        Ok(r) => r,
+        Err(_) => Err(CoreError::Network { msg: format!("Cast device {name} ({host}:{port}): no status") }),
+    };
+    match &result {
+        Ok(st) => log::info!("cast {name:?}: receiver status now: {st}"),
+        Err(e) => log::warn!("cast {name:?} ({host}:{port}): status failed: {e}"),
     }
     result
 }
@@ -403,6 +453,26 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
     }
 }
 
+/// Running apps of a RECEIVER_STATUS for the log: `<appId> <displayName> "<statusText>"`, or idle.
+fn describe_status(status: &Value) -> String {
+    let apps: Vec<String> = status["status"]["applications"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|app| {
+                    format!(
+                        "{} {} {:?}",
+                        app["appId"].as_str().unwrap_or("?"),
+                        app["displayName"].as_str().unwrap_or("?"),
+                        app["statusText"].as_str().unwrap_or("")
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if apps.is_empty() { "no app running".into() } else { apps.join(", ") }
+}
+
 fn spotify_transport(status: &Value) -> Option<String> {
     status["status"]["applications"]
         .as_array()?
@@ -410,6 +480,38 @@ fn spotify_transport(status: &Value) -> Option<String> {
         .find(|app| app["appId"] == SPOTIFY_APP)?["transportId"]
         .as_str()
         .map(str::to_owned)
+}
+
+/// The non-secret parts of a getInfoResponse payload (never `publicKey` or tokens).
+struct Info {
+    client_id: String,
+    device_id: String,
+    /// Username signed in on the receiver; None when empty or missing.
+    active_user: Option<String>,
+    status: String,
+    model: String,
+    version: String,
+    /// All payload keys, for the debug log (which fields this receiver sends).
+    fields: Vec<String>,
+}
+
+impl Info {
+    fn parse(p: &Value, fallback_id: &str) -> Self {
+        let text = |k: &str| p[k].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        Info {
+            client_id: text("clientID").unwrap_or_default(),
+            device_id: text("deviceID").unwrap_or_else(|| fallback_id.to_owned()),
+            active_user: text("activeUser"),
+            status: format!(
+                "{} {}",
+                p["status"].as_i64().map_or("?".into(), |s| s.to_string()),
+                text("statusString").unwrap_or_default()
+            ),
+            model: text("modelDisplayName").unwrap_or_default(),
+            version: text("version").or_else(|| text("libraryVersion")).unwrap_or_default(),
+            fields: p.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default(),
+        }
+    }
 }
 
 /// `addUser` refused; retried once on 409 / ERROR-CANNOT-LOAD (right after an earlier sign-in,
@@ -420,8 +522,16 @@ struct Refused {
 }
 
 /// The CASTV2 + Spotify receiver handshake on an open stream (TLS in production). `token`
-/// gets (clientID, deviceID) and returns an access token for them. Returns the deviceID.
-pub(crate) async fn handshake<S, F, Fut>(stream: S, name: &str, is_group: bool, mut token: F) -> Result<String, CoreError>
+/// gets (clientID, deviceID) and returns an access token for them. `own_user` = our username:
+/// a different `activeUser` in getInfo stops before addUser unless `take_over`.
+pub(crate) async fn handshake<S, F, Fut>(
+    stream: S,
+    name: &str,
+    is_group: bool,
+    own_user: &str,
+    take_over: bool,
+    token: F,
+) -> Result<Login, CoreError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
     F: FnMut(String, String) -> Fut,
@@ -429,7 +539,21 @@ where
 {
     let mut ch = Channel::new(stream, name);
     ch.send(PLATFORM, NS_CONNECTION, &json!({ "type": "CONNECT" })).await?;
-    ch.send(PLATFORM, NS_RECEIVER, &json!({ "type": "LAUNCH", "appId": SPOTIFY_APP, "requestId": 1 })).await?;
+    // Status first: LAUNCH may restart a running Spotify receiver, which would drop whoever
+    // uses it before getInfo can tell us about them.
+    ch.send(PLATFORM, NS_RECEIVER, &json!({ "type": "GET_STATUS", "requestId": 1 })).await?;
+    let status = ch
+        .wait(NS_RECEIVER, "GET_STATUS", REPLY_TIMEOUT, |m| match m["type"].as_str() {
+            Some("RECEIVER_STATUS") => Pick::Done(m.clone()),
+            _ => Pick::Wait,
+        })
+        .await?;
+    log::info!("cast {name:?}: receiver status: {}", describe_status(&status));
+    if let Some(transport) = spotify_transport(&status) {
+        log::info!("cast {name:?}: Spotify receiver already running, transport {transport} (not relaunched)");
+        return finish(ch, transport, name, is_group, own_user, take_over, token).await;
+    }
+    ch.send(PLATFORM, NS_RECEIVER, &json!({ "type": "LAUNCH", "appId": SPOTIFY_APP, "requestId": 2 })).await?;
     let transport = ch
         .wait(NS_RECEIVER, "LAUNCH", LAUNCH_TIMEOUT, |m| match m["type"].as_str() {
             Some(t @ ("LAUNCH_ERROR" | "INVALID_REQUEST")) => Pick::Fail(CoreError::other(format!(
@@ -441,13 +565,34 @@ where
         })
         .await?;
     log::info!("cast {name:?}: Spotify receiver running, transport {transport}");
-    ch.send(&transport, NS_CONNECTION, &json!({ "type": "CONNECT" })).await?;
+    finish(ch, transport, name, is_group, own_user, take_over, token).await
+}
+
+/// After the receiver runs: CONNECT to its transport, then getInfo/token/addUser (one retry).
+async fn finish<S, F, Fut>(
+    mut ch: Channel<S>,
+    transport: String,
+    name: &str,
+    is_group: bool,
+    own_user: &str,
+    take_over: bool,
+    mut token: F,
+) -> Result<Login, CoreError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    F: FnMut(String, String) -> Fut,
+    Fut: Future<Output = Result<String, CoreError>>,
+{
+    if let Err(e) = ch.send(&transport, NS_CONNECTION, &json!({ "type": "CONNECT" })).await {
+        ch.close().await;
+        return Err(e);
+    }
 
     let fallback_id = device_id(name);
     let mut attempt = 0;
     let result = loop {
         attempt += 1;
-        match login(&mut ch, &transport, name, is_group, &fallback_id, &mut token).await {
+        match login(&mut ch, &transport, name, is_group, &fallback_id, own_user, take_over, &mut token).await {
             Ok(id) => break Ok(id),
             Err(Refused { retry: true, error }) if attempt == 1 => {
                 log::info!("cast {name:?}: addUser refused ({error}), retrying getInfo/token/addUser once");
@@ -465,8 +610,10 @@ async fn login<S, F, Fut>(
     name: &str,
     is_group: bool,
     fallback_id: &str,
+    own_user: &str,
+    take_over: bool,
     token: &mut F,
-) -> Result<String, Refused>
+) -> Result<Login, Refused>
 where
     S: AsyncRead + AsyncWrite + Unpin,
     F: FnMut(String, String) -> Fut,
@@ -480,15 +627,12 @@ where
         "payload": { "remoteName": name, "deviceID": fallback_id, "deviceAPI_isGroup": false },
     });
     ch.send(transport, NS_SPOTIFY, &get_info).await.map_err(fail)?;
-    let (client_id, device_id) = ch
+    let info = ch
         .wait(NS_SPOTIFY, "getInfo", REPLY_TIMEOUT, |m| match m["type"].as_str() {
             Some("getInfoResponse") => {
                 let p = &m["payload"];
                 match p["clientID"].as_str() {
-                    Some(c) => Pick::Done((
-                        c.to_owned(),
-                        p["deviceID"].as_str().filter(|d| !d.is_empty()).unwrap_or(fallback_id).to_owned(),
-                    )),
+                    Some(_) => Pick::Done(Info::parse(p, fallback_id)),
                     None => Pick::Fail(CoreError::other(format!("Cast device {name}: getInfoResponse without clientID"))),
                 }
             }
@@ -496,7 +640,28 @@ where
         })
         .await
         .map_err(fail)?;
-    log::info!("cast {name:?}: getInfo -> client {client_id}, device {device_id} (group {is_group})");
+    log::info!(
+        "cast {name:?}: getInfo -> client {}, device {} (group {is_group}), active user {}, status {}, model {:?}, version {:?}",
+        info.client_id,
+        info.device_id,
+        info.active_user.as_deref().unwrap_or("none"),
+        info.status,
+        info.model,
+        info.version,
+    );
+    log::debug!("cast {name:?}: getInfo fields {:?}", info.fields);
+    match info.active_user.as_deref() {
+        Some(user) if user != own_user && !take_over => {
+            log::debug!("cast {name:?}: active user {user} is not us ({own_user}), stopping before addUser");
+            return Ok(Login::InUse(user.to_owned()));
+        }
+        Some(user) if user != own_user => {
+            log::info!("cast {name:?}: taking over from {user} (confirmed)");
+        }
+        Some(_) => log::debug!("cast {name:?}: already signed in with our account, logging in again"),
+        None => log::debug!("cast {name:?}: no active user, logging in"),
+    }
+    let Info { client_id, device_id, .. } = info;
 
     let access_token = token(client_id, device_id.clone()).await.map_err(fail)?;
     let add_user = json!({ "type": "addUser", "payload": { "blob": access_token, "tokenType": "accesstoken" } });
@@ -522,7 +687,7 @@ where
         .await
         .map_err(fail)?;
     match refused {
-        None => Ok(device_id),
+        None => Ok(Login::LoggedIn(device_id)),
         Some(r) => {
             log::warn!("cast {name:?}: {}", r.error);
             Err(r)
@@ -582,7 +747,12 @@ mod tests {
 
     /// Fake Cast receiver: records (destination, namespace, payload) of everything the sender
     /// sends; `add_user` = addUser replies in order (last one repeats).
-    async fn fake_receiver(mut s: DuplexStream, add_user: Vec<Value>) -> Vec<(String, String, Value)> {
+    async fn fake_receiver(
+        mut s: DuplexStream,
+        add_user: Vec<Value>,
+        active_user: &str,
+        spotify_running: bool,
+    ) -> Vec<(String, String, Value)> {
         let mut seen = vec![];
         let mut add_users = 0;
         while let Some(m) = read_msg(&mut s).await {
@@ -590,6 +760,12 @@ mod tests {
             let p: Value = serde_json::from_str(m.payload.as_deref().unwrap()).unwrap();
             seen.push((m.destination.clone(), m.namespace.clone(), p.clone()));
             match p["type"].as_str().unwrap() {
+                "GET_STATUS" => {
+                    let app = if spotify_running { SPOTIFY_APP } else { "E8C28D3C" };
+                    let transport = if spotify_running { "web-7" } else { "backdrop" };
+                    write_msg(&mut s, PLATFORM, NS_RECEIVER, json!({ "type": "RECEIVER_STATUS", "requestId": 1,
+                        "status": { "applications": [{ "appId": app, "displayName": "X", "transportId": transport }] } })).await;
+                }
                 "LAUNCH" => {
                     // Heartbeat, a status without Spotify, junk on another namespace, then Spotify.
                     write_msg(&mut s, PLATFORM, NS_HEARTBEAT, json!({ "type": "PING" })).await;
@@ -598,10 +774,12 @@ mod tests {
                     write_msg(&mut s, PLATFORM, "urn:x-cast:com.google.cast.media", json!({ "type": "MEDIA_STATUS" })).await;
                     write_msg(&mut s, PLATFORM, NS_RECEIVER, json!({ "type": "RECEIVER_STATUS", "requestId": 1,
                         "status": { "applications": [{ "appId": SPOTIFY_APP, "transportId": "web-7" }] } })).await;
+                    assert!(!spotify_running, "LAUNCH while Spotify runs");
                 }
                 "getInfo" => {
                     write_msg(&mut s, "web-7", NS_SPOTIFY, json!({ "type": "getInfoResponse",
-                        "payload": { "clientID": "client-1", "deviceID": "dev-from-receiver", "tokenType": "accesstoken" } })).await;
+                        "payload": { "clientID": "client-1", "deviceID": "dev-from-receiver", "tokenType": "accesstoken",
+                            "activeUser": active_user, "publicKey": "secret-ish" } })).await;
                 }
                 "addUser" => {
                     let reply = add_user[add_users.min(add_user.len() - 1)].clone();
@@ -614,11 +792,18 @@ mod tests {
         seen
     }
 
-    async fn run(add_user: Vec<Value>) -> (Result<String, CoreError>, Vec<(String, String, Value)>, Vec<(String, String)>) {
+    type Run = (Result<Login, CoreError>, Vec<(String, String, Value)>, Vec<(String, String)>);
+
+    async fn run(add_user: Vec<Value>) -> Run {
+        run_as(add_user, "", false, false).await
+    }
+
+    /// `active_user` = getInfo's activeUser ("" = nobody); we are "me".
+    async fn run_as(add_user: Vec<Value>, active_user: &'static str, take_over: bool, spotify_running: bool) -> Run {
         let (ours, theirs) = tokio::io::duplex(64 * 1024);
-        let receiver = tokio::spawn(fake_receiver(theirs, add_user));
+        let receiver = tokio::spawn(fake_receiver(theirs, add_user, active_user, spotify_running));
         let calls = Mutex::new(vec![]);
-        let result = handshake(ours, "Living Room", false, |client, device| {
+        let result = handshake(ours, "Living Room", false, "me", take_over, |client, device| {
             calls.lock().unwrap().push((client, device));
             let n = calls.lock().unwrap().len();
             async move { Ok(format!("token-{n}")) }
@@ -631,7 +816,8 @@ mod tests {
     fn expected_start() -> Vec<(String, String, Value)> {
         vec![
             (PLATFORM.into(), NS_CONNECTION.into(), json!({ "type": "CONNECT" })),
-            (PLATFORM.into(), NS_RECEIVER.into(), json!({ "type": "LAUNCH", "appId": "CC32E753", "requestId": 1 })),
+            (PLATFORM.into(), NS_RECEIVER.into(), json!({ "type": "GET_STATUS", "requestId": 1 })),
+            (PLATFORM.into(), NS_RECEIVER.into(), json!({ "type": "LAUNCH", "appId": "CC32E753", "requestId": 2 })),
             (PLATFORM.into(), NS_HEARTBEAT.into(), json!({ "type": "PONG" })),
             ("web-7".into(), NS_CONNECTION.into(), json!({ "type": "CONNECT" })),
         ]
@@ -648,11 +834,42 @@ mod tests {
     #[tokio::test]
     async fn handshake_logs_in() {
         let (result, seen, calls) = run(vec![json!({ "type": "addUserResponse", "payload": {} })]).await;
-        assert_eq!(result.unwrap(), "dev-from-receiver");
+        assert_eq!(result.unwrap(), Login::LoggedIn("dev-from-receiver".into()));
         let mut expected = expected_start();
         expected.extend(login_msgs("token-1"));
         assert_eq!(seen, expected);
         assert_eq!(calls, vec![("client-1".to_owned(), "dev-from-receiver".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn other_user_stops_before_add_user() {
+        let ok = json!({ "type": "addUserResponse", "payload": {} });
+        let (result, seen, calls) = run_as(vec![ok.clone()], "someone", false, false).await;
+        assert_eq!(result.unwrap(), Login::InUse("someone".into()));
+        let mut expected = expected_start();
+        expected.push(login_msgs("unused").remove(0));
+        assert_eq!(seen, expected);
+        assert!(calls.is_empty());
+
+        // Confirmed: logs in over them.
+        let (result, seen, calls) = run_as(vec![ok.clone()], "someone", true, false).await;
+        assert_eq!(result.unwrap(), Login::LoggedIn("dev-from-receiver".into()));
+        assert_eq!(seen.len(), expected_start().len() + 2);
+        assert_eq!(calls.len(), 1);
+
+        // Our own account on it: no question.
+        let (result, _, calls) = run_as(vec![ok], "me", false, false).await;
+        assert_eq!(result.unwrap(), Login::LoggedIn("dev-from-receiver".into()));
+        assert_eq!(calls.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn running_receiver_is_not_relaunched() {
+        let ok = json!({ "type": "addUserResponse", "payload": {} });
+        let (result, seen, _) = run_as(vec![ok], "someone", false, true).await;
+        assert_eq!(result.unwrap(), Login::InUse("someone".into()));
+        assert!(seen.iter().all(|(_, _, p)| p["type"] != "LAUNCH"), "{seen:?}");
+        assert!(seen.iter().all(|(_, _, p)| p["type"] != "addUser"), "{seen:?}");
     }
 
     #[tokio::test]
@@ -670,7 +887,7 @@ mod tests {
         let conflict = json!({ "type": "addUserError", "payload": { "status": 409, "statusString": "ERROR-CANNOT-LOAD", "spotifyError": 0 } });
         let ok = json!({ "type": "addUserResponse", "payload": {} });
         let (result, seen, calls) = run(vec![conflict.clone(), ok]).await;
-        assert_eq!(result.unwrap(), "dev-from-receiver");
+        assert_eq!(result.unwrap(), Login::LoggedIn("dev-from-receiver".into()));
         let mut expected = expected_start();
         expected.extend(login_msgs("token-1"));
         expected.extend(login_msgs("token-2"));
@@ -689,12 +906,15 @@ mod tests {
         let (ours, mut theirs) = tokio::io::duplex(64 * 1024);
         let receiver = tokio::spawn(async move {
             while let Some(m) = read_msg(&mut theirs).await {
-                if m.payload.unwrap().contains("LAUNCH") {
+                let p = m.payload.unwrap();
+                if p.contains("GET_STATUS") {
+                    write_msg(&mut theirs, PLATFORM, NS_RECEIVER, json!({ "type": "RECEIVER_STATUS", "status": {} })).await;
+                } else if p.contains("LAUNCH") {
                     write_msg(&mut theirs, PLATFORM, NS_RECEIVER, json!({ "type": "LAUNCH_ERROR", "reason": "NOT_FOUND" })).await;
                 }
             }
         });
-        let r = handshake(ours, "X", false, |_, _| async { Ok::<_, CoreError>(String::new()) }).await;
+        let r = handshake(ours, "X", false, "me", false, |_, _| async { Ok::<_, CoreError>(String::new()) }).await;
         assert!(r.unwrap_err().to_string().contains("LAUNCH_ERROR NOT_FOUND"));
         drop(receiver);
     }
@@ -707,7 +927,7 @@ mod tests {
             let mut sink = [0u8; 1024];
             while theirs.read(&mut sink).await.map_or(false, |n| n > 0) {}
         });
-        let r = handshake(ours, "X", false, |_, _| async { Ok::<_, CoreError>(String::new()) }).await;
+        let r = handshake(ours, "X", false, "me", false, |_, _| async { Ok::<_, CoreError>(String::new()) }).await;
         assert!(r.unwrap_err().to_string().contains("oversized"));
     }
 }

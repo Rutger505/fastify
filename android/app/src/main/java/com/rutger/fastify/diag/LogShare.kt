@@ -8,11 +8,16 @@ import android.os.Process
 import androidx.core.content.FileProvider
 import com.rutger.fastify.BuildConfig
 import java.io.File
+import java.time.Instant
 import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 object LogShare {
+    private val FILE_TIME = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS")
+
     /** Bundles all retained log files (oldest first) + this process's logcat and opens the share sheet. */
     suspend fun share(context: Context, extra: String? = null) {
         val file = withContext(Dispatchers.IO) { collect(context, extra) }
@@ -33,15 +38,25 @@ object LogShare {
         AppLog.flush()
         val out = File(File(context.cacheDir, "shared").apply { mkdirs() }, "fastify-logs.txt")
         out.bufferedWriter().use { w ->
-            w.appendLine("Fastify ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_HASH})")
+            val files = AppLog.files
+            val zone = ZoneId.systemDefault()
+            val from = files.firstOrNull()?.let { f ->
+                // app-<yyyyMMdd-HHmmss-SSS>.log: when the file was started.
+                runCatching { LocalDateTime.parse(f.name.removePrefix("app-").removeSuffix(".log"), FILE_TIME) }.getOrNull()
+            }
+            val to = files.lastOrNull()?.let { Instant.ofEpochMilli(it.lastModified()).atZone(zone).toLocalDateTime() }
+            w.appendLine("Fastify ${BuildConfig.VERSION_NAME} (versionCode ${BuildConfig.VERSION_CODE}, ${BuildConfig.GIT_HASH}, ${BuildConfig.BUILD_TYPE})")
             w.appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+            w.appendLine("Debug logging: ${if (AppLog.debug.value) "on" else "off (D lines only in the logcat part)"}")
+            w.appendLine("Log range: ${from ?: "?"} .. ${to ?: "?"} (${files.size} files, ${files.sumOf { it.length() } / 1024} KB, zone $zone)")
             w.appendLine("Collected: ${LocalDateTime.now()}")
+            w.appendLine("Line format: MM-dd HH:mm:ss.SSS <level>/<tag>: message (D/I/W/E; core/... = Rust core)")
             if (extra != null) {
                 w.appendLine()
                 w.appendLine("==== diagnostics ====")
                 w.appendLine(extra)
             }
-            for (f in AppLog.files) {
+            for (f in files) {
                 w.appendLine()
                 w.appendLine("==== ${f.name} ====")
                 w.append(f.readText())

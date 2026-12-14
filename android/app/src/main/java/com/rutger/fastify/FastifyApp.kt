@@ -21,6 +21,12 @@ class FastifyApp : Application(), SingletonImageLoader.Factory {
         container.updater.start()
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        val rt = Runtime.getRuntime()
+        com.rutger.fastify.diag.AppLog.i("App", "trim memory level $level, heap ${(rt.totalMemory() - rt.freeMemory()) / 1_048_576} of ${rt.maxMemory() / 1_048_576} MB")
+    }
+
     // Artwork is cache-first too: 256 MB on disk, so covers render without network on launch.
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         ImageLoader.Builder(context)

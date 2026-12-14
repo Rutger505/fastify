@@ -83,7 +83,7 @@ async fn get_text(url: &str) -> Result<String, CoreError> {
         .map_err(CoreError::other)?;
     let (status, body) = send(req).await?;
     if !status.is_success() {
-        return Err(CoreError::other(format!("GET {url}: HTTP {status}")));
+        return Err(CoreError::other(format!("GET {url}: HTTP {status}: {}", crate::applog::body_snippet(&body))));
     }
     Ok(String::from_utf8_lossy(&body).into_owned())
 }

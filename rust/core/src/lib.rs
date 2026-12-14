@@ -54,6 +54,16 @@ pub use jam::{
 pub use normalisation::{NormalisationData, NormalisationGain, NormalisationLevel, is_album_context, normalisation_gain};
 
 /// A Jam push: read the Jam again. reason: Spotify's (YOU_WERE_KICKED, SESSION_DELETED, ...).
+/// [FastifyCore::cast_connect] result.
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct CastLogin {
+    /// Connect device id once logged in; "" when `in_use_by` is set.
+    pub device_id: String,
+    /// Display name (else username) of another account signed in on the receiver; set only
+    /// without take_over, nothing was sent to the receiver then.
+    pub in_use_by: Option<String>,
+}
+
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct JamEvent {
     pub version: u64,
@@ -341,10 +351,11 @@ impl FastifyCore {
         self.with_jam(move |s| async move { jam::status(&s, &device_id).await }).await
     }
 
-    /// Turn "Auto-invite people nearby" on/off for this device (host).
-    pub async fn jam_set_broadcast(self: Arc<Self>, enabled: bool) -> Result<(), CoreError> {
-        let name = self.connect.device_name();
-        self.with_jam(move |s| async move { jam::set_broadcast(&s, enabled, &name).await }).await
+    /// Turn "Auto-invite people nearby" on/off (host). device_id "" = this device, else the
+    /// device our Jam plays on (JamBroadcast.device_id from a push) with its name.
+    pub async fn jam_set_broadcast(self: Arc<Self>, enabled: bool, device_id: String, device_name: String) -> Result<(), CoreError> {
+        let name = if device_id.is_empty() || device_name.is_empty() { self.connect.device_name() } else { device_name };
+        self.with_jam(move |s| async move { jam::set_broadcast(&s, enabled, &device_id, &name).await }).await
     }
 
     /// Jams behind discovered tokens (mDNS, Bluetooth, Connect device ids). Empty: no request.
@@ -462,17 +473,43 @@ impl FastifyCore {
     }
 
     /// Start Spotify on the Chromecast at host:port (mDNS `_googlecast._tcp`, TXT `fn` = name,
-    /// `md` "Google Cast Group" = group) and log it in. Returns its Connect device id; it then
-    /// shows up in the Connect cluster like any other device.
+    /// `md` "Google Cast Group" = group) and log it in; it then shows up in the Connect cluster
+    /// like any other device. Another account signed in on it: nothing is sent unless
+    /// `take_over` (user confirmed), the result names them instead.
     pub async fn cast_connect(
         self: Arc<Self>,
         host: String,
         port: u16,
         name: String,
         is_group: bool,
-    ) -> Result<String, CoreError> {
-        self.with_session(move |s| async move { cast::connect(&s, &host, port, &name, is_group).await })
+        take_over: bool,
+    ) -> Result<CastLogin, CoreError> {
+        self.with_session(move |s| async move {
+            match cast::connect(&s, &host, port, &name, is_group, take_over).await? {
+                cast::Login::LoggedIn(device_id) => Ok(CastLogin { device_id, in_use_by: None }),
+                cast::Login::InUse(user) => {
+                    // Display name for the question; the username is fine when the profile fails.
+                    let shown = match collab::user_profile(&s, &user).await {
+                        Ok(p) if !p.display_name.is_empty() => p.display_name,
+                        Ok(_) => user,
+                        Err(e) => {
+                            log::warn!("cast {name:?}: profile of active user {user}: {e}");
+                            user
+                        }
+                    };
+                    Ok(CastLogin { device_id: String::new(), in_use_by: Some(shown) })
+                }
+            }
+        })
+        .await
+    }
+
+    /// Diagnostics: apps running on the Cast device at host:port right now (logged at INFO).
+    pub async fn cast_status(self: Arc<Self>, host: String, port: u16, name: String) -> Result<String, CoreError> {
+        self.rt
+            .spawn(async move { cast::status(&host, port, &name).await })
             .await
+            .map_err(CoreError::other)?
     }
 
     /// Probe only: the Cast device-auth token step; the reply with the token redacted.

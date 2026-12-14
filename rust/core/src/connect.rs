@@ -403,6 +403,35 @@ impl Shared {
         let mut devices: Vec<String> = c.device.keys().cloned().collect();
         devices.sort();
         let mut last = self.last_cluster.lock().unwrap();
+        // Each device that joined or left, with who caused the update: a Cast receiver dropping
+        // out right after a transfer shows here with its details.
+        if last.devices != devices {
+            for id in devices.iter().filter(|d| !last.devices.contains(d)) {
+                if let Some(d) = c.device.get(id).filter(|_| id != me) {
+                    log::info!(
+                        "device appeared: {id} ({}): type {:?}, {} {}, sw {:?}, client {}, group {}, offline {}, social {} ({why}); active {}",
+                        d.name,
+                        d.device_type.enum_value_or_default(),
+                        d.brand,
+                        d.model,
+                        d.device_software_version,
+                        d.client_id,
+                        d.is_group,
+                        d.is_offline,
+                        d.is_social_connect,
+                        self.device(&c.active_device_id),
+                    );
+                }
+            }
+            for id in last.devices.iter().filter(|d| !devices.contains(d) && d.as_str() != me) {
+                log::info!(
+                    "device left: {} ({why}); was active {}, active now {}",
+                    self.device(id),
+                    last.active == *id,
+                    self.device(&c.active_device_id),
+                );
+            }
+        }
         if last.summary == summary {
             return;
         }
@@ -659,11 +688,22 @@ fn on_social_push(sh: &Shared, uri: &str, v: &Value, me: &str, unknown: &mut std
         // Any session push means "read the Jam again"; the payload only adds the reason.
         SocialPush::SessionUpdate => {
             let reason = crate::jam::push_reason(v);
-            log::info!("jam push {reason}");
+            // Payload field names once per reason (no values): who started/changed a Jam may be in there.
+            let keys = if unknown.len() < 50 && unknown.insert(format!("keys:{reason}")) {
+                format!("; payload keys {}", crate::jam::payload_keys(v))
+            } else {
+                String::new()
+            };
+            log::info!("jam push {reason}: {}{keys}", crate::jam::describe_push_session(v, me));
             sh.jam_version.send_modify(|(version, r)| { *version = version.wrapping_add(1); *r = reason; });
         }
         SocialPush::Broadcast(b) => {
-            log::info!("jam push broadcast_status_update: {:?} (device {})", b.status, if b.device_id == me { "me" } else { "other/none" });
+            let device = match (b.is_this_device, b.device_id.is_empty()) {
+                (true, _) => "me".to_owned(),
+                (false, true) => "none".to_owned(),
+                (false, false) => format!("other: {} {}", if b.device_name.is_empty() { "?" } else { &b.device_name }, b.device_id),
+            };
+            log::info!("jam push broadcast_status_update: {:?} (device {device})", b.status);
             sh.jam_social.send_modify(|e| {
                 e.version = e.version.wrapping_add(1);
                 e.kind = JamSocialKind::BroadcastStatus;
@@ -763,8 +803,9 @@ async fn run(session: &Session, sh: &Arc<Shared>) -> Result<(), CoreError> {
             },
             upd = clusters.next() => match upd {
                 Some(Ok(upd)) => if let Some(c) = upd.cluster.as_ref() {
-                    let changed: Vec<&str> = upd.devices_that_changed.iter()
-                        .map(|d| if *d == me { "me" } else { c.device.get(d).map_or(d.as_str(), |i| i.name.as_str()) })
+                    // Devices that left are gone from the cluster: name them from earlier clusters.
+                    let changed: Vec<String> = upd.devices_that_changed.iter()
+                        .map(|d| if *d == me { "me".into() } else { c.device.get(d).map_or_else(|| sh.device(d), |i| i.name.clone()) })
                         .collect();
                     let reason = upd.update_reason.enum_value_or_default();
                     sh.note_cluster(c, &me, &format!("{reason:?} by {}", changed.join(", ")));

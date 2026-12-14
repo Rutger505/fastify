@@ -193,7 +193,7 @@ class AuthManager(
     }
 
     /** Non-2xx from the token endpoint; [body] is Spotify's error JSON (no tokens). */
-    class TokenEndpointException(val code: Int, val body: String) : Exception("token endpoint $code: $body")
+    class TokenEndpointException(val code: Int, val body: String) : Exception("token endpoint $code: ${body.take(200).replace('\n', ' ')}")
 
     /** Accept loopback connections until the /login redirect arrives. */
     private fun awaitCode(server: ServerSocket, expectedState: String): String {

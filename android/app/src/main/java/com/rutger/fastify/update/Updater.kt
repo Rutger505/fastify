@@ -131,6 +131,7 @@ class Updater(
                 _status.value = UpdateStatus.Failed("check: ${e.javaClass.simpleName}: ${e.message}", null)
                 return@withLock describe()
             }
+            AppLog.d("Update", "check (${if (fromWorker) "worker" else "app"}): CDN has v${release.versionCode}, running v${BuildConfig.VERSION_CODE}")
             if (release.versionCode <= BuildConfig.VERSION_CODE) {
                 dir.deleteRecursively()
                 abandonAllSessions()
@@ -300,14 +301,16 @@ class Updater(
     /** Downloads to a .part file and only renames it after the sha256 matches: a final file is verified. */
     private fun download(r: Release): File {
         val target = apkFile(r)
-        if (target.exists()) return target
+        if (target.exists()) return target.also { AppLog.d("Update", "v${r.versionCode}: ${it.name} already downloaded") }
+        AppLog.i("Update", "downloading v${r.versionCode} (${r.apk})")
+        val started = System.currentTimeMillis()
         dir.deleteRecursively()
         dir.mkdirs()
         val part = File(dir, target.name + ".part")
         val digest = MessageDigest.getInstance("SHA-256")
         val req = Request.Builder().url("$baseUrl/${r.apk}").build()
         http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("HTTP ${resp.code} for ${r.apk}")
+            if (!resp.isSuccessful) error("HTTP ${resp.code} for ${r.apk}: ${runCatching { resp.peekBody(200).string() }.getOrDefault("").replace('\n', ' ')}")
             resp.body.byteStream().use { input ->
                 part.outputStream().use { out ->
                     val buf = ByteArray(64 * 1024)
@@ -320,6 +323,7 @@ class Updater(
                         digest.update(buf, 0, n)
                         total += n
                         if (total - reported > 512 * 1024) {
+                            if (total / (10 * 1024 * 1024) != reported / (10 * 1024 * 1024)) AppLog.d("Update", "v${r.versionCode}: ${total / 1024 / 1024} MB downloaded")
                             reported = total
                             _status.value = UpdateStatus.Downloading(r, total)
                         }
@@ -334,6 +338,7 @@ class Updater(
             error("sha256 mismatch: got $sha, expected ${r.sha256} ($bytes bytes)")
         }
         if (!part.renameTo(target)) error("rename ${part.name} failed")
+        AppLog.i("Update", "v${r.versionCode} downloaded: ${target.length() / 1024} KB in ${System.currentTimeMillis() - started} ms, sha256 ok")
         return target
     }
 

@@ -17,6 +17,9 @@ class JamSettings(context: Context) {
     /** Broadcast our hosted Jam; re-applied to every new Jam we host. */
     val autoInvite: StateFlow<Boolean> = _autoInvite
 
+    /** Auto-invite was ever switched: only then "off" is re-applied too (else Spotify's default stays). */
+    val autoInviteChosen: Boolean get() = prefs.contains(KEY_AUTO_INVITE)
+
     fun setNearby(on: Boolean) {
         if (_nearby.value == on) return
         prefs.edit().putBoolean(KEY_NEARBY, on).apply()
@@ -25,7 +28,7 @@ class JamSettings(context: Context) {
     }
 
     fun setAutoInvite(on: Boolean) {
-        if (_autoInvite.value == on) return
+        if (_autoInvite.value == on && autoInviteChosen) return
         prefs.edit().putBoolean(KEY_AUTO_INVITE, on).apply()
         _autoInvite.value = on
         AppLog.i("Settings", "Jam auto-invite ${if (on) "on" else "off"}")

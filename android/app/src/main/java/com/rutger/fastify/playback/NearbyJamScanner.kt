@@ -331,7 +331,7 @@ class NearbyJamScanner(
         val url = "http://$hostText:${info.port}${if (path.startsWith("/")) path else "/$path"}?action=getInfo"
         runCatching {
             lanHttp.newCall(Request.Builder().url(url).get().build()).execute().use { r ->
-                if (!r.isSuccessful) error("HTTP ${r.code}")
+                if (!r.isSuccessful) error("HTTP ${r.code}: ${runCatching { r.peekBody(200).string() }.getOrDefault("").replace('\n', ' ')}")
                 JSONObject(r.body.string()).optString("deviceID")
             }
         }.onSuccess { id ->
