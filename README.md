@@ -238,10 +238,15 @@ The app updates itself from the CDN (`update/Updater.kt`), the way app stores do
 
 - **Check** `version.json`: at launch, on foreground (at most every 30 min) and every 6 h from a
   WorkManager job (unmetered network, battery not low), also while the app is closed.
-- **Download** the APK and verify its sha256.
+- **Download** the APK to `noBackupFilesDir/updates` (not the cache: Android evicts that) and verify its sha256.
 - **Install** with `PackageInstaller.commitSessionAfterInstallConstraintsAreMet`: Android installs it
   without UI once Fastify is not in the foreground (not visible, not playing) and not in a call. No
   `setAppNotInteractingRequired`: it counts network traffic, and the librespot keep-alive never stops.
+- **Stuck sessions**: Android keeps the constraint wait in memory only (gone after a reboot) and times
+  it out on uptime, so a session can wait forever without a result. A check that finds a session older
+  than the 24 h timeout (+1 h), or its APK gone, abandons it and starts over; from the worker, with
+  Fastify not visible and no foreground service, it commits right away without constraints. Install
+  tap with the APK gone downloads it again first.
 - Silent only when Fastify is the installer of record. The first update after a manual install needs
   a tap (Home card + notification), and so does every update Play Protect wants to check.
 
