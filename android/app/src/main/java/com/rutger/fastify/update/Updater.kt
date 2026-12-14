@@ -1,9 +1,11 @@
 package com.rutger.fastify.update
 
+import android.app.ActivityManager
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import androidx.core.app.NotificationCompat
@@ -60,9 +62,11 @@ sealed interface UpdateStatus {
  * Self-update from the CDN, the way app stores do it:
  * - Check: on app start, on foreground (at most every 30 min) and from [UpdateWorker] every 6 h
  *   (WorkManager, unmetered network, battery not low), also while the app is closed.
- * - Download + verify sha256.
+ * - Download + verify sha256, into noBackupFilesDir (cacheDir gets evicted while a session waits).
  * - Install: when Fastify is the installer of record, commit the session with
  *   [PackageInstaller.InstallConstraints] (not foreground, so not visible or playing; not in a call). Android itself installs it at the right moment, without UI, even when our process is dead.
+ *   Android keeps that wait in memory only (lost on reboot): a session older than the timeout
+ *   without a result is abandoned and redone; the worker installs it right away when Fastify isn't in use.
  *   Otherwise (first update) Home shows a card and a notification asks for the tap.
  */
 class Updater(
@@ -76,7 +80,8 @@ class Updater(
 
     private val http by lazy { http().newBuilder().callTimeout(0, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build() }
     private val json = Json { ignoreUnknownKeys = true }
-    private val dir = File(app.cacheDir, "updates")
+    /** Not cacheDir: Android evicts that while a session waits, and installNow needs the file. */
+    private val dir = File(app.noBackupFilesDir, "updates")
     private val lock = Mutex()
     private val installer get() = app.packageManager.packageInstaller
     private val notifications get() = app.getSystemService(NotificationManager::class.java)
@@ -87,6 +92,7 @@ class Updater(
 
     fun start() {
         logVersionChange()
+        scope.launch(Dispatchers.IO) { dropOldCacheDir() }
         if (!enabled) return
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.UNMETERED)
@@ -108,11 +114,14 @@ class Updater(
      * Fetch version.json; download, verify and schedule the APK when it is newer. Returns a
      * one-line summary. The worker only runs on unmetered networks; app-triggered checks download on any.
      */
-    suspend fun check(): String = withContext(Dispatchers.IO) {
+    suspend fun check(fromWorker: Boolean = false): String = withContext(Dispatchers.IO) {
         if (!enabled) return@withContext "disabled in this build (no UPDATE_URL)"
         lock.withLock {
             val busy = _status.value
-            if (busy is UpdateStatus.Downloading || busy is UpdateStatus.Installing) return@withLock describe()
+            if (busy is UpdateStatus.Downloading || busy is UpdateStatus.Installing) {
+                AppLog.d("Update", "check skipped: ${busy.javaClass.simpleName} in progress")
+                return@withLock describe()
+            }
             lastCheck = System.currentTimeMillis()
             _status.value = UpdateStatus.Checking
             val release = try {
@@ -124,19 +133,36 @@ class Updater(
             }
             if (release.versionCode <= BuildConfig.VERSION_CODE) {
                 dir.deleteRecursively()
-                installer.mySessions.forEach { runCatching { installer.abandonSession(it.sessionId) } }
+                abandonAllSessions()
                 _status.value = UpdateStatus.UpToDate(release)
                 return@withLock describe()
             }
-            if (scheduledSession(release) != null) {
-                _status.value = UpdateStatus.Scheduled(release)
-                return@withLock describe()
+            var stuck = false
+            scheduledSession(release)?.let { session ->
+                val id = session.sessionId
+                val reason = staleReason(id, release)
+                if (reason == null) {
+                    AppLog.d("Update", "v${release.versionCode} session #$id still waiting for install constraints")
+                    _status.value = UpdateStatus.Scheduled(release)
+                    return@withLock describe()
+                }
+                // Android keeps constraint checks in memory only (lost on reboot) and times them out
+                // on uptime, so a session can wait forever without a result: start over.
+                AppLog.w("Update", "v${release.versionCode} session #$id abandoned: $reason")
+                abandonSession(id)
+                stuck = reason.timedOut
             }
             try {
                 val file = download(release)
                 val silent = canInstallSilently()
                 AppLog.i("Update", "v${release.versionCode} ready: ${file.name}, silent=$silent, ${release.notes.size} release notes")
-                if (silent) commit(release, interactive = false) else {
+                val idle = appIdle()
+                AppLog.d("Update", "install decision: silent=$silent stuck=$stuck fromWorker=$fromWorker idle=$idle")
+                if (silent && stuck && fromWorker && idle) {
+                    // Constraints were never reported met; we checked them ourselves just now.
+                    AppLog.i("Update", "v${release.versionCode}: previous session stuck, app not in use: installing now without constraints")
+                    commit(release, CommitMode.NOW)
+                } else if (silent) commit(release, CommitMode.CONSTRAINED) else {
                     _status.value = UpdateStatus.Ready(release)
                     if (!foreground.value) notifyNeedsTap(release, null)
                 }
@@ -148,16 +174,39 @@ class Updater(
         }
     }
 
-    /** User tapped install: installs right away (may show Android's confirmation) and closes the app. */
+    /**
+     * User tapped install: installs right away (may show Android's confirmation) and closes the app.
+     * Downloads the APK again first when it's gone.
+     */
     fun installNow() {
         val release = when (val s = _status.value) {
             is UpdateStatus.Ready -> s.release
             is UpdateStatus.Scheduled -> s.release
             is UpdateStatus.NeedsConfirmation -> s.release
-            is UpdateStatus.Failed -> s.release ?: return
-            else -> return
+            is UpdateStatus.Failed -> s.release
+            else -> null
         }
-        scope.launch(Dispatchers.IO) { lock.withLock { commit(release, interactive = true) } }
+        if (release == null) {
+            AppLog.w("Update", "install tap ignored: nothing to install (${_status.value.javaClass.simpleName})")
+            return
+        }
+        AppLog.i("Update", "install v${release.versionCode} requested by user")
+        scope.launch(Dispatchers.IO) {
+            lock.withLock {
+                if (!apkFile(release).exists()) {
+                    AppLog.i("Update", "v${release.versionCode}: ${apkFile(release).name} missing, downloading again")
+                    _status.value = UpdateStatus.Downloading(release, 0)
+                    try {
+                        download(release)
+                    } catch (e: Exception) {
+                        AppLog.w("Update", "download ${release.versionCode} failed", e)
+                        _status.value = UpdateStatus.Failed("download: ${e.javaClass.simpleName}: ${e.message}", release)
+                        return@withLock
+                    }
+                }
+                commit(release, CommitMode.INTERACTIVE)
+            }
+        }
     }
 
     fun describe(): String {
@@ -169,7 +218,7 @@ class Updater(
             is UpdateStatus.UpToDate -> "up to date, latest v${s.latest.versionCode}"
             is UpdateStatus.Downloading -> "downloading v${s.release.versionCode}: ${s.bytes / 1_048_576}/${s.release.size / 1_048_576} MB"
             is UpdateStatus.Ready -> "v${s.release.versionCode} downloaded, needs a tap"
-            is UpdateStatus.Scheduled -> "v${s.release.versionCode} scheduled, installs when Fastify is not in use"
+            is UpdateStatus.Scheduled -> "v${s.release.versionCode} scheduled ${scheduledAgo(s.release)}, installs when Fastify is not in use"
             is UpdateStatus.Installing -> "installing v${s.release.versionCode}"
             is UpdateStatus.NeedsConfirmation -> "v${s.release.versionCode} needs a tap to install"
             is UpdateStatus.Failed -> "FAILED ${s.message}"
@@ -198,12 +247,55 @@ class Updater(
 
     private fun apkFile(r: Release) = File(dir, "fastify-${r.versionCode}-${r.sha256.take(12)}.apk")
 
+    private val prefs get() = app.getSharedPreferences("update", Context.MODE_PRIVATE)
+
     /** Our session for [r], waiting for its install constraints (isCommitted stays false until then). */
     private fun scheduledSession(r: Release) = installer.mySessions.firstOrNull {
         it.appPackageName == app.packageName && sessionVersion(it.sessionId) == r.versionCode
     }
 
-    private fun sessionVersion(id: Int) = app.getSharedPreferences("update", android.content.Context.MODE_PRIVATE).getInt("session-$id", -1)
+    private fun sessionVersion(id: Int) = prefs.getInt("session-$id", -1)
+
+    private class Stale(val text: String, val timedOut: Boolean) {
+        override fun toString() = text
+    }
+
+    /** Why scheduled session [id] for [r] won't install by itself anymore, or null while it still can. */
+    private fun staleReason(id: Int, r: Release): Stale? {
+        val at = prefs.getLong("session-$id-at", 0)
+        if (at <= 0) return Stale("no schedule time recorded", timedOut = true)
+        val age = System.currentTimeMillis() - at
+        if (age > CONSTRAINT_TIMEOUT_MS + STALE_MARGIN_MS) return Stale("scheduled ${age / 3_600_000} h ago, past the ${CONSTRAINT_TIMEOUT_MS / 3_600_000} h constraint timeout without a result", timedOut = true)
+        if (!apkFile(r).exists()) return Stale("${apkFile(r).name} missing", timedOut = false)
+        return null
+    }
+
+    private fun scheduledAgo(r: Release): String {
+        val at = scheduledSession(r)?.let { prefs.getLong("session-${it.sessionId}-at", 0) } ?: 0
+        return if (at <= 0) "(time unknown)" else "${(System.currentTimeMillis() - at) / 60_000} min ago"
+    }
+
+    private fun abandonSession(id: Int) {
+        runCatching { installer.abandonSession(id) }.onFailure { AppLog.w("Update", "abandon session #$id failed", it) }
+        prefs.edit().remove("session-$id").remove("session-$id-at").apply()
+    }
+
+    private fun abandonAllSessions() = installer.mySessions.forEach { abandonSession(it.sessionId) }
+
+    /** Same test Android's install constraints use: no visible activity, no foreground service (not playing). */
+    private fun appIdle(): Boolean {
+        val info = ActivityManager.RunningAppProcessInfo().also { ActivityManager.getMyMemoryState(it) }
+        return !foreground.value && info.importance > ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE
+    }
+
+    /** Downloads used to live in cacheDir, which Android evicts: drop that dir once. */
+    private fun dropOldCacheDir() {
+        val old = File(app.cacheDir, "updates")
+        if (old.exists()) {
+            AppLog.i("Update", "removing old download dir ${old.path}")
+            old.deleteRecursively()
+        }
+    }
 
     /** Downloads to a .part file and only renames it after the sha256 matches: a final file is verified. */
     private fun download(r: Release): File {
@@ -245,20 +337,28 @@ class Updater(
         return target
     }
 
-    /**
-     * Writes the APK into a fresh session. Interactive: commit now (user is waiting, app closes).
-     * Otherwise: commit once Fastify is not in use; Android holds the session up to [CONSTRAINT_TIMEOUT_MS].
-     * Caller holds [lock].
-     */
-    private fun commit(r: Release, interactive: Boolean) {
+    private enum class CommitMode {
+        /** User is waiting: commit now, Android may ask for a tap, the app closes. */
+        INTERACTIVE,
+        /** Android commits once Fastify is not in use, within [CONSTRAINT_TIMEOUT_MS]. */
+        CONSTRAINED,
+        /** Commit now without UI: only when we just checked Fastify isn't in use ([appIdle]). */
+        NOW,
+    }
+
+    /** Writes the verified APK into a fresh session and commits it per [mode]. Caller holds [lock]. */
+    private fun commit(r: Release, mode: CommitMode) {
         val file = apkFile(r)
         if (!file.exists()) {
+            // Callers download first; only a race with deletion gets here.
+            AppLog.e("Update", "commit ${r.versionCode}: ${file.name} missing after download")
             _status.value = UpdateStatus.Failed("install: ${file.name} missing, re-check", r)
             return
         }
-        AppLog.i("Update", "committing v${r.versionCode}, interactive=$interactive")
+        val interactive = mode == CommitMode.INTERACTIVE
+        AppLog.i("Update", "committing v${r.versionCode}, mode=$mode")
         try {
-            installer.mySessions.forEach { runCatching { installer.abandonSession(it.sessionId) } }
+            abandonAllSessions()
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
                 setAppPackageName(app.packageName)
                 setSize(file.length())
@@ -266,7 +366,7 @@ class Updater(
                 setPackageSource(PackageInstaller.PACKAGE_SOURCE_OTHER)
             }
             val id = installer.createSession(params)
-            app.getSharedPreferences("update", android.content.Context.MODE_PRIVATE).edit().putInt("session-$id", r.versionCode).apply()
+            prefs.edit().putInt("session-$id", r.versionCode).putLong("session-$id-at", System.currentTimeMillis()).apply()
             installer.openSession(id).use { session ->
                 session.openWrite("fastify.apk", 0, file.length()).use { out ->
                     file.inputStream().use { it.copyTo(out) }
@@ -277,19 +377,23 @@ class Updater(
                 .putExtra(UpdateReceiver.EXTRA_INTERACTIVE, interactive)
                 .putExtra(UpdateReceiver.EXTRA_VERSION, r.versionCode)
             val sender = PendingIntent.getBroadcast(app, id, intent, PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT).intentSender
-            if (interactive) {
-                _status.value = UpdateStatus.Installing(r)
-                installer.openSession(id).use { it.commit(sender) }
-            } else {
-                // Not foreground = not visible and no foreground service, so not playing (PlaybackService).
-                // No setAppNotInteractingRequired: it also counts any network traffic in the last
-                // minutes, and the librespot session's keep-alive would block the install forever.
-                val constraints = PackageInstaller.InstallConstraints.Builder()
-                    .setAppNotForegroundRequired()
-                    .setNotInCallRequired()
-                    .build()
-                installer.commitSessionAfterInstallConstraintsAreMet(id, sender, constraints, CONSTRAINT_TIMEOUT_MS)
-                _status.value = UpdateStatus.Scheduled(r)
+            when (mode) {
+                CommitMode.INTERACTIVE, CommitMode.NOW -> {
+                    _status.value = UpdateStatus.Installing(r)
+                    installer.openSession(id).use { it.commit(sender) }
+                }
+                CommitMode.CONSTRAINED -> {
+                    // Not foreground = not visible and no foreground service, so not playing (PlaybackService).
+                    // No setAppNotInteractingRequired: it also counts any network traffic in the last
+                    // minutes, and the librespot session's keep-alive would block the install forever.
+                    val constraints = PackageInstaller.InstallConstraints.Builder()
+                        .setAppNotForegroundRequired()
+                        .setNotInCallRequired()
+                        .build()
+                    installer.commitSessionAfterInstallConstraintsAreMet(id, sender, constraints, CONSTRAINT_TIMEOUT_MS)
+                    _status.value = UpdateStatus.Scheduled(r)
+                    AppLog.i("Update", "v${r.versionCode} scheduled as session #$id")
+                }
             }
         } catch (e: Exception) {
             AppLog.e("Update", "commit ${r.versionCode} failed", e)
@@ -346,7 +450,7 @@ class Updater(
     }
 
     private fun logVersionChange() {
-        val prefs = app.getSharedPreferences("update", android.content.Context.MODE_PRIVATE)
+        val prefs = app.getSharedPreferences("update", Context.MODE_PRIVATE)
         val previous = prefs.getInt("versionCode", -1)
         if (previous != BuildConfig.VERSION_CODE) {
             AppLog.i("Update", "now running ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_HASH}), was v$previous")
@@ -359,6 +463,8 @@ class Updater(
         const val CHECK_INTERVAL_HOURS = 6L
         const val FOREGROUND_CHECK_MS = 30 * 60 * 1000L
         const val CONSTRAINT_TIMEOUT_MS = 24 * 60 * 60 * 1000L
+        /** Grace on top of [CONSTRAINT_TIMEOUT_MS] for Android's own timeout result to arrive. */
+        private const val STALE_MARGIN_MS = 60 * 60 * 1000L
         private const val CHANNEL = "updates"
         private const val NOTIFICATION_ID = 7001
     }
