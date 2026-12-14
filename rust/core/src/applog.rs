@@ -81,6 +81,17 @@ pub(crate) fn file_level(target: &str, message: &str, level: log::Level) -> log:
     }
 }
 
+/// Start of an HTTP error body for logs and errors: one line, max 200 chars (char-safe).
+pub(crate) fn body_snippet(body: &[u8]) -> String {
+    String::from_utf8_lossy(body)
+        .chars()
+        .take(200)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 /// Installs the core logger once.
 pub(crate) fn init() {
     #[cfg(target_os = "android")]
@@ -166,7 +177,15 @@ mod android {
 mod tests {
     use log::Level;
 
-    use super::{file_level, max_level};
+    use super::{body_snippet, file_level, max_level};
+
+    #[test]
+    fn snippet_is_one_short_line() {
+        let long = "é".repeat(300) + "\nnext";
+        let s = body_snippet(long.as_bytes());
+        assert_eq!(s.chars().count(), 200);
+        assert_eq!(body_snippet(b"{\"error\":\n\"x\"}"), "{\"error\": \"x\"}");
+    }
 
     #[test]
     fn debug_mode_opens_librespot_only() {

@@ -669,7 +669,7 @@ async fn lrclib(id: &str, m: &TrackMeta) -> Outcome {
 async fn lrclib_search(url: &str) -> Result<Vec<LrclibHit>, String> {
     let (status, body) = http_get(url).await?;
     if !status.is_success() {
-        return Err(format!("search HTTP {status}"));
+        return Err(format!("search HTTP {status}: {}", crate::applog::body_snippet(&body)));
     }
     serde_json::from_slice(&body).map_err(|e| format!("search response: {e}"))
 }
@@ -965,7 +965,7 @@ async fn mxm_call(url: &str) -> MxmCall {
         Err(e) => return MxmCall::Err(e),
     };
     if !status.is_success() {
-        return MxmCall::Err(format!("HTTP {status}"));
+        return MxmCall::Err(format!("HTTP {status}: {}", crate::applog::body_snippet(&body)));
     }
     let v: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,

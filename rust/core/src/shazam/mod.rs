@@ -67,8 +67,7 @@ pub async fn recognize(pcm: Vec<i16>) -> Result<Option<ShazamMatch>, CoreError> 
         .map_err(CoreError::other)?;
     let (status, body) = crate::pathfinder::send(req).await?;
     if !status.is_success() {
-        let text = String::from_utf8_lossy(&body);
-        return Err(CoreError::Network { msg: format!("Shazam HTTP {status}: {}", &text[..text.len().min(300)]) });
+        return Err(CoreError::Network { msg: format!("Shazam HTTP {status}: {}", crate::applog::body_snippet(&body)) });
     }
     let v: Value = serde_json::from_slice(&body).map_err(CoreError::other)?;
     Ok(parse(&v))

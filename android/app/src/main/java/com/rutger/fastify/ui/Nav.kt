@@ -88,6 +88,11 @@ private val fullScreen = setOf("player", "lyrics")
 
 /** App-wide navigation, available to sheets and rows through [LocalNavigator]. */
 class Navigator(private val nav: NavHostController) {
+    init {
+        // Route templates only (artist/{id}), so tap lines say where they came from.
+        nav.addOnDestinationChangedListener { _, dest, _ -> com.rutger.fastify.diag.UiLog.screenChanged(dest.route) }
+    }
+
     fun openCollection(c: Collection) =
         go("collection?c=" + Uri.encode(navJson.encodeToString(Collection.serializer(), c)))
 

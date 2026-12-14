@@ -15,6 +15,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.rutger.fastify.core.RemoteCommand
 import com.rutger.fastify.data.Track
 import com.rutger.fastify.diag.AppLog
+import com.rutger.fastify.diag.UiLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -133,6 +134,7 @@ class PlayerConnection(
      * reshuffles with the start track first.
      */
     fun play(tracks: List<Track>, startIndex: Int = -1, shuffle: Boolean? = null, contextUri: String? = null, contextTitle: String? = null) {
+        tap("play ${tracks.getOrNull(startIndex.coerceAtLeast(0))?.id ?: "-"} (index $startIndex of ${tracks.size}, context ${contextUri ?: "-"}, shuffle ${shuffle ?: "stored"})")
         if (contextUri != null && contextTitle != null) contextTitles.set(contextUri, contextTitle)
         val sh = shuffle ?: contextUri?.let(shuffles::get)
         // Jam guest listening here: the Jam plays it (on every device), then relays it back.
@@ -160,21 +162,22 @@ class PlayerConnection(
         play()
     }
 
-    fun togglePlay() = if (remoteOn) remote.togglePlay() else withController {
+    fun togglePlay() = tap(if (_state.value.isPlaying) "pause" else "play").let { if (remoteOn) remote.togglePlay() else withController {
         if (playbackState == Player.STATE_IDLE) prepare()
         // Buffering with play on counts as playing (UI shows pause): tapping pauses, no repeat play().
         if (isPlaying || (playWhenReady && playbackState == Player.STATE_BUFFERING)) pause() else play()
-    }
+    } }
 
-    fun next() = if (remoteOn) remote.next() else withController { seekToNext() }
-    fun previous() = if (remoteOn) remote.previous() else withController { seekToPrevious() }
+    fun next() = tap("next").let { if (remoteOn) remote.next() else withController { seekToNext() } }
+    fun previous() = tap("previous").let { if (remoteOn) remote.previous() else withController { seekToPrevious() } }
 
     /** Always the previous track (no restart-current-track rule), for the mini player swipe. */
-    fun previousTrack() = if (remoteOn) remote.previous() else withController { seekToPreviousMediaItem() }
-    fun seekTo(ms: Long) = if (remoteOn) remote.seekTo(ms) else withController { seekTo(ms) }
-    fun playQueueIndex(index: Int) = if (remoteOn) remote.playQueueIndex(index) else withController { seekTo(index, 0); play() }
+    fun previousTrack() = tap("previous track").let { if (remoteOn) remote.previous() else withController { seekToPreviousMediaItem() } }
+    fun seekTo(ms: Long) = tap("seek ${_state.value.positionMs / 1000} s -> ${ms / 1000} s").let { if (remoteOn) remote.seekTo(ms) else withController { seekTo(ms) } }
+    fun playQueueIndex(index: Int) = tap("queue item $index").let { if (remoteOn) remote.playQueueIndex(index) else withController { seekTo(index, 0); play() } }
     /** The player's shuffle button: the loaded queue (the service remembers it for its context). */
     fun toggleShuffle() {
+        tap("shuffle ${if (_state.value.shuffle) "off" else "on"}")
         if (!remoteOn) return withController { shuffleModeEnabled = !shuffleModeEnabled }
         val s = state.value
         s.contextUri?.let { shuffles.set(it, !s.shuffle) }
@@ -189,25 +192,30 @@ class PlayerConnection(
     fun toggleShuffle(contextUri: String?) {
         val s = state.value
         if (contextUri == null || isLoaded(contextUri, s)) toggleShuffle()
-        else shuffles.set(contextUri, !shuffles.get(contextUri))
+        else {
+            UiLog.tap("shuffle ${if (shuffles.get(contextUri)) "off" else "on"} for $contextUri (not loaded: stored for its next play)")
+            shuffles.set(contextUri, !shuffles.get(contextUri))
+        }
     }
 
     private fun isLoaded(contextUri: String, s: PlayerUiState) = s.current != null && s.contextUri == contextUri
-    fun cycleRepeat() = if (remoteOn) remote.cycleRepeat() else withController {
+    fun cycleRepeat() = tap("repeat (was ${_state.value.repeatMode})").let { if (remoteOn) remote.cycleRepeat() else withController {
         repeatMode = when (repeatMode) {
             Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
             Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
             else -> Player.REPEAT_MODE_OFF
         }
-    }
+    } }
 
     fun stopAndClear() {
+        tap("stop and clear")
         if (remoteOn) { remote.pause(); remote.detach(dismiss = true) }
         withController { setContext(null); stop(); clearMediaItems() }
     }
 
     /** Device picker "This phone": transfer playback from the active device here. */
     fun transferHere() {
+        tap("device picker: this phone")
         val active = remote.state.value?.activeDeviceId
         if (active == null) remote.detach(dismiss = true) else remote.transfer(from = active, to = null)
     }
@@ -223,6 +231,7 @@ class PlayerConnection(
      * else the active device.
      */
     fun transferTo(deviceId: String) {
+        tap("device picker: ${remote.state.value?.devices?.find { it.id == deviceId }?.name ?: deviceId}")
         val cluster = remote.state.value
         val active = cluster?.activeDeviceId
         val attached = remote.target.value
@@ -265,7 +274,7 @@ class PlayerConnection(
 
     // "Add to queue" items play after the current track and earlier queued ones, before the rest
     // of the playlist (like Spotify). In shuffle mode the service keeps them in that spot.
-    fun addToQueue(track: Track) = if (remoteOn) remote.addToQueue(track)
+    fun addToQueue(track: Track) = tap("add to queue ${track.id}").let { if (remoteOn) remote.addToQueue(track)
     else if (jam().redirect(RemoteCommand.AddToQueue(track.id))) Unit
     else withController {
         if (mediaItemCount == 0) {
@@ -276,18 +285,22 @@ class PlayerConnection(
         var at = currentMediaItemIndex + 1
         while (at < mediaItemCount && getMediaItemAt(at).isQueued) at++
         addMediaItem(at, track.toMediaItem(queued = true))
-    }
+    } }
 
-    fun removeFromQueue(index: Int) = if (remoteOn) remote.removeFromQueue(index) else withController {
+    fun removeFromQueue(index: Int) = tap("remove queue item $index").let { if (remoteOn) remote.removeFromQueue(index) else withController {
         if (index in 0 until mediaItemCount && index != currentMediaItemIndex) removeMediaItem(index)
-    }
+        else AppLog.d(TAG, "remove queue item $index ignored (current or out of range, $mediaItemCount items)")
+    } }
 
     /** Live position, for lyrics sync (the state ticker only updates twice a second). */
     fun position(): Long = if (remoteOn) remote.position() else controller?.currentPosition ?: _state.value.positionMs
 
+    private fun tap(action: String) = UiLog.tap(action, remote.target.value?.let { id -> "Connect device " + (remote.state.value?.devices?.find { it.id == id }?.name ?: id) } ?: "this phone")
+
     private fun withController(block: MediaController.() -> Unit) {
         val c = controller
         if (c != null) block(c) else {
+            AppLog.d(TAG, "no MediaController yet: command waits for the connection" + if (pending != null) ", replaces the one waiting" else "")
             pending = block
             connect()
         }

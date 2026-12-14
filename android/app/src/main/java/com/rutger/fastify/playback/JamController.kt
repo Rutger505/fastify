@@ -313,7 +313,8 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
     }
 
     fun setQueueOnly(enabled: Boolean) {
-        val jam = _state.value.jam ?: return
+        val jam = _state.value.jam ?: return AppLog.i(TAG, "queue-only ${if (enabled) "on" else "off"}: no Jam, ignored")
+        AppLog.i(TAG, "queue-only ${if (enabled) "on" else "off"} for Jam ${jam.sessionId} (UI: Jam sheet)")
         run("change Jam permissions") {
             core().jamSetQueueOnly(jam.sessionId, enabled)
             core().jamGet()
@@ -365,7 +366,7 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
             TOKEN.find(landed)?.let { return "https://open.spotify.com/socialsession/${it.groupValues[1]}" }
             val body = response.body.string()
             val token = TOKEN.find(body)?.groupValues?.get(1)
-                ?: error("${response.code}: link is not a Spotify Jam invite ($landed)")
+                ?: error("${response.code}: link is not a Spotify Jam invite (landed on ${response.request.url.host}${response.request.url.encodedPath.take(40)})")
             return "https://open.spotify.com/socialsession/$token"
         }
     }

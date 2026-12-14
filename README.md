@@ -220,14 +220,17 @@ All-Time Top Songs, Discover Weekly, Release Radar, Daily Mixes; found by search
 
 ## Logging
 
-`diag/AppLog.kt` (Kotlin) and `applog.rs` (core, forwarded into the same file). Share logs (Home → Settings → Diagnostics) sends every retained file, oldest first, plus logcat.
+`diag/AppLog.kt` (Kotlin) and `applog.rs` (core, forwarded into the same file). Share logs (Home → Settings → Diagnostics) sends every retained file, oldest first, plus logcat, under a header: version + versionCode + git hash, device, Android version, debug logging on/off, time range of the files.
+
+- **Debug logging** (Diagnostics switch, on by default; `AppLog.debug`, core `set_log_debug`): DEBUG lines of the app, our core and librespot also go to the file, so a shared log explains a bug afterwards without turning anything on first. Off: DEBUG is logcat only (librespot's not even there). Third-party crates (hyper, h2, rustls, tokio) stay at INFO either way. Never tokens, credentials or private URLs, also not at DEBUG; HTTP errors carry status + max 200 chars of body (`applog::body_snippet`).
 
 - INFO, always one line: every external event. Jams: who started one (`starting a Jam (UI: …)` vs `seen via push NEW_SESSION, not started or joined from this app` + host/device), session id changes, members joining/leaving/removed, the Jam's device changing. Connect requests (`connect request #N <endpoint> from <device> [we: ...] -> handled/ignored/failed; reply ...`), active device changes (old -> new), transfers, play/pause/skip/seek with their source (UI, notification, media button, Connect device, autoplay, focus guard; `PlaySource.with` around the player call, ExoPlayer calls every one a user request), session/dealer/Jam connection changes, network up/down, audio cache changes (cleared outside the app, limit change, clear, migration), errors.
-- DEBUG (`AppLog.d`, `log::debug!`; logcat only): periodic and repeated stuff, per-attempt lines (AP connects, retries), library fetch timings, buffering under 1 s, audio-focus ducks under 10 s, cluster changes that only touch the track or our own play state.
+- UI taps (`UiLog.tap`, INFO): what the user asked for, on which screen (`tap next on player -> this phone`); the PLAY/PAUSE/transfer lines say what happened. Screen changes, app foreground/background, trim memory, updater check/download steps too.
+- DEBUG (`AppLog.d`, `log::debug!`; file only in debug mode): periodic and repeated stuff, per-attempt lines (AP connects, retries), library fetch timings, buffering under 1 s, audio-focus ducks under 10 s, cluster changes that only touch the track or our own play state.
 - Loops (watchers, retries): `AppLog.w(..., repeated = true)`. First one in full, then `(xN more since <time>)` every 10 min; while the network is down only counted, summed up in the "network up" line. librespot warnings get this automatically.
 - Stack traces: once per kind per process, later ones one line.
 - No silent drops: every code path that ignores a Connect request or event logs why.
-- Files: `filesDir/logs/app-<start>.log`, new one per day or at 64 KB; kept max 5 days and 300 KB in total, oldest deleted first (small files: that only loses a small chunk). Bigger files (old layout, earlier limits) are cut to their last 64 KB.
+- Files: `filesDir/logs/app-<start>.log`, new one per day or at 1 MB; kept max 7 days and 16 MB in total (a few days of debug logging), oldest deleted first (small files: that only loses a small chunk). Bigger files (old layout) are cut to their last 1 MB.
 
 ## Build
 

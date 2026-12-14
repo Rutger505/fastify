@@ -27,6 +27,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppLog.d("App", "activity created (${if (savedInstanceState != null) "restored" else "fresh"}, action ${intent?.action ?: "-"})")
         enableEdgeToEdge()
         val c = container
         // Without this the media notification (and lock-screen controls) never shows. Also covers
@@ -53,6 +54,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        AppLog.d("App", "activity new intent: action ${intent.action ?: "-"}")
         handleIntent(intent)
     }
 
@@ -82,6 +84,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        AppLog.i("App", "foreground (logged in ${container.auth.isLoggedIn})")
         container.foreground.value = true
         container.updater.onForeground()
         // Binding the session early lets the service restore and prepare the last queue right away.
@@ -99,6 +102,12 @@ class MainActivity : ComponentActivity() {
         container.player.disconnect()
         container.remote.stop()
         container.foreground.value = false
+        AppLog.i("App", "background${if (isChangingConfigurations) " (configuration change)" else ""}")
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        AppLog.d("App", "activity destroyed (finishing $isFinishing, configuration change $isChangingConfigurations)")
+        super.onDestroy()
     }
 }
