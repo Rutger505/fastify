@@ -61,7 +61,6 @@ import com.rutger.fastify.data.CollectionKind
 import com.rutger.fastify.data.Track
 import com.rutger.fastify.ui.LocalNavigator
 import com.rutger.fastify.ui.theme.Green
-import com.rutger.fastify.ui.rememberAutoDismiss
 
 /** A row as shown: the track plus which copy of it this is in the full list (for removal). */
 private data class ShownRow(val track: Track, val occurrence: Int)
@@ -121,9 +120,7 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
 
     val listState = rememberLazyListState()
     // Items above the track rows: cover, search, controls, plus the conditional ones below.
-    // Refresh failure over cached data: transient. Nothing loaded: stays.
-    val shownError = rememberAutoDismiss(state.error, enabled = state.data != null)
-    val leadingItems = 3 + (if (shownError != null) 1 else 0) + (if (state.data == null && state.refreshing) 1 else 0) +
+    val leadingItems = 3 + (if (state.error != null) 1 else 0) + (if (state.data == null && state.refreshing) 1 else 0) +
         (if (query.isNotBlank() && shown.isEmpty() && state.data != null) 1 else 0)
     // Opened from the player header: center the playing track once its row exists (cached or fresh list).
     LaunchedEffect(focusTrackId, shown) {
@@ -219,7 +216,7 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
                     ) { Icon(Icons.Default.PlayArrow, "Play", modifier = Modifier.size(32.dp)) }
                 }
             }
-            shownError?.let { err ->
+            state.error?.let { err ->
                 item {
                     ErrorCard(
                         if (state.data == null) "Couldn't load tracks" else "Refresh failed, showing cached tracks",

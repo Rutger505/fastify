@@ -53,8 +53,6 @@ import com.rutger.fastify.core.CollabMember
 import com.rutger.fastify.core.PlaylistCollab
 import com.rutger.fastify.data.LibraryRepository
 import com.rutger.fastify.diag.AppLog
-import com.rutger.fastify.data.ERROR_DISMISS_MS
-import com.rutger.fastify.data.ErrorAutoDismiss
 import com.rutger.fastify.ui.theme.Green
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -64,10 +62,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/**
- * [error]: last failure, raw ("Load failed: Network: network: ..."); the data stays as it was.
- * Write failures and reload failures with data on screen go away after [ERROR_DISMISS_MS]; a failed first load stays.
- */
+/** [error]: last failure, raw ("Load failed: Network: network: ..."); the data stays as it was. */
 data class CollabState(
     val data: PlaylistCollab? = null,
     val loading: Boolean = true,
@@ -78,7 +73,6 @@ data class CollabState(
 class CollaboratorsViewModel(private val repo: LibraryRepository, private val playlistId: String) : ViewModel() {
     private val _state = MutableStateFlow(CollabState())
     val state: StateFlow<CollabState> = _state
-    private val errorDismiss = ErrorAutoDismiss(viewModelScope, _state, "Library", { it.error }) { it.copy(error = null) }
     private val _shareLinks = MutableSharedFlow<String>(extraBufferCapacity = 1)
 
     /** Invite links ready for the share sheet. */
@@ -113,7 +107,6 @@ class CollaboratorsViewModel(private val repo: LibraryRepository, private val pl
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             _state.update { it.copy(loading = false, error = "Load failed: ${e.javaClass.simpleName}: ${e.message}") }
-            if (_state.value.data != null) errorDismiss.arm()
         }
     }
 
@@ -130,7 +123,6 @@ class CollaboratorsViewModel(private val repo: LibraryRepository, private val pl
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 _state.update { it.copy(error = "$what failed: ${e.javaClass.simpleName}: ${e.message}") }
-                errorDismiss.arm()
             } finally {
                 _state.update { it.copy(busy = false) }
             }

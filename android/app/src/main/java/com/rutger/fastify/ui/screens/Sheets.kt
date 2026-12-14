@@ -80,7 +80,6 @@ import com.rutger.fastify.data.toTrack
 import com.rutger.fastify.diag.AppLog
 import com.rutger.fastify.ui.LocalNavigator
 import com.rutger.fastify.ui.theme.Green
-import com.rutger.fastify.ui.rememberAutoDismiss
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -266,7 +265,7 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
                         checkError = "Membership check failed: ${e.javaClass.simpleName}: ${e.message}"
                     }
                 }
-                rememberAutoDismiss(checkError)?.let { Text(it, modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                checkError?.let { Text(it, modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 LazyColumn(Modifier.fillMaxWidth().height(420.dp)) {
                     item(key = "new") {
                         CreateRow("New playlist") { creating = true }

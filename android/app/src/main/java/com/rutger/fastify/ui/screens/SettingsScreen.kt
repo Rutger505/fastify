@@ -46,7 +46,6 @@ import com.rutger.fastify.core.AudioCacheStats
 import com.rutger.fastify.core.NormalisationLevel
 import com.rutger.fastify.data.AudioCacheSettings
 import com.rutger.fastify.diag.AppLog
-import com.rutger.fastify.data.ErrorAutoDismiss
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -70,7 +69,6 @@ data class SettingsState(
 class SettingsViewModel(private val c: AppContainer) : ViewModel() {
     private val _state = MutableStateFlow(SettingsState(limit = c.audioCache.limitBytes))
     val state: StateFlow<SettingsState> = _state
-    private val errorDismiss = ErrorAutoDismiss(viewModelScope, _state, "Settings", { it.error }) { it.copy(error = null) }
 
     private val covers get() = SingletonImageLoader.get(c.app).diskCache
 
@@ -120,7 +118,6 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
             } catch (e: Exception) {
                 AppLog.w("Settings", "$what: ${e.message}", e)
                 _state.update { it.copy(error = what to "${e.javaClass.simpleName}: ${e.message}") }
-                errorDismiss.arm()
             } finally {
                 _state.update { it.copy(busy = false) }
             }

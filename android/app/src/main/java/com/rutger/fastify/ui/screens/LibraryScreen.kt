@@ -60,7 +60,6 @@ import com.rutger.fastify.data.mergePlayed
 import com.rutger.fastify.diag.AppLog
 import com.rutger.fastify.ui.LocalNavigator
 import com.rutger.fastify.ui.theme.Green
-import com.rutger.fastify.ui.rememberAutoDismiss
 import java.text.Collator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -123,8 +122,6 @@ fun LibraryScreen() {
     var query by rememberSaveable { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
     val home = state.data
-    // Refresh failure over cached data: transient. Nothing loaded: stays.
-    val shownError = rememberAutoDismiss(state.error, enabled = home != null)
     val shown = remember(home, localPlayed, filter, sort, query, searching) {
         home?.let { libraryItems(it, localPlayed, filter, sort, if (searching) query else "") }.orEmpty()
     }
@@ -194,7 +191,7 @@ fun LibraryScreen() {
                     }
                 }
             }
-            shownError?.let { err ->
+            state.error?.let { err ->
                 item(key = "l:error") {
                     ErrorCard(if (home == null) "Couldn't load your library" else "Refresh failed, showing cached library", err, onRetry = vm::refresh)
                 }
