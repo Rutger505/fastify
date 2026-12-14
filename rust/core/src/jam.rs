@@ -115,6 +115,9 @@ pub struct JamBroadcast {
     pub mdns_token: String,
     pub social_radar_token: String,
     pub link_token: String,
+    /// device_id is this phone's Connect device (also when Spotify leaves it out of our own
+    /// jam_status). A Jam playing elsewhere (Chromecast) reports that device's broadcast.
+    pub is_this_device: bool,
 }
 
 /// A guest's pending request to join our Jam (host approval on).
@@ -423,6 +426,31 @@ pub(crate) fn push_reason(value: &Value) -> String {
     str_of(value, &["reason"]).unwrap_or_default().chars().take(64).collect()
 }
 
+/// Who/where of a session_update push's session for the log: id, owner, host device, members.
+pub(crate) fn describe_push_session(v: &Value, me: &str) -> String {
+    let Some(session) = field(v, &["session"]) else { return "no session in the push".into() };
+    let Some(jam) = parse(session) else { return "inactive/empty session".into() };
+    let device = match (jam.host_device_name.as_str(), jam.host_device_id.as_str()) {
+        ("", "") => "unknown device".to_owned(),
+        (name, id) if !me.is_empty() && id == me => format!("{} (this phone)", if name.is_empty() { "?" } else { name }),
+        (name, id) => format!("{} {id}", if name.is_empty() { "?" } else { name }),
+    };
+    format!(
+        "session {}, host {} on {device}, {}, {} members [{}]",
+        jam.session_id,
+        if jam.host_name.is_empty() { "?" } else { &jam.host_name },
+        if jam.is_host { "our account hosts" } else { "we're a guest" },
+        jam.members.len(),
+        jam.members.iter().map(|m| m.name.as_str()).take(10).collect::<Vec<_>>().join(", "),
+    )
+}
+
+/// Top-level keys of a push and of its session (names only) for the log.
+pub(crate) fn payload_keys(v: &Value) -> String {
+    let keys = |v: &Value| v.as_object().map(|o| o.keys().take(40).cloned().collect::<Vec<_>>().join(",")).unwrap_or_default();
+    format!("[{}] session [{}]", keys(v), field(v, &["session"]).map(keys).unwrap_or_default())
+}
+
 fn device(session: &Session) -> Result<String, CoreError> {
     let id = session.device_id();
     segment(&id, "device id").map(str::to_owned)
@@ -434,29 +462,93 @@ async fn current(session: &Session) -> Result<Option<JamInfo>, CoreError> {
     Ok(request(session, Method::GET, &path, None).await?.as_ref().and_then(parse))
 }
 
-/// Short spotify.link invite; keeps open.spotify.com/socialsession/<token> when it fails.
+/// The invite (QR, copy, share) of one join token. Re-generating it on every re-read (every push,
+/// ~50 s) gave a different spotify.link each time, so the QR changed under the camera; now one
+/// dispenser call per join token, again after [SHARE_LINK_TTL] (or [SHARE_LINK_RETRY] after a
+/// failure, which keeps the open.spotify.com link meanwhile).
+struct ShareLink {
+    token: String,
+    url: String,
+    at: std::time::Instant,
+    ttl: std::time::Duration,
+}
+
+static SHARE_LINK: tokio::sync::Mutex<Option<ShareLink>> = tokio::sync::Mutex::const_new(None);
+const SHARE_LINK_TTL: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
+const SHARE_LINK_RETRY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// First characters of a token or link code for logs: enough to tell them apart, not to join.
+pub(crate) fn token_prefix(token: &str) -> String {
+    format!("{}…", token.chars().take(4).collect::<String>())
+}
+
+/// "spotify.link/j0WH…" / "open.spotify.com/socialsession/0SXW…" for logs.
+fn link_for_log(url: &str) -> String {
+    let url = url.trim_start_matches("https://");
+    match url.rsplit_once('/') {
+        Some((head, tail)) => format!("{head}/{}", token_prefix(tail)),
+        None => token_prefix(url),
+    }
+}
+
+/// shareable_url when it's an https spotify.link / open.spotify.com link.
+fn shareable_url(result: &Value) -> Option<&str> {
+    let url = str_of(result, &["shareable_url", "shareableUrl"])?;
+    let parsed = http::Uri::try_from(url).ok()?;
+    let host = parsed.host().unwrap_or_default();
+    (parsed.scheme_str() == Some("https") && matches!(host, "spotify.link" | "open.spotify.com")).then_some(url)
+}
+
+/// Short spotify.link invite (like Spotify's share sheet; opens the Spotify app at
+/// socialsession/<token>, browsers land on open.spotify.com/socialsession/<token>); keeps
+/// open.spotify.com/socialsession/<token> when the dispenser fails.
 async fn with_share_link(session: &Session, mut jam: JamInfo) -> JamInfo {
     let Some(token) = jam.invite_url.strip_prefix(SHARE_BASE).map(str::to_owned) else { return jam };
+    // Held across the request: concurrent re-reads (push + watcher) wait and reuse the answer.
+    let mut cache = SHARE_LINK.lock().await;
+    if let Some(c) = cache.as_ref().filter(|c| c.token == token && c.at.elapsed() < c.ttl) {
+        log::debug!("jam share link: reusing {} for join token {}", link_for_log(&c.url), token_prefix(&token));
+        jam.invite_url = c.url.clone();
+        return jam;
+    }
+    let why = match cache.as_ref() {
+        None => "first for this process",
+        Some(c) if c.token != token => "join token changed",
+        Some(c) if c.url.starts_with(SHARE_BASE) => "retry after failure",
+        Some(_) => "expired",
+    };
     let body = json!({
         "spotify_uri": format!("spotify:socialsession:{token}"),
         "custom_data": [{"key":"ssp","value":"1"},{"key":"app_destination","value":"socialsession"}],
         "link_preview": {"image_url": format!("https://shareables.scdn.co/publish/socialsession/{token}")},
         "utm_parameters": {"utm_medium":"share-link","utm_source":"share-options-sheet"}
     });
-    match request(session, Method::POST, "/url-dispenser/v1/generate-url", Some(body)).await {
-        Ok(Some(result)) => {
-            if let Some(url) = str_of(&result, &["shareable_url"]) {
-                if let Ok(parsed) = http::Uri::try_from(url) {
-                    let host = parsed.host().unwrap_or_default();
-                    if parsed.scheme_str() == Some("https") && matches!(host, "spotify.link" | "open.spotify.com") {
-                        jam.invite_url = url.to_owned();
-                    }
-                }
+    let opts = Opts { quiet: true, ..Opts::default() }; // the outcome is logged below
+    let answer = request_with(session, Method::POST, "/url-dispenser/v1/generate-url", Some(body), opts).await;
+    let (url, ttl) = match &answer {
+        Ok(Some(result)) => match shareable_url(result) {
+            Some(url) => {
+                log::info!("jam share link ({why}): ok, {} for join token {}", link_for_log(url), token_prefix(&token));
+                (url.to_owned(), SHARE_LINK_TTL)
             }
+            None => {
+                let keys: Vec<&str> = result.as_object().map(|o| o.keys().map(String::as_str).take(10).collect()).unwrap_or_default();
+                log::warn!("jam share link ({why}): no usable shareable_url (keys {keys:?}), invite stays {}", link_for_log(&jam.invite_url));
+                (jam.invite_url.clone(), SHARE_LINK_RETRY)
+            }
+        },
+        Ok(None) => {
+            log::warn!("jam share link ({why}): empty answer, invite stays {}", link_for_log(&jam.invite_url));
+            (jam.invite_url.clone(), SHARE_LINK_RETRY)
         }
-        Ok(None) => {}
-        Err(e) => log::warn!("jam share link: {e}"),
-    }
+        // request_with logged the error itself.
+        Err(_) => {
+            log::info!("jam share link ({why}): dispenser failed, invite stays {}", link_for_log(&jam.invite_url));
+            (jam.invite_url.clone(), SHARE_LINK_RETRY)
+        }
+    };
+    jam.invite_url = url.clone();
+    *cache = Some(ShareLink { token, url, at: std::time::Instant::now(), ttl });
     jam
 }
 
@@ -701,6 +793,7 @@ fn parse_broadcast(v: &Value) -> JamBroadcast {
         mdns_token: token_of(v, &["mdns_token", "mdnsToken"]),
         social_radar_token: token_of(v, &["social_radar_token", "socialRadarToken"]),
         link_token: token_of(v, &["link_token", "linkToken"]),
+        is_this_device: false,
     }
 }
 
@@ -804,7 +897,9 @@ pub(crate) fn social_push(uri: &str, v: &Value, me: &str) -> SocialPush {
                 let all: Vec<&Value> = array(Some(v), &["deviceBroadcastStatuses", "device_broadcast_statuses"]).collect();
                 all.iter().find(|b| str_of(b, &["deviceId", "device_id"]) == Some(me)).or(all.first()).copied()
             });
-            SocialPush::Broadcast(own.map(parse_broadcast).unwrap_or_default())
+            let mut b = own.map(parse_broadcast).unwrap_or_default();
+            b.is_this_device = !me.is_empty() && b.device_id == me;
+            SocialPush::Broadcast(b)
         }
         "join_request_updates" => SocialPush::JoinRequests {
             status: text(v, &["request_status", "requestStatus"], 64),
@@ -818,7 +913,8 @@ pub(crate) fn social_push(uri: &str, v: &Value, me: &str) -> SocialPush {
 pub async fn status(session: &Session, device_id: &str) -> Result<JamStatus, CoreError> {
     let device = if device_id.is_empty() { device(session)? } else { segment(device_id, "device id")?.to_owned() };
     let path = format!("/social-connect/v2/devices/{device}/jam_status");
-    let status = request_with(session, Method::GET, &path, None, BARE).await?.as_ref().map(parse_status).unwrap_or_default();
+    let mut status = request_with(session, Method::GET, &path, None, BARE).await?.as_ref().map(parse_status).unwrap_or_default();
+    status.broadcast.is_this_device = status.broadcast.device_id == device || (device_id.is_empty() && status.broadcast.device_id.is_empty());
     log::debug!(
         "jam status: broadcast {:?}, {} join requests, waiting {}, session {}",
         status.broadcast.status,
@@ -829,20 +925,27 @@ pub async fn status(session: &Session, device_id: &str) -> Result<JamStatus, Cor
     Ok(status)
 }
 
-/// "Auto-invite people nearby" for our device. Required body fields unverified (web sends
-/// status + device id); device_type "SMARTPHONE" like our Connect device.
-pub async fn set_broadcast(session: &Session, enabled: bool, device_name: &str) -> Result<(), CoreError> {
-    let device = device(session)?;
+/// "Auto-invite people nearby" for a device: target_id "" = ours (device_type "SMARTPHONE" like
+/// our Connect device), else the device our Jam plays on (Chromecast; unverified, sent without
+/// device_type). Required body fields unverified (web sends status + device id). Spotify confirms
+/// with a broadcast_status_update push; the caller reconciles with that, not with this answer.
+pub async fn set_broadcast(session: &Session, enabled: bool, target_id: &str, device_name: &str) -> Result<(), CoreError> {
+    let ours = device(session)?;
+    let device = if target_id.is_empty() { ours.clone() } else { segment(target_id, "device id")?.to_owned() };
     let status = if enabled { "BROADCAST_ON" } else { "BROADCAST_OFF" };
     let path = format!("/social-connect/v2/devices/set_broadcast_status?interaction_id={}", uuid::Uuid::new_v4());
-    let body = json!({"device_broadcast_status": {
+    let mut entry = json!({
         "broadcast_status": status,
         "device_id": device,
         "device_name": device_name,
-        "device_type": "SMARTPHONE",
-    }});
-    request_with(session, Method::POST, &path, Some(body), Opts { quiet: true, ..BARE_ONCE }).await?;
-    log::info!("jam broadcast -> {status}");
+    });
+    if device == ours {
+        entry["device_type"] = json!("SMARTPHONE");
+    }
+    let target = if device == ours { "this device".to_owned() } else { format!("{device_name} ({device})") };
+    request_with(session, Method::POST, &path, Some(json!({"device_broadcast_status": entry})), Opts { quiet: true, ..BARE_ONCE })
+        .await?;
+    log::info!("jam broadcast -> {status} for {target}: accepted, waiting for Spotify's push");
     Ok(())
 }
 
@@ -1068,7 +1171,7 @@ mod tests {
         let b = json!({"deviceBroadcastStatus": {"broadcastStatus": "BROADCAST_OFF", "deviceId": "me", "mdnsToken": {"token": "m"}}});
         for uri in ["hm://social-connect/v2/broadcast_status_update", "social-connect/v1/broadcast_status_update/"] {
             match social_push(uri, &b, "me") {
-                SocialPush::Broadcast(x) => assert_eq!((x.status, x.mdns_token.as_str()), (JamBroadcastStatus::Off, "m")),
+                SocialPush::Broadcast(x) => assert_eq!((x.status, x.mdns_token.as_str(), x.is_this_device), (JamBroadcastStatus::Off, "m", true)),
                 _ => panic!("{uri}"),
             }
         }
@@ -1076,6 +1179,11 @@ mod tests {
             {"deviceId": "me", "broadcastStatus": "BROADCAST_ON"}]});
         assert!(matches!(social_push("hm://social-connect/v2/broadcast_status_update", &list, "me"),
             SocialPush::Broadcast(JamBroadcast { status: JamBroadcastStatus::On, .. })));
+        let cast = json!({"deviceBroadcastStatus": {"broadcastStatus": "BROADCAST_ON", "deviceId": "cc", "deviceName": "Chromecast HD"}});
+        match social_push("hm://social-connect/v2/broadcast_status_update", &cast, "me") {
+            SocialPush::Broadcast(x) => assert_eq!((x.is_this_device, x.device_name.as_str()), (false, "Chromecast HD")),
+            _ => panic!(),
+        }
         let j = json!({"request_status": "PENDING", "request_queue": {"pending_requests": [{"requester_username": "g"}]}});
         match social_push("hm://social-connect/v2/join_request_updates?x=1", &j, "me") {
             SocialPush::JoinRequests { status, requests } => assert_eq!((status.as_str(), requests.len()), ("PENDING", 1)),
@@ -1084,6 +1192,28 @@ mod tests {
         assert!(matches!(social_push("hm://social-connect/v2/session_update", &Value::Null, "me"), SocialPush::SessionUpdate));
         assert!(matches!(social_push("hm://social-connect/v2/upsell_messages", &Value::Null, "me"),
             SocialPush::Other(p) if p == "social-connect/v2/upsell_messages"));
+    }
+
+    #[test]
+    fn share_link_logging_and_validation() {
+        assert_eq!(link_for_log("https://spotify.link/j0WHqiDFR8b"), "spotify.link/j0WH…");
+        assert_eq!(link_for_log("https://open.spotify.com/socialsession/0SXWqsOyptkGnZERlzBEpf"), "open.spotify.com/socialsession/0SXW…");
+        assert_eq!(shareable_url(&json!({"shareable_url": "https://spotify.link/abc"})), Some("https://spotify.link/abc"));
+        assert_eq!(shareable_url(&json!({"shareable_url": "http://spotify.link/abc"})), None);
+        assert_eq!(shareable_url(&json!({"shareable_url": "https://evil.example/abc"})), None);
+        assert_eq!(shareable_url(&json!({})), None);
+    }
+
+    #[test]
+    fn describes_session_pushes() {
+        let v = json!({"reason": "NEW_SESSION", "session": {"session_id": "s1", "join_session_token": "t", "session_owner_id": "u1",
+            "is_session_owner": true, "hostActiveDeviceId": "cc", "host_device_info": {"device_name": "Chromecast HD"},
+            "session_members": [{"id": "u1", "display_name": "Rutger", "is_current_user": true}]}});
+        let line = describe_push_session(&v, "me");
+        assert!(line.contains("session s1") && line.contains("host Rutger on Chromecast HD cc") && line.contains("our account hosts"), "{line}");
+        assert!(!line.contains("\"t\""), "no join token: {line}");
+        assert_eq!(describe_push_session(&json!({"reason": "SESSION_DELETED"}), "me"), "no session in the push");
+        assert!(payload_keys(&v).starts_with("[reason,session] session ["), "{}", payload_keys(&v));
     }
 
     #[test]

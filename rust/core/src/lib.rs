@@ -351,10 +351,11 @@ impl FastifyCore {
         self.with_jam(move |s| async move { jam::status(&s, &device_id).await }).await
     }
 
-    /// Turn "Auto-invite people nearby" on/off for this device (host).
-    pub async fn jam_set_broadcast(self: Arc<Self>, enabled: bool) -> Result<(), CoreError> {
-        let name = self.connect.device_name();
-        self.with_jam(move |s| async move { jam::set_broadcast(&s, enabled, &name).await }).await
+    /// Turn "Auto-invite people nearby" on/off (host). device_id "" = this device, else the
+    /// device our Jam plays on (JamBroadcast.device_id from a push) with its name.
+    pub async fn jam_set_broadcast(self: Arc<Self>, enabled: bool, device_id: String, device_name: String) -> Result<(), CoreError> {
+        let name = if device_id.is_empty() || device_name.is_empty() { self.connect.device_name() } else { device_name };
+        self.with_jam(move |s| async move { jam::set_broadcast(&s, enabled, &device_id, &name).await }).await
     }
 
     /// Jams behind discovered tokens (mDNS, Bluetooth, Connect device ids). Empty: no request.

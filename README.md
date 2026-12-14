@@ -136,7 +136,10 @@ them), UI in `JamSheet` (player bottom bar, Group icon), state in `JamController
 - A Jam is bound to our Connect device: every call sends `local_device_id` + the dealer
   connection id, so the Connect hub is started first. POST/PUT without a body gets 411: send `{}`.
 - Host (Premium): `current_or_new?activate=true&type=REMOTE`. Guests' skips/queue adds reach
-  `ConnectTarget` as normal Connect commands. Invite = url-dispenser spotify.link, QR in the sheet.
+  `ConnectTarget` as normal Connect commands. Invite = url-dispenser spotify.link, QR in the sheet:
+  one link per join token (re-generated after 6 h, 5 min after a failure, logged at INFO with
+  token/link prefix only); spotify.link sends Android to the Spotify app (`socialsession/<token>`),
+  browsers to open.spotify.com/socialsession/<token> (checked 2026-12).
 - Guest: `POST v3/sessions/join`, "Listen on this phone" (`LISTEN_AND_CONTROL`, falls back to
   `CONTROL` on 403) or "Play on the host's speaker" (`CONTROL`: `ConnectRemote` attaches to the
   Jam's device). Listening here, Spotify transfers the Jam to us; our own skip/seek/play/queue add
@@ -176,7 +179,12 @@ them), UI in `JamSheet` (player bottom bar, Group icon), state in `JamController
   Join = `jam_join_as(discovered_device)`; host approval -> "Waiting for X to accept", polled every
   5 s + join request pushes, max 5 min.
 - Nearby, host (`JamNearbyHost`): "Auto-invite people nearby" switch in the sheet, saved and
-  re-applied to every Jam we start; broadcast ON + mdns token -> NSD registers
+  re-applied to every Jam we start (off only once chosen). The broadcast_status_update push is the
+  truth: taps queue an intent (one request in flight, latest wins, pending until the push
+  confirms, 5 s), jam_status reads lag (flipped a confirmed OFF back ON) and only count with no
+  push in 15 s. Broadcast follows the Jam's device: phone <-> Chromecast moves get that device's
+  push; the saved choice is re-applied there once per Jam + device (other device: request names
+  its device id, unverified). Broadcast ON + mdns token -> NSD registers
   `_spotify-social-listening._tcp` TXT `token` (dropped on off / Jam end / process death). Join
   requests: list in the sheet (Accept / Reject / Reject all) + top banner.
 - Bluetooth social radar (`BleSocialRadar`, Spotify's format, foreground only): service
@@ -214,7 +222,7 @@ All-Time Top Songs, Discover Weekly, Release Radar, Daily Mixes; found by search
 
 `diag/AppLog.kt` (Kotlin) and `applog.rs` (core, forwarded into the same file). Share logs (Home → Settings → Diagnostics) sends every retained file, oldest first, plus logcat.
 
-- INFO, always one line: every external event. Connect requests (`connect request #N <endpoint> from <device> [we: ...] -> handled/ignored/failed; reply ...`), active device changes (old -> new), transfers, play/pause/skip/seek with their source (UI, notification, media button, Connect device, autoplay, focus guard; `PlaySource.with` around the player call, ExoPlayer calls every one a user request), session/dealer/Jam connection changes, network up/down, audio cache changes (cleared outside the app, limit change, clear, migration), errors.
+- INFO, always one line: every external event. Jams: who started one (`starting a Jam (UI: …)` vs `seen via push NEW_SESSION, not started or joined from this app` + host/device), session id changes, members joining/leaving/removed, the Jam's device changing. Connect requests (`connect request #N <endpoint> from <device> [we: ...] -> handled/ignored/failed; reply ...`), active device changes (old -> new), transfers, play/pause/skip/seek with their source (UI, notification, media button, Connect device, autoplay, focus guard; `PlaySource.with` around the player call, ExoPlayer calls every one a user request), session/dealer/Jam connection changes, network up/down, audio cache changes (cleared outside the app, limit change, clear, migration), errors.
 - DEBUG (`AppLog.d`, `log::debug!`; logcat only): periodic and repeated stuff, per-attempt lines (AP connects, retries), library fetch timings, buffering under 1 s, audio-focus ducks under 10 s, cluster changes that only touch the track or our own play state.
 - Loops (watchers, retries): `AppLog.w(..., repeated = true)`. First one in full, then `(xN more since <time>)` every 10 min; while the network is down only counted, summed up in the "network up" line. librespot warnings get this automatically.
 - Stack traces: once per kind per process, later ones one line.

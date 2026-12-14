@@ -117,7 +117,7 @@ private fun NoJam(busy: Boolean, jam: JamController) {
     val context = LocalContext.current
     var link by remember { mutableStateOf("") }
     var typing by remember { mutableStateOf(false) }
-    Button(onClick = jam::start, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Start a Jam") }
+    Button(onClick = { jam.start("UI: Jam sheet") }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Start a Jam") }
     HorizontalDivider(Modifier.padding(vertical = 16.dp))
     Text("Join a Jam", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 8.dp))
     NearbyList(busy, jam)
@@ -233,21 +233,27 @@ private fun HostNearby(busy: Boolean) {
     val nearby by c.nearbyJams.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { c.jamHost.refresh() }
     val request = rememberNearbyPermissionRequest()
-    val status = host.broadcast?.status
-    // The server's state once read; the saved choice until then.
-    val on = if (status == null || status == JamBroadcastStatus.UNKNOWN) autoInvite else status == JamBroadcastStatus.ON
+    val broadcast = host.broadcast
+    val status = broadcast?.status
+    // What we asked for until Spotify's push confirms it, then Spotify's state; the saved choice before any.
+    val on = host.pending ?: if (status == null || status == JamBroadcastStatus.UNKNOWN) autoInvite else status == JamBroadcastStatus.ON
+    val elsewhere = broadcast?.takeIf { !it.isThisDevice && it.deviceId.isNotBlank() }?.let { it.deviceName.ifBlank { it.deviceId } }
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("Auto-invite people nearby", fontWeight = FontWeight.Medium)
             Text("People on your Wi-Fi or nearby with Bluetooth will be invited.", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (elsewhere != null) {
+                Text("Setting of $elsewhere, where the Jam plays.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             if (status == JamBroadcastStatus.UNAVAILABLE) {
-                Text("Spotify says auto-invite isn't available for this device.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                Text("Spotify says auto-invite isn't available for ${elsewhere ?: "this device"}.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
         }
-        if (host.busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-        Switch(checked = on, enabled = !busy && !host.busy, onCheckedChange = { value ->
-            c.jamHost.setAutoInvite(value)
+        // Spotify hasn't confirmed the switch yet; taps meanwhile just change what's asked for.
+        if (host.pending != null) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+        Switch(checked = on, enabled = !busy, onCheckedChange = { value ->
+            c.jamHost.setAutoInvite(value, "UI: Jam sheet")
             if (value) request()
         })
     }
@@ -328,7 +334,7 @@ private fun JamDetails(jam: JamInfo, busy: Boolean, controller: JamController) {
     }
     HorizontalDivider(Modifier.padding(vertical = 12.dp))
     jam.members.forEach { member ->
-        MemberRow(member, onRemove = if (jam.isHost && !member.isCurrentUser && !busy) { { controller.kick(member.id) } } else null)
+        MemberRow(member, onRemove = if (jam.isHost && !member.isCurrentUser && !busy) { { controller.kick(member.id, "UI: Jam sheet") } } else null)
     }
     if (jam.isHost) {
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
@@ -342,7 +348,7 @@ private fun JamDetails(jam: JamInfo, busy: Boolean, controller: JamController) {
         }
         HostNearby(busy)
     }
-    OutlinedButton(onClick = { if (jam.isHost) confirmEnd = true else controller.leave() }, enabled = !busy,
+    OutlinedButton(onClick = { if (jam.isHost) confirmEnd = true else controller.leave("UI: Jam sheet") }, enabled = !busy,
         modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
         Text(if (jam.isHost) "End Jam" else "Leave Jam")
     }
@@ -350,7 +356,7 @@ private fun JamDetails(jam: JamInfo, busy: Boolean, controller: JamController) {
         onDismissRequest = { confirmEnd = false },
         title = { Text("End Jam?") },
         text = { Text("Ends it for everyone.") },
-        confirmButton = { TextButton(onClick = { confirmEnd = false; controller.leave() }) { Text("End") } },
+        confirmButton = { TextButton(onClick = { confirmEnd = false; controller.leave("UI: Jam sheet, end confirmed") }) { Text("End") } },
         dismissButton = { TextButton(onClick = { confirmEnd = false }) { Text("Cancel") } },
     )
 }

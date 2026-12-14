@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import android.os.SystemClock
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -66,6 +67,8 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
 
     private val generation = AtomicLong()
     private var watcher: Job? = null
+    /** Last start/join from this app + when (elapsedRealtime): attributes the Jam the next push shows. */
+    @Volatile private var localAction: Pair<String, Long>? = null
     /** Jam Spotify told us is over; sessions/current can keep answering it for a while after. */
     @Volatile private var endedId: String? = null
 
@@ -109,7 +112,7 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
     val guestSessionId: String?
         get() = _state.value.jam?.takeIf { !it.isHost && it.listeningHere }?.sessionId
 
-    fun openSheet() { _sheet.value = true; refresh() }
+    fun openSheet() { _sheet.value = true; refresh("Jam sheet opened") }
     fun closeSheet() { _sheet.value = false; _state.value = _state.value.copy(invite = null, preview = null, nearby = null, error = null) }
 
     /** Watch pushes for the app's lifetime: the service needs the Jam state in the background too. */
@@ -117,7 +120,7 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
     fun startWatching() {
         if (watcher?.isActive == true) return
         watcher = scope.launch(Dispatchers.IO) {
-            refresh()
+            refresh("app start")
             var version = 0uL
             var failures = 0
             var idlePolls = 0
@@ -131,12 +134,12 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
                             AppLog.i(TAG, "push ${e.reason}")
                             notice(e.reason)?.let { _notices.tryEmit(it) }
                             if (e.reason in ENDED) ended(e.reason)
-                            refresh()
+                            refresh("push ${e.reason}")
                         } else if (_state.value.jam != null && ++idlePolls >= RECHECK_POLLS) {
                             // A push missed during a dealer reconnect would leave a dead Jam showing forever.
                             idlePolls = 0
                             AppLog.d(TAG, "no push for a while, re-reading the Jam")
-                            refresh()
+                            refresh("periodic re-read")
                         }
                     }
                     .onFailure { e ->
@@ -164,9 +167,14 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
         _state.value = JamUiState(loaded = true)
     }
 
-    fun refresh() = run("refresh", quiet = true) { core().jamGet() }
+    /** Re-read the Jam; [cause] (push reason, sheet opened, ...) names who changed it in the log. */
+    fun refresh(cause: String = "re-read") = run("refresh", quiet = true, cause = cause) { core().jamGet() }
 
-    fun start() = run("start Jam") { core().jamStart().also { endedId = null } }
+    fun start(source: String) {
+        AppLog.i(TAG, "starting a Jam ($source)")
+        localAction = "started here ($source)" to SystemClock.elapsedRealtime()
+        run("start Jam", cause = "started here ($source)") { core().jamStart().also { endedId = null } }
+    }
 
     /** Show [invite] (link, spotify:socialsession:, token) with who's in it, before joining. */
     fun openInvite(invite: String) {
@@ -198,6 +206,7 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
 
     /** Join a nearby Jam; one that needs the host's approval sends a join request and waits. */
     fun joinNearby(nearby: NearbyJam, listenHere: Boolean) {
+        localAction = "joined here (UI: nearby Jam)" to SystemClock.elapsedRealtime()
         val request = generation.incrementAndGet()
         _state.value = _state.value.copy(busy = true, error = null)
         scope.launch(Dispatchers.IO) {
@@ -269,7 +278,7 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
             status.session != null -> {
                 AppLog.i(TAG, "join request accepted by $host")
                 _state.value = _state.value.copy(waitingFor = null)
-                refresh()
+                refresh("join request accepted")
             }
             !status.waitingForApproval -> {
                 AppLog.i(TAG, "join request to $host no longer pending (rejected or cancelled)")
@@ -291,13 +300,16 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
     /** Errors from outside the controller (QR scanner) shown in the sheet. */
     fun showError(message: String) { _state.value = _state.value.copy(error = message) }
 
-    fun join(invite: String, listenHere: Boolean) = run("join Jam") {
+    fun join(invite: String, listenHere: Boolean) = run("join Jam", cause = "joined here (UI: invite, ${inviteKind(invite)})".also {
+        localAction = it to SystemClock.elapsedRealtime()
+    }) {
         core().jamJoin(resolveInvite(invite), listenHere).also { endedId = null } // rejoining after a kick is allowed
     }
 
-    fun leave() {
+    fun leave(source: String) {
         val jam = _state.value.jam ?: return
-        run("leave Jam") { core().jamLeave(jam.sessionId); null }
+        AppLog.i(TAG, "${if (jam.isHost) "ending" else "leaving"} Jam ${jam.sessionId} ($source)")
+        run("leave Jam", cause = source) { core().jamLeave(jam.sessionId); null }
     }
 
     fun setQueueOnly(enabled: Boolean) {
@@ -308,9 +320,10 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
         }
     }
 
-    fun kick(memberId: String) {
+    fun kick(memberId: String, source: String) {
         val jam = _state.value.jam ?: return
-        run("remove Jam member") {
+        AppLog.i(TAG, "removing ${jam.members.find { it.id == memberId }?.name ?: memberId} from Jam ${jam.sessionId} ($source)")
+        run("remove Jam member", cause = "removed here ($source)") {
             core().jamKick(jam.sessionId, memberId)
             core().jamGet()
         }
@@ -357,7 +370,7 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
         }
     }
 
-    private fun run(label: String, quiet: Boolean = false, action: suspend () -> JamInfo?) {
+    private fun run(label: String, quiet: Boolean = false, cause: String = label, action: suspend () -> JamInfo?) {
         val request = generation.incrementAndGet()
         if (!quiet) _state.value = _state.value.copy(busy = true, error = null)
         scope.launch(Dispatchers.IO) {
@@ -366,12 +379,7 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
             result.onSuccess { reported ->
                 val jam = reported?.takeUnless { it.sessionId == endedId }
                 if (reported != null && jam == null) AppLog.d(TAG, "$label: ignoring ended Jam ${reported.sessionId} still reported by Spotify")
-                val was = _state.value.jam
-                if (was?.sessionId != jam?.sessionId) {
-                    AppLog.i(TAG, if (jam == null) "left Jam ${was?.sessionId} ($label)" else
-                        "in Jam ${jam.sessionId} ($label): host ${jam.hostName} on ${jam.hostDeviceName}, " +
-                            "${if (jam.isHost) "we host" else "guest"}, ${if (jam.listeningHere) "listening here" else "controlling"}, ${jam.members.size} members")
-                }
+                logChange(_state.value.jam, jam, label, cause)
                 // A finished join/start replaces the invite view with the Jam; a pending join request survives a refresh.
                 _state.value = JamUiState(jam = jam, loaded = true, waitingFor = if (jam == null) _state.value.waitingFor else null)
             }.onFailure { e ->
@@ -382,11 +390,50 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
         }
     }
 
+    /**
+     * Who started/changed the Jam: started/joined here (with the UI source) vs seen through a push
+     * or re-read (Spotify, a Chromecast or another app started it: host + device from the session),
+     * session id changes, members joining/leaving, the Jam moving to another device.
+     */
+    private fun logChange(was: JamInfo?, jam: JamInfo?, label: String, cause: String) {
+        fun where(j: JamInfo) = "host ${j.hostName.ifBlank { "?" }} on ${j.hostDeviceName.ifBlank { "?" }}" +
+            "${if (j.hostDeviceId.isNotBlank()) " (${j.hostDeviceId})" else ""}, ${if (j.isHost) "we host" else "guest"}, " +
+            "${if (j.listeningHere) "listening here" else "controlling"}, ${j.members.size} members"
+        // A push re-read can overtake our own start/join answer: still ours then.
+        val recent = localAction?.takeIf { SystemClock.elapsedRealtime() - it.second < LOCAL_ACTION_MS }?.first
+        val here = label != "refresh" || recent != null
+        val cause = if (label == "refresh" && recent != null) "$recent, seen via $cause" else cause
+        when {
+            was == null && jam == null -> return
+            jam == null -> AppLog.i(TAG, "left Jam ${was?.sessionId} ($cause)")
+            was == null -> AppLog.i(TAG, "in Jam ${jam.sessionId} (${if (here) cause else "seen via $cause, not started or joined from this app"}): ${where(jam)}")
+            was.sessionId != jam.sessionId -> AppLog.i(TAG, "Jam session ${was.sessionId} -> ${jam.sessionId} " +
+                "(${if (here) cause else "seen via $cause, not started or joined from this app"}): ${where(jam)}")
+            else -> {
+                if (was.hostDeviceId != jam.hostDeviceId || was.hostDeviceName != jam.hostDeviceName) {
+                    AppLog.i(TAG, "Jam ${jam.sessionId} now plays on ${jam.hostDeviceName.ifBlank { "?" }} (${jam.hostDeviceId}), " +
+                        "was ${was.hostDeviceName.ifBlank { "?" }} (${was.hostDeviceId}) ($cause)")
+                }
+                val before = was.members.associateBy { it.id }
+                val after = jam.members.associateBy { it.id }
+                for ((id, m) in after) if (id !in before) {
+                    AppLog.i(TAG, "Jam member joined: ${m.name} (${if (m.isListening) "listening" else "controlling"}${if (m.isHost) ", host" else ""}) ($cause)")
+                }
+                for ((id, m) in before) if (id !in after) {
+                    val removed = "KICKED" in cause || cause.startsWith("removed here")
+                    AppLog.i(TAG, "Jam member ${if (removed) "removed" else "left"}: ${m.name} ($cause)")
+                }
+            }
+        }
+    }
+
     private fun describe(e: Throwable) = "${e.javaClass.simpleName}: ${e.message}"
 
     private companion object {
         const val TAG = "Jam"
         val ENDED = setOf("SESSION_DELETED", "YOU_WERE_KICKED")
+        /** A Jam showing up this soon after our start/join is ours. */
+        const val LOCAL_ACTION_MS = 20_000L
         /** Idle watch polls (~25 s each) before re-reading a Jam we're in. */
         const val RECHECK_POLLS = 2
         const val APPROVAL_POLL_MS = 5_000L

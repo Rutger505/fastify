@@ -20,7 +20,7 @@
 //!     (PROBE_NO_ACTIVATE=1: refuse loads/resumes, never becomes the active device)
 //!   fastify-probe <data-dir> jam get|start|preview <invite>|join <invite> [control]|leave <id>|queueonly <id> <bool>|watch [secs]
 //!     (start registers a paused Connect device first, like target)
-//!   fastify-probe <data-dir> jam status [device] | resolve <method> <token>... | broadcast on|off | accept|reject <username> | rejectall | socialwatch [secs]
+//!   fastify-probe <data-dir> jam status [device] | resolve <method> <token>... | broadcast on|off [device-id name] | accept|reject <username> | rejectall | socialwatch [secs]
 //!     (status: broadcast state + tokens, join requests, session; resolve: method MDNS|CONNECT|SOCIAL_RADAR_NEARBY|LINK|LISTENING_ACTIVITY;
 //!      broadcast/accept/reject change the real account: ask first)
 //!   fastify-probe <data-dir> cast <host> <port> <name> [group] [takeover]  # start Spotify on a Chromecast + log it in -> Connect device id (another account on it: stops unless takeover)
@@ -605,7 +605,7 @@ async fn jam(core: Arc<FastifyCore>, args: &[String]) {
                 .collect();
             println!("{:#?}", core.clone().jam_resolve(tokens).await);
         }
-        "broadcast" if matches!(a(1).as_str(), "on" | "off") => println!("{:?}", core.clone().jam_set_broadcast(a(1) == "on").await),
+        "broadcast" if matches!(a(1).as_str(), "on" | "off") => println!("{:?}", core.clone().jam_set_broadcast(a(1) == "on", a(2), a(3)).await),
         "accept" => println!("{:?}", core.clone().jam_accept_join_request(a(1)).await),
         "reject" => println!("{:?}", core.clone().jam_reject_join_request(a(1)).await),
         "rejectall" => println!("{:?}", core.clone().jam_reject_all_join_requests().await),
@@ -620,6 +620,6 @@ async fn jam(core: Arc<FastifyCore>, args: &[String]) {
                 }
             }
         }
-        _ => eprintln!("jam get|start|preview <invite>|join <invite> [control]|leave <id>|queueonly <id> <bool>|watch [secs]|status [device]|resolve <method> <token>...|broadcast on|off|accept|reject <user>|rejectall|socialwatch [secs]"),
+        _ => eprintln!("jam get|start|preview <invite>|join <invite> [control]|leave <id>|queueonly <id> <bool>|watch [secs]|status [device]|resolve <method> <token>...|broadcast on|off [device-id name]|accept|reject <user>|rejectall|socialwatch [secs]"),
     }
 }
