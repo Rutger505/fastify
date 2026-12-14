@@ -135,6 +135,7 @@ fun DevicesSheet(onDismiss: () -> Unit) {
                 c.castConnector.connect(d)
             }
         }
+        castConnect.confirm?.let { TakeOverRow(it.device.name, it.user, c.castConnector::takeOver, c.castConnector::cancelTakeOver) }
         castConnect.error?.let { Hint(it, error = true) }
         cast.error?.let { Hint("Cast: $it", error = true) }
         if (nearbySetting && nearby.needsPermission) NearbyPermissionHint()
@@ -226,6 +227,18 @@ private fun Hint(text: String, error: Boolean = false) {
         color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
     )
+}
+
+/** A Chromecast signed in to another account: take it over (their playback stops) or leave it. */
+@Composable
+private fun TakeOverRow(device: String, user: String, onTakeOver: () -> Unit, onCancel: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp)) {
+        Text("$device: in use by $user. Take over?", style = MaterialTheme.typography.bodyMedium)
+        Row {
+            TextButton(onClick = onTakeOver) { Text("Take over") }
+            TextButton(onClick = onCancel) { Text("Cancel") }
+        }
+    }
 }
 
 /** [selectedId] for this phone (device ids are hex, never this). */

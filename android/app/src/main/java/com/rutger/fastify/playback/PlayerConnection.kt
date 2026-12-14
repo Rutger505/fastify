@@ -14,6 +14,7 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.rutger.fastify.core.RemoteCommand
 import com.rutger.fastify.data.Track
+import com.rutger.fastify.diag.AppLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -215,13 +216,43 @@ class PlayerConnection(
      * Device picker: move playback to [deviceId], from whichever device plays now (this phone
      * included). Nothing loaded anywhere: just control that device.
      */
+    /**
+     * Device picker / cast: move what the player UI shows to [deviceId]. The source is the device
+     * whose state the UI shows: the attached remote, else this phone when it has something loaded
+     * (also when another device is active but paused: the user sees and casts the phone's queue),
+     * else the active device.
+     */
     fun transferTo(deviceId: String) {
-        val active = remote.state.value?.activeDeviceId
+        val cluster = remote.state.value
+        val active = cluster?.activeDeviceId
+        val attached = remote.target.value
+        val local = _state.value.current
+        fun nameOf(id: String) = cluster?.devices?.find { it.id == id }?.name ?: id
+        val toName = nameOf(deviceId)
+        AppLog.d(TAG, "transfer to $toName: decide source (active ${active?.let { nameOf(it) } ?: "none/phone"}, " +
+            "attached ${attached?.let { nameOf(it) } ?: "none"}, phone track ${local?.id ?: "none"})")
         when {
-            active == deviceId -> remote.attach(deviceId)
-            active != null -> remote.transfer(from = active, to = deviceId)
-            _state.value.current != null -> remote.transfer(from = null, to = deviceId)
-            else -> remote.attach(deviceId)
+            active == deviceId -> {
+                AppLog.i(TAG, "transfer to $toName: already active, attach only")
+                remote.attach(deviceId)
+            }
+            attached != null && active != null -> {
+                AppLog.i(TAG, "transfer to $toName: source ${nameOf(active)} (player UI shows that device)")
+                remote.transfer(from = active, to = deviceId)
+            }
+            local != null -> {
+                AppLog.i(TAG, "transfer to $toName: source this phone (track ${local.id}" +
+                    (active?.let { ", active ${nameOf(it)} ignored" } ?: "") + ")")
+                remote.transfer(from = null, to = deviceId)
+            }
+            active != null -> {
+                AppLog.i(TAG, "transfer to $toName: source ${nameOf(active)} (phone has nothing loaded)")
+                remote.transfer(from = active, to = deviceId)
+            }
+            else -> {
+                AppLog.i(TAG, "transfer to $toName: nothing loaded anywhere, attach only")
+                remote.attach(deviceId)
+            }
         }
     }
 
@@ -328,4 +359,8 @@ class PlayerConnection(
 
     private fun describe(e: PlaybackException): String =
         e.errorCodeName + (e.cause?.message?.let { ": $it" } ?: "")
+
+    private companion object {
+        const val TAG = "Connect"
+    }
 }

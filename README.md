@@ -111,14 +111,22 @@ can move playback anywhere, both ways.
   was last left in; page shuffle buttons only change that context.
 - Chromecast (`rust/core/src/cast.rs`, `cast_connect`): Cast devices aren't Connect devices
   until a sender starts Spotify's receiver app (`CC32E753`) on them over CASTV2 (TLS, any cert,
-  port from mDNS `_googlecast._tcp`) and logs it in: `getInfo` -> `clientID`, token from spclient
+  port from mDNS `_googlecast._tcp`) and logs it in: `GET_STATUS` first (a running Spotify
+  receiver is reused, never relaunched), `getInfo` -> `clientID` + `activeUser`, token from spclient
   POST `/device-auth/v1/refresh` (`{"clientId","deviceId"}`, text/plain), `addUser`. Device id
   = md5 hex of the friendly name (TXT `fn`). `deviceAPI_isGroup` is always false, as in spotcast,
-  spotifast, spotatui. One retry on addUser 409 / `ERROR-CANNOT-LOAD`. Probe: `cast`, `device-auth`.
+  spotifast, spotatui. One retry on addUser 409 / `ERROR-CANNOT-LOAD`. Another account as
+  `activeUser`: stops before addUser, the picker asks "in use by <name>. Take over?" and only then
+  connects again with `take_over`. Probe: `cast` (`takeover`), `device-auth`.
   App: `CastScanner` browses `_googlecast._tcp` only while the device picker is open (local
   network permission, multicast lock while browsing); "Cast devices" lists those not in the
   cluster yet (name or md5(fn) match). Tap -> `CastConnector`: pending switch (`cast:<id>`),
   `castConnect`, wait max 15 s for the device in the cluster, then `PlayerConnection.transferTo`.
+  For 2 min after that its Connect presence/active state is logged; leaving Connect also logs its
+  receiver's running apps (`cast_status`). The core logs every device joining/leaving the cluster.
+- `PlayerConnection.transferTo` source = what the player UI shows: the attached remote, else this
+  phone when it has a track loaded (even if another device is active but paused), else the active
+  device.
 
 ## Jam
 

@@ -403,6 +403,35 @@ impl Shared {
         let mut devices: Vec<String> = c.device.keys().cloned().collect();
         devices.sort();
         let mut last = self.last_cluster.lock().unwrap();
+        // Each device that joined or left, with who caused the update: a Cast receiver dropping
+        // out right after a transfer shows here with its details.
+        if last.devices != devices {
+            for id in devices.iter().filter(|d| !last.devices.contains(d)) {
+                if let Some(d) = c.device.get(id).filter(|_| id != me) {
+                    log::info!(
+                        "device appeared: {id} ({}): type {:?}, {} {}, sw {:?}, client {}, group {}, offline {}, social {} ({why}); active {}",
+                        d.name,
+                        d.device_type.enum_value_or_default(),
+                        d.brand,
+                        d.model,
+                        d.device_software_version,
+                        d.client_id,
+                        d.is_group,
+                        d.is_offline,
+                        d.is_social_connect,
+                        self.device(&c.active_device_id),
+                    );
+                }
+            }
+            for id in last.devices.iter().filter(|d| !devices.contains(d) && d.as_str() != me) {
+                log::info!(
+                    "device left: {} ({why}); was active {}, active now {}",
+                    self.device(id),
+                    last.active == *id,
+                    self.device(&c.active_device_id),
+                );
+            }
+        }
         if last.summary == summary {
             return;
         }
@@ -763,8 +792,9 @@ async fn run(session: &Session, sh: &Arc<Shared>) -> Result<(), CoreError> {
             },
             upd = clusters.next() => match upd {
                 Some(Ok(upd)) => if let Some(c) = upd.cluster.as_ref() {
-                    let changed: Vec<&str> = upd.devices_that_changed.iter()
-                        .map(|d| if *d == me { "me" } else { c.device.get(d).map_or(d.as_str(), |i| i.name.as_str()) })
+                    // Devices that left are gone from the cluster: name them from earlier clusters.
+                    let changed: Vec<String> = upd.devices_that_changed.iter()
+                        .map(|d| if *d == me { "me".into() } else { c.device.get(d).map_or_else(|| sh.device(d), |i| i.name.clone()) })
                         .collect();
                     let reason = upd.update_reason.enum_value_or_default();
                     sh.note_cluster(c, &me, &format!("{reason:?} by {}", changed.join(", ")));
