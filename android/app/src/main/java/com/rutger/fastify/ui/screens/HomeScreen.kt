@@ -81,7 +81,7 @@ fun HomeScreen() {
                 }
             }
             item(key = "h:update") { UpdateCard(c.updater) }
-            item(key = "h:whatsnew") { WhatsNewCard(c.releaseNotes) }
+            item(key = "h:whatsnew") { WhatsNewCard(c.releaseNotes, onOpen = nav::openAbout) }
             state.error?.let { err ->
                 item(key = "h:error") {
                     ErrorCard(
