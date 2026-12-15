@@ -25,9 +25,10 @@ use librespot_protocol::connect::{
     Capabilities, Cluster, ClusterUpdate, ClusterUpdateReason, Device, DeviceInfo, MemberType, PutStateReason,
     PutStateRequest, SetVolumeCommand,
 };
+use librespot_protocol::devices::DeviceType;
 use librespot_protocol::player::{ContextPlayerOptions, PlayOrigin, PlayerState, ProvidedTrack};
 use librespot_protocol::transfer_state::TransferState;
-use protobuf::{EnumOrUnknown, Message as _, MessageField};
+use protobuf::{Enum as _, EnumOrUnknown, Message as _, MessageField};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
@@ -298,6 +299,8 @@ struct Shared {
     cluster_active_me: AtomicBool,
     /// Connect name of the phone's own Spotify app (= phone model), "" = unknown. See [claims_back].
     phone_app: Mutex<String>,
+    /// Device type we announce as a player (default smartphone), see [Hub::set_device_type].
+    device_type: Mutex<DeviceType>,
 }
 
 impl Shared {
@@ -538,6 +541,7 @@ impl Hub {
                 connected_at: Mutex::new(HashMap::new()),
                 cluster_active_me: AtomicBool::new(false),
                 phone_app: Mutex::new(String::new()),
+                device_type: Mutex::new(DeviceType::SMARTPHONE),
             }),
             task: Mutex::new(None),
         }
@@ -606,6 +610,18 @@ impl Hub {
 
     pub fn activate(&self) {
         self.sh.activate();
+    }
+
+    /// Device type announced as a player: lowercase devices.DeviceType name ("computer",
+    /// "smartphone", "speaker", ...). Takes effect on the next PUT; unknown names are an error.
+    pub fn set_device_type(&self, kind: &str) -> Result<(), CoreError> {
+        let t = parse_device_type(kind)?;
+        let old = std::mem::replace(&mut *self.sh.device_type.lock().unwrap(), t);
+        if old != t {
+            log::info!("connect: device type {old:?} -> {t:?}");
+            self.sh.kick.notify_one();
+        }
+        Ok(())
     }
 
     /// Connect name of the phone's own Spotify app (the phone model), see [claims_back].
@@ -956,7 +972,7 @@ fn state_request(session: &Session, sh: &Shared, reason: PutStateReason) -> PutS
         last_command_message_id: last_id,
         last_command_sent_by_device_id: last_from,
         device: MessageField::some(Device {
-            device_info: MessageField::some(device_info(session, local.as_ref())),
+            device_info: MessageField::some(device_info(session, *sh.device_type.lock().unwrap(), local.as_ref())),
             player_state: MessageField::some(player_state),
             ..Default::default()
         }),
@@ -965,14 +981,14 @@ fn state_request(session: &Session, sh: &Shared, reason: PutStateReason) -> PutS
 }
 
 /// Player: listed and controllable, like spirc's. No player: hidden observer.
-fn device_info(session: &Session, local: Option<&LocalPlayer>) -> DeviceInfo {
+fn device_info(session: &Session, device_type: DeviceType, local: Option<&LocalPlayer>) -> DeviceInfo {
     let player = local.is_some();
     DeviceInfo {
         can_play: player,
         volume: local.map_or(65535, |l| l.volume.min(65535)),
         name: local.map_or_else(|| "Fastify".into(), |l| l.name.clone()),
         device_id: session.device_id().to_owned(),
-        device_type: EnumOrUnknown::new(librespot_protocol::devices::DeviceType::SMARTPHONE),
+        device_type: EnumOrUnknown::new(device_type),
         device_software_version: version::SEMVER.into(),
         spirc_version: version::SPOTIFY_SPIRC_VERSION.into(),
         client_id: session.client_id(),
@@ -1485,6 +1501,15 @@ fn remote_track(t: &ProvidedTrack) -> RemoteTrack {
 /// phone's own Spotify app (Connect name = phone model). Android wakes that app on Bluetooth/car
 /// connect and it grabs the active device silently, which would pause the phone on every connect.
 /// Any other device (e.g. a paused transfer from the PC) takes over like a playing one.
+fn parse_device_type(kind: &str) -> Result<DeviceType, CoreError> {
+    let wanted = kind.to_ascii_uppercase();
+    DeviceType::VALUES
+        .iter()
+        .copied()
+        .find(|t| format!("{t:?}") == wanted)
+        .ok_or_else(|| CoreError::Other { msg: format!("unknown Connect device type {kind:?}") })
+}
+
 fn claims_back(name: &str, other_playing: bool, we_play: bool, phone_app: &str) -> bool {
     !other_playing && we_play && !phone_app.is_empty() && name == phone_app
 }
@@ -1696,6 +1721,13 @@ pub async fn transfer(session: &Session, from: &str, to: &str) -> Result<(), Cor
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn device_type_parses_lowercase_names() {
+        assert_eq!(super::parse_device_type("computer").unwrap(), super::DeviceType::COMPUTER);
+        assert_eq!(super::parse_device_type("Speaker").unwrap(), super::DeviceType::SPEAKER);
+        assert!(super::parse_device_type("toaster").is_err());
+    }
+
     use super::*;
 
     const ME: &str = "me-id";

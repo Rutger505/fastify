@@ -541,6 +541,12 @@ impl FastifyCore {
         self.connect.activate();
     }
 
+    /// Device type announced when we're a Connect player: lowercase devices.DeviceType name
+    /// ("computer", "smartphone", ...). Default "smartphone"; call before [connect_set_player].
+    pub fn connect_set_device_type(&self, kind: String) -> Result<(), CoreError> {
+        self.connect.set_device_type(&kind)
+    }
+
     /// Connect name of the phone's own Spotify app (= the phone model): the only device whose
     /// silent active-device grab is claimed back, and the one [connect_woke_while_active] checks.
     pub fn connect_set_phone_app(&self, name: String) {
