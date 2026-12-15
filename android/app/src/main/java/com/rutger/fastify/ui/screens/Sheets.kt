@@ -2,6 +2,11 @@ package com.rutger.fastify.ui.screens
 
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +16,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
@@ -38,6 +45,7 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Lyrics
@@ -54,6 +62,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,6 +78,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rutger.fastify.AppContainer
@@ -76,14 +86,18 @@ import com.rutger.fastify.container
 import com.rutger.fastify.data.Collection
 import com.rutger.fastify.data.CollectionKind
 import com.rutger.fastify.data.Track
+import com.rutger.fastify.data.Trim
+import com.rutger.fastify.data.TrimStore
 import com.rutger.fastify.data.toTrack
 import com.rutger.fastify.diag.AppLog
 import com.rutger.fastify.ui.LocalNavigator
+import com.rutger.fastify.ui.fast
 import com.rutger.fastify.ui.theme.Green
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToLong
 
 /** What a track's "⋮" menu is about: the track and where it is shown. */
 data class TrackMenu(
@@ -100,7 +114,8 @@ data class TrackMenu(
     val addToPlaylist: Boolean = false,
 )
 
-private enum class MenuPage { Main, AddToPlaylist, Artists }
+/** Sheet pages; Main first: moving to a higher ordinal slides forward. */
+private enum class MenuPage { Main, AddToPlaylist, Artists, Trim }
 
 fun Context.toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
@@ -160,6 +175,7 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
     var creating by remember { mutableStateOf(false) }
     val likedIds by c.library.likedIds.collectAsStateWithLifecycle()
     val username by c.username.collectAsStateWithLifecycle()
+    val trims by c.trims.trims.collectAsStateWithLifecycle()
 
     // Rows from old snapshots lack artist/album ids: look them up once.
     var track by remember(menu.track) { mutableStateOf(menu.track) }
@@ -188,136 +204,237 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
         }
         HorizontalDivider(Modifier.padding(vertical = 4.dp))
 
-        when (page) {
-            MenuPage.Main -> {
-                val liked = likedIds?.contains(track.id) == true
-                MenuItem(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                    if (liked) "Remove from Liked Songs" else "Add to Liked Songs", tint = if (liked) Green else null) {
-                    c.write(context, "Like", if (liked) "Removed from Liked Songs" else "Added to Liked Songs") {
-                        c.library.setLiked(track, !liked, "track menu")
-                    }
-                    close()
-                }
-                MenuItem(Icons.AutoMirrored.Filled.PlaylistAdd, "Add to playlist") { page = MenuPage.AddToPlaylist }
-                val ctx = menu.context
-                if (ctx != null && ctx.kind == CollectionKind.PLAYLIST && (ctx.owner == null || username == null || ctx.owner == username)) {
-                    MenuItem(Icons.Default.RemoveCircleOutline, "Remove from this playlist") {
-                        c.write(context, "Remove", "Removed from ${ctx.title}") {
-                            c.library.removeFromPlaylist(ctx, track, menu.occurrence)
-                        }
-                        close()
-                    }
-                }
-                if (ctx?.kind == CollectionKind.LIKED || ctx?.kind == CollectionKind.ARTIST_LIKED) {
-                    // Liked Songs is a list too: removing from it is unliking.
-                    MenuItem(Icons.Default.RemoveCircleOutline, "Remove from Liked Songs") {
-                        c.write(context, "Remove", "Removed from Liked Songs") { c.library.setLiked(track, false, "track menu") }
-                        close()
-                    }
-                }
-                if (menu.queueIndex != null) {
-                    MenuItem(Icons.Default.RemoveCircleOutline, "Remove from queue") {
-                        c.player.removeFromQueue(menu.queueIndex)
-                        close()
-                    }
-                } else {
-                    MenuItem(Icons.AutoMirrored.Filled.QueueMusic, "Add to queue") {
-                        c.player.addToQueue(track)
-                        context.toast("Added to queue")
-                        close()
-                    }
-                }
-                if (menu.inPlayer) {
-                    MenuItem(Icons.Default.Lyrics, "Show lyrics") { close { nav.openLyrics() } }
-                }
-                val album = track.albumCollection()
-                if (album != null && !(ctx?.kind == CollectionKind.ALBUM && ctx.id == album.id)) {
-                    MenuItem(Icons.Default.Album, "Go to album") { close { nav.openCollection(album) } }
-                }
-                when (track.artistRefs.size) {
-                    0 -> {}
-                    1 -> MenuItem(Icons.Default.Person, "Go to artist") { close { nav.openArtist(track.artistRefs[0].id) } }
-                    else -> MenuItem(Icons.Default.Person, "Go to artists") { page = MenuPage.Artists }
-                }
-            }
-
-            MenuPage.Artists -> {
-                SheetTitle("Artists")
-                track.artistRefs.forEach { a ->
-                    MenuItem(Icons.Default.Person, a.name) { close { nav.openArtist(a.id) } }
-                }
-            }
-
-            MenuPage.AddToPlaylist -> {
-                SheetTitle("Add to playlist")
-                val playlists = remember(username) { c.library.editablePlaylists(username) }
-                // Which playlists already have the track: cached snapshots first, then Spotify's truth.
-                // Tapping one that has it removes it (every copy), so a track is never added twice.
-                var containing by remember { mutableStateOf<Set<String>>(emptySet()) }
-                var checkError by remember { mutableStateOf<String?>(null) }
-                LaunchedEffect(track.id, playlists) {
-                    containing = withContext(Dispatchers.IO) { c.library.cachedPlaylistsContaining(playlists, track) }
-                    try {
-                        containing = c.library.playlistsContaining(playlists, track)
-                    } catch (e: Exception) {
-                        if (e is CancellationException) throw e
-                        AppLog.w("Edit", "playlist membership check failed", e)
-                        checkError = "Membership check failed: ${e.javaClass.simpleName}: ${e.message}"
-                    }
-                }
-                checkError?.let { Text(it, modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                LazyColumn(Modifier.fillMaxWidth().height(420.dp)) {
-                    item(key = "new") {
-                        CreateRow("New playlist") { creating = true }
-                    }
-                    item(key = "liked") {
-                        // Liked Songs as a toggle, so the player's add button can be undone here.
+        AnimatedContent(
+            targetState = page,
+            transitionSpec = {
+                val forward = targetState.ordinal > initialState.ordinal
+                (slideInHorizontally(fast()) { if (forward) it else -it } togetherWith
+                    slideOutHorizontally(fast()) { if (forward) -it else it })
+                    .using(SizeTransform(clip = true) { _, _ -> fast() })
+            },
+            label = "menuPage",
+        ) { shown ->
+            Column(Modifier.fillMaxWidth()) {
+                when (shown) {
+                    MenuPage.Main -> {
                         val liked = likedIds?.contains(track.id) == true
-                        CollectionRow(Collection.Liked, trailing = {
-                            if (liked) Icon(Icons.Default.CheckCircle, "Liked, tap to remove", tint = Green)
-                            else Icon(Icons.Default.AddCircleOutline, "Not liked, tap to add", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }) {
+                        MenuItem(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            if (liked) "Remove from Liked Songs" else "Add to Liked Songs", tint = if (liked) Green else null) {
                             c.write(context, "Like", if (liked) "Removed from Liked Songs" else "Added to Liked Songs") {
-                                c.library.setLiked(track, !liked, "add sheet")
+                                c.library.setLiked(track, !liked, "track menu")
                             }
                             close()
                         }
-                    }
-                    items(playlists, key = { it.id }) { p ->
-                        val inIt = p.id in containing
-                        CollectionRow(p, mosaic = true, trailing = {
-                            if (inIt) Icon(Icons.Default.CheckCircle, "In playlist, tap to remove", tint = Green)
-                            else Icon(Icons.Default.AddCircleOutline, "Not in playlist, tap to add", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }) {
-                            if (inIt) {
-                                c.writeReporting(context, "Remove") {
-                                    if (c.library.removeAllFromPlaylist(p, track) > 0) "Removed from ${p.title}" else "Wasn't in ${p.title}"
+                        MenuItem(Icons.AutoMirrored.Filled.PlaylistAdd, "Add to playlist") { page = MenuPage.AddToPlaylist }
+                        val ctx = menu.context
+                        if (ctx != null && ctx.kind == CollectionKind.PLAYLIST && (ctx.owner == null || username == null || ctx.owner == username)) {
+                            MenuItem(Icons.Default.RemoveCircleOutline, "Remove from this playlist") {
+                                c.write(context, "Remove", "Removed from ${ctx.title}") {
+                                    c.library.removeFromPlaylist(ctx, track, menu.occurrence)
                                 }
-                            } else {
+                                close()
+                            }
+                        }
+                        if (ctx?.kind == CollectionKind.LIKED || ctx?.kind == CollectionKind.ARTIST_LIKED) {
+                            // Liked Songs is a list too: removing from it is unliking.
+                            MenuItem(Icons.Default.RemoveCircleOutline, "Remove from Liked Songs") {
+                                c.write(context, "Remove", "Removed from Liked Songs") { c.library.setLiked(track, false, "track menu") }
+                                close()
+                            }
+                        }
+                        if (menu.queueIndex != null) {
+                            MenuItem(Icons.Default.RemoveCircleOutline, "Remove from queue") {
+                                c.player.removeFromQueue(menu.queueIndex)
+                                close()
+                            }
+                        } else {
+                            MenuItem(Icons.AutoMirrored.Filled.QueueMusic, "Add to queue") {
+                                c.player.addToQueue(track)
+                                context.toast("Added to queue")
+                                close()
+                            }
+                        }
+                        if (menu.inPlayer) {
+                            MenuItem(Icons.Default.Lyrics, "Show lyrics") { close { nav.openLyrics() } }
+                        }
+                        val album = track.albumCollection()
+                        if (album != null && !(ctx?.kind == CollectionKind.ALBUM && ctx.id == album.id)) {
+                            MenuItem(Icons.Default.Album, "Go to album") { close { nav.openCollection(album) } }
+                        }
+                        when (track.artistRefs.size) {
+                            0 -> {}
+                            1 -> MenuItem(Icons.Default.Person, "Go to artist") { close { nav.openArtist(track.artistRefs[0].id) } }
+                            else -> MenuItem(Icons.Default.Person, "Go to artists") { page = MenuPage.Artists }
+                        }
+                        // trims is read so the item follows the store; get() normalizes the key.
+                        val trim = remember(trims, track.id) { c.trims.get(track.id) }
+                        MenuItem(Icons.Default.ContentCut, if (trim == null) "Trim…" else "Edit trim",
+                            detail = trim?.let { "Trimmed ${formatTime(it.startMs)}–${formatTime(it.endMs ?: track.durationMs)}" }) {
+                            page = MenuPage.Trim
+                        }
+                    }
+
+                    MenuPage.Trim -> {
+                        val trim = remember(trims, track.id) { c.trims.get(track.id) }
+                        TrimPage(track, trim, c.trims, onDone = { page = MenuPage.Main })
+                    }
+
+                    MenuPage.Artists -> {
+                        SheetTitle("Artists")
+                        track.artistRefs.forEach { a ->
+                            MenuItem(Icons.Default.Person, a.name) { close { nav.openArtist(a.id) } }
+                        }
+                    }
+
+                    MenuPage.AddToPlaylist -> {
+                        SheetTitle("Add to playlist")
+                        val playlists = remember(username) { c.library.editablePlaylists(username) }
+                        // Which playlists already have the track: cached snapshots first, then Spotify's truth.
+                        // Tapping one that has it removes it (every copy), so a track is never added twice.
+                        var containing by remember { mutableStateOf<Set<String>>(emptySet()) }
+                        var checkError by remember { mutableStateOf<String?>(null) }
+                        LaunchedEffect(track.id, playlists) {
+                            containing = withContext(Dispatchers.IO) { c.library.cachedPlaylistsContaining(playlists, track) }
+                            try {
+                                containing = c.library.playlistsContaining(playlists, track)
+                            } catch (e: Exception) {
+                                if (e is CancellationException) throw e
+                                AppLog.w("Edit", "playlist membership check failed", e)
+                                checkError = "Membership check failed: ${e.javaClass.simpleName}: ${e.message}"
+                            }
+                        }
+                        checkError?.let { Text(it, modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                        LazyColumn(Modifier.fillMaxWidth().height(420.dp)) {
+                            item(key = "new") {
+                                CreateRow("New playlist") { creating = true }
+                            }
+                            item(key = "liked") {
+                                // Liked Songs as a toggle, so the player's add button can be undone here.
+                                val liked = likedIds?.contains(track.id) == true
+                                CollectionRow(Collection.Liked, trailing = {
+                                    if (liked) Icon(Icons.Default.CheckCircle, "Liked, tap to remove", tint = Green)
+                                    else Icon(Icons.Default.AddCircleOutline, "Not liked, tap to add", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }) {
+                                    c.write(context, "Like", if (liked) "Removed from Liked Songs" else "Added to Liked Songs") {
+                                        c.library.setLiked(track, !liked, "add sheet")
+                                    }
+                                    close()
+                                }
+                            }
+                            items(playlists, key = { it.id }) { p ->
+                                val inIt = p.id in containing
+                                CollectionRow(p, mosaic = true, trailing = {
+                                    if (inIt) Icon(Icons.Default.CheckCircle, "In playlist, tap to remove", tint = Green)
+                                    else Icon(Icons.Default.AddCircleOutline, "Not in playlist, tap to add", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }) {
+                                    if (inIt) {
+                                        c.writeReporting(context, "Remove") {
+                                            if (c.library.removeAllFromPlaylist(p, track) > 0) "Removed from ${p.title}" else "Wasn't in ${p.title}"
+                                        }
+                                    } else {
+                                        c.writeReporting(context, "Add") {
+                                            if (c.library.addToPlaylist(p, track)) "Added to ${p.title}" else "Already in ${p.title}"
+                                        }
+                                    }
+                                    close()
+                                }
+                            }
+                            if (playlists.isEmpty()) {
+                                item { Text("No playlists of your own yet", modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            }
+                        }
+                        if (creating) {
+                            NameDialog("New playlist", "", "Create", onDismiss = { creating = false }) { name ->
+                                val p = c.library.createPlaylist(name, username, "add sheet")
+                                // Created: the sheet goes, the add reports on its own (toast with the real error).
                                 c.writeReporting(context, "Add") {
-                                    if (c.library.addToPlaylist(p, track)) "Added to ${p.title}" else "Already in ${p.title}"
+                                    c.library.addToPlaylist(p, track)
+                                    "Created ${p.title}, added ${track.title}"
                                 }
+                                withContext(Dispatchers.Main) { close() }
                             }
-                            close()
                         }
-                    }
-                    if (playlists.isEmpty()) {
-                        item { Text("No playlists of your own yet", modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    }
-                }
-                if (creating) {
-                    NameDialog("New playlist", "", "Create", onDismiss = { creating = false }) { name ->
-                        val p = c.library.createPlaylist(name, username, "add sheet")
-                        // Created: the sheet goes, the add reports on its own (toast with the real error).
-                        c.writeReporting(context, "Add") {
-                            c.library.addToPlaylist(p, track)
-                            "Created ${p.title}, added ${track.title}"
-                        }
-                        withContext(Dispatchers.Main) { close() }
                     }
                 }
             }
         }
+    }
+}
+
+/**
+ * Trim editor: picks the part of [track] that plays locally. Min length [TrimStore.MIN_LENGTH_MS]
+ * is enforced while dragging; an end at the track's end is stored as "no end".
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TrimPage(track: Track, current: Trim?, store: TrimStore, onDone: () -> Unit) {
+    val duration = track.durationMs
+    val min = TrimStore.MIN_LENGTH_MS
+    LaunchedEffect(track.id) {
+        AppLog.d("Trim", "trim page opened track=${track.id} duration=${duration}ms current=${current ?: "none"}")
+    }
+    SheetTitle("Trim")
+    if (duration < min) {
+        Text(
+            if (duration <= 0) "Can't trim: track duration unknown (durationMs=$duration)"
+            else "Can't trim: track is shorter than ${min / 1000} s (${duration}ms)",
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium,
+        )
+        return
+    }
+    var start by remember(track.id) { mutableLongStateOf((current?.startMs ?: 0L).coerceIn(0L, duration - min)) }
+    var end by remember(track.id) { mutableLongStateOf((current?.endMs ?: duration).coerceIn(start + min, duration)) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    // Slider snaps to whole seconds (the labels show m:ss); the track's very end stays reachable.
+    fun snap(v: Float): Long = if (v >= duration - 500) duration else (v / 1000f).roundToLong() * 1000
+    fun moveStart(to: Long) { start = to.coerceIn(0L, end - min); error = null }
+    fun moveEnd(to: Long) { end = to.coerceIn(start + min, duration); error = null }
+
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        RangeSlider(
+            value = start.toFloat()..end.toFloat(),
+            onValueChange = { r ->
+                // Only the dragged thumb moves; it stops min length away from the other one.
+                if (r.start != start.toFloat()) moveStart(snap(r.start))
+                if (r.endInclusive != end.toFloat()) moveEnd(snap(r.endInclusive))
+            },
+            valueRange = 0f..duration.toFloat(),
+        )
+        TrimTimeRow("Start", start, minusEnabled = start > 0, plusEnabled = start < end - min,
+            onMinus = { moveStart(start - 1000) }, onPlus = { moveStart(start + 1000) })
+        TrimTimeRow("End", end, minusEnabled = end > start + min, plusEnabled = end < duration,
+            onMinus = { moveEnd(end - 1000) }, onPlus = { moveEnd(end + 1000) })
+        Text("Length ${formatTime(end - start)} of ${formatTime(duration)}", style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(vertical = 4.dp))
+        Text("Applies to local playback. Takes effect the next time the track starts.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        error?.let {
+            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 4.dp))
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { store.clear(track.id); onDone() }, enabled = current != null) { Text("Reset") }
+            Spacer(Modifier.weight(1f))
+            Button(onClick = {
+                val endMs = if (end >= duration) null else end
+                if (store.set(track.id, start, endMs)) onDone()
+                else error = "Trim rejected: start ${start}ms, end ${endMs?.let { "${it}ms" } ?: "track end"}: " +
+                    "start must be >= 0 and the trim at least ${min / 1000} s long"
+            }) { Text("Save") }
+        }
+    }
+}
+
+/** "Start 0:32  -1s +1s": compact fine-tune for one trim edge. */
+@Composable
+private fun TrimTimeRow(label: String, ms: Long, minusEnabled: Boolean, plusEnabled: Boolean, onMinus: () -> Unit, onPlus: () -> Unit) {
+    val pad = PaddingValues(horizontal = 8.dp)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("$label ${formatTime(ms)}", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        TextButton(onClick = onMinus, enabled = minusEnabled, contentPadding = pad) { Text("−1s") }
+        TextButton(onClick = onPlus, enabled = plusEnabled, contentPadding = pad) { Text("+1s") }
     }
 }
 
@@ -446,13 +563,16 @@ fun SheetTitle(text: String) {
 }
 
 @Composable
-fun MenuItem(icon: ImageVector, label: String, tint: androidx.compose.ui.graphics.Color? = null, onClick: () -> Unit) {
+fun MenuItem(icon: ImageVector, label: String, tint: androidx.compose.ui.graphics.Color? = null, detail: String? = null, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, tint = tint ?: MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
         Spacer(Modifier.width(20.dp))
-        Text(label, style = MaterialTheme.typography.bodyLarge)
+        Column {
+            Text(label, style = MaterialTheme.typography.bodyLarge)
+            detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
     }
 }

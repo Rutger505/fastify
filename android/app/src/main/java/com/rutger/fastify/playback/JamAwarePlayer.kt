@@ -32,10 +32,14 @@ class JamAwarePlayer(
     override fun seekToPreviousMediaItem() { if (!redirect("skip prev", RemoteCommand.SkipPrev)) super.seekToPreviousMediaItem() }
 
     override fun seekTo(positionMs: Long) {
-        if (!redirect("seek to ${positionMs / 1000}s", RemoteCommand.SeekTo(positionMs.coerceAtLeast(0).toULong()))) super.seekTo(positionMs)
+        // positionMs is in the clip (trim); the Jam gets the track position, comes back via ConnectTarget.
+        if (!redirect("seek to ${positionMs / 1000}s", RemoteCommand.SeekTo(trackPosition(positionMs)))) super.seekTo(positionMs)
     }
 
     /** Logs the action with its source; true: the Jam host does it (comes back via Connect). */
+    private fun trackPosition(clipMs: Long): ULong =
+        (currentMediaItem?.toTrackPositionMs(clipMs) ?: clipMs.coerceAtLeast(0)).toULong()
+
     private fun redirect(what: String, cmd: RemoteCommand): Boolean =
         jam.redirect(cmd).also { AppLog.i(TAG, "$what by ${caller()}" + if (it) " (sent to the Jam)" else "") }
 
@@ -44,7 +48,7 @@ class JamAwarePlayer(
         val sameTrack = mediaItemIndex == currentMediaItemIndex
         val cmd = when {
             mediaItemIndex !in 0 until mediaItemCount -> null
-            sameTrack -> RemoteCommand.SeekTo(positionMs.coerceAtLeast(0).toULong())
+            sameTrack -> RemoteCommand.SeekTo(trackPosition(positionMs))
             else -> getMediaItemAt(mediaItemIndex).let { item ->
                 val provider = if (item.isQueued) "queue" else if (item.isAutoplay) "autoplay" else "context"
                 RemoteCommand.SkipTo(RemoteTrack("spotify:track:${item.mediaId}", item.uid, provider, "", item.queueMeta))

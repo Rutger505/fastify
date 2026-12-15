@@ -36,6 +36,7 @@ data class PlayerUiState(
     val buffering: Boolean = false,
     /** Epoch ms since which play is on but the player is buffering (no audio yet), 0 = not waiting. */
     val waitingSinceMs: Long = 0,
+    /** Local trimmed track: relative to the clip, like [durationMs] (see playback/Trim.kt). */
     val positionMs: Long = 0,
     val durationMs: Long = 0,
     val shuffle: Boolean = false,
@@ -292,8 +293,13 @@ class PlayerConnection(
         else AppLog.d(TAG, "remove queue item $index ignored (current or out of range, $mediaItemCount items)")
     } }
 
-    /** Live position, for lyrics sync (the state ticker only updates twice a second). */
-    fun position(): Long = if (remoteOn) remote.position() else controller?.currentPosition ?: _state.value.positionMs
+    /**
+     * Live position in the full track, for lyrics sync (the state ticker only updates twice a
+     * second). Unlike [PlayerUiState.positionMs], which is relative to a trimmed track's clip.
+     */
+    fun position(): Long = if (remoteOn) remote.position() else controller?.let { c ->
+        c.currentMediaItem?.toTrackPositionMs(c.currentPosition) ?: c.currentPosition
+    } ?: _state.value.positionMs
 
     private fun tap(action: String) = UiLog.tap(action, remote.target.value?.let { id -> "Connect device " + (remote.state.value?.devices?.find { it.id == id }?.name ?: id) } ?: "this phone")
 
@@ -330,7 +336,9 @@ class PlayerConnection(
                 before.waitingSinceMs.takeIf { it > 0 } ?: System.currentTimeMillis()
             } else 0,
             positionMs = c.currentPosition,
-            durationMs = c.duration.takeIf { it > 0 } ?: (c.currentMediaItem?.mediaMetadata?.durationMs ?: 0),
+            // Trimmed tracks: position and duration are the clip's (seekbar shows 0..clip length).
+            durationMs = c.duration.takeIf { it > 0 }
+                ?: c.currentMediaItem?.let { it.clipDurationMs() ?: it.mediaMetadata.durationMs } ?: 0,
             shuffle = c.shuffleModeEnabled,
             repeatMode = c.repeatMode,
             queue = queue,

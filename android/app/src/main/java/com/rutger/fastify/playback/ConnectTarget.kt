@@ -12,6 +12,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import com.rutger.fastify.container
 import com.rutger.fastify.core.ConnectRequest
 import com.rutger.fastify.core.FastifyCore
 import com.rutger.fastify.core.IncomingRequest
@@ -55,6 +56,7 @@ class ConnectTarget(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val audio = context.getSystemService(AudioManager::class.java)
     private val resolver = context.contentResolver
+    private val trims = context.container.trims
     private val name = "Fastify (${Build.MODEL})"
     /**
      * Calls into the core, off the main thread but in order: the state must be in before a
@@ -161,7 +163,13 @@ class ConnectTarget(
         }
         is ConnectRequest.SkipNext -> skipNext(cmd.track)
         ConnectRequest.SkipPrev -> { player.seekToPrevious(); "skip prev" }
-        is ConnectRequest.SeekTo -> { player.seekTo(cmd.positionMs.toLong()); "seek to ${cmd.positionMs.toLong() / 1000}s" }
+        is ConnectRequest.SeekTo -> {
+            // Remotes seek in the full track; the player is in the trimmed clip.
+            val track = cmd.positionMs.toLong()
+            val clip = player.currentMediaItem?.toClipPositionMs(track) ?: track
+            player.seekTo(clip)
+            "seek to ${track / 1000}s" + if (clip != track) " (clip ${clip / 1000}s)" else ""
+        }
         is ConnectRequest.SetOptions -> {
             cmd.shuffle?.let { player.shuffleModeEnabled = it }
             setRepeat(cmd.repeatContext, cmd.repeatTrack)
@@ -241,7 +249,9 @@ class ConnectTarget(
             while (j < player.mediaItemCount && isStub(j)) {
                 val old = player.getMediaItemAt(j)
                 val info = byId[old.mediaId] ?: break
+                // Same clipping as the old item, else ExoPlayer can't update it in place (re-prepares the current one).
                 run += info.toTrack().toMediaItem(old.isAutoplay, old.isQueued, old.uid)
+                    .buildUpon().setClippingConfiguration(old.clippingConfiguration).build()
                 j++
             }
             if (run.isEmpty()) i++ else { player.replaceMediaItems(i, j, run); i = j }
@@ -266,7 +276,8 @@ class ConnectTarget(
         setContext(cmd.contextUri)
         // Off and on again: the service reshuffles with the start track first.
         player.shuffleModeEnabled = false
-        player.setMediaItems(items, start, cmd.positionMs.toLong())
+        // Transfers carry the full-track position; the start item may be trimmed.
+        player.setMediaItems(items, start, trims.toClipPositionMs(items[start].mediaId, cmd.positionMs.toLong()))
         if (cmd.queued.isNotEmpty()) {
             // Who queued what (Jam): the sender's entries in order, matched by uri.
             val meta = cmd.queuedMeta.toMutableList()
@@ -314,6 +325,15 @@ class ConnectTarget(
 
     private fun uid(index: Int) = player.getMediaItemAt(index).uid
 
+    /** Full track length (player.duration is only the clip when trimmed). */
+    private fun trackDurationMs(): Long {
+        val item = player.currentMediaItem
+        val playerMs = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }
+        val metaMs = item?.mediaMetadata?.durationMs?.takeIf { it > 0 }
+        if (item == null || !item.isTrimmed) return playerMs ?: metaMs ?: 0
+        return metaMs ?: playerMs?.let { it + item.trimStartMs } ?: 0
+    }
+
     private fun remoteTrack(index: Int): RemoteTrack {
         val item = player.getMediaItemAt(index)
         val provider = when {
@@ -348,10 +368,11 @@ class ConnectTarget(
             track = if (count > 0 && cur in 0 until count) remoteTrack(cur) else null,
             isPlaying = playing,
             isBuffering = player.playbackState == Player.STATE_BUFFERING,
-            positionMs = player.currentPosition.coerceAtLeast(0).toULong(),
+            // Real track position + full duration: remotes know nothing of the trim (player is clip-relative).
+            positionMs = (player.currentMediaItem?.toTrackPositionMs(player.currentPosition)
+                ?: player.currentPosition.coerceAtLeast(0)).toULong(),
             positionAtMs = System.currentTimeMillis().toULong(),
-            durationMs = (player.duration.takeIf { it != C.TIME_UNSET && it > 0 }
-                ?: player.currentMediaItem?.mediaMetadata?.durationMs ?: 0).toULong(),
+            durationMs = trackDurationMs().toULong(),
             shuffle = player.shuffleModeEnabled,
             repeatContext = player.repeatMode != Player.REPEAT_MODE_OFF,
             repeatTrack = player.repeatMode == Player.REPEAT_MODE_ONE,

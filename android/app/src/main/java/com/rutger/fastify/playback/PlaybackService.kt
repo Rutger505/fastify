@@ -63,7 +63,8 @@ class PlaybackService : MediaSessionService() {
         val c = container
         // Volume normalisation lives in the audio renderer + sink (gain per media item).
         player = ExoPlayer.Builder(this, NormalisingRenderersFactory(this, c.normalisation) { contextUri })
-            .setMediaSourceFactory(DefaultMediaSourceFactory(SpotifyDataSource.Factory(c.streams)))
+            // Every local item gets its track trim here (Trim.kt).
+            .setMediaSourceFactory(TrimmingMediaSourceFactory(DefaultMediaSourceFactory(SpotifyDataSource.Factory(c.streams)), c.trims))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -171,10 +172,12 @@ class PlaybackService : MediaSessionService() {
         setContext(saved.contextUri)
         val autoplay = saved.autoplay.toSet()
         val queued = saved.queued.toSet()
+        val index = saved.index.coerceIn(0, saved.tracks.lastIndex)
         player.setMediaItems(
             saved.tracks.mapIndexed { i, t -> t.toMediaItem(autoplay = i in autoplay, queued = i in queued) },
-            saved.index.coerceIn(0, saved.tracks.lastIndex),
-            saved.positionMs,
+            index,
+            // Saved as a track position: the trim may have changed since.
+            container.trims.toClipPositionMs(saved.tracks[index].id, saved.positionMs),
         )
         player.shuffleModeEnabled = saved.shuffle
         player.repeatMode = saved.repeatMode
@@ -187,7 +190,7 @@ class PlaybackService : MediaSessionService() {
         val queue = SavedQueue(
             tracks = items.map { it.toTrack() },
             index = player.currentMediaItemIndex,
-            positionMs = player.currentPosition,
+            positionMs = player.currentMediaItem?.toTrackPositionMs(player.currentPosition) ?: player.currentPosition,
             shuffle = player.shuffleModeEnabled,
             repeatMode = player.repeatMode,
             contextUri = contextUri,
@@ -326,6 +329,9 @@ class PlaybackService : MediaSessionService() {
             // The skip notice stays for the track we skipped to, until the next change.
             if (skippingUnplayable) skippingUnplayable = false else container.unplayable.reportSkip(null)
             mediaItem?.let { item ->
+                if (item.isTrimmed) {
+                    AppLog.i("Trim", "trim applied track=${item.mediaId} start=${item.trimStartMs}ms end=${item.trimEndMs?.let { "${it}ms" } ?: "-"}")
+                }
                 container.scope.launch(Dispatchers.IO) { container.history.record(item.toTrack()) }
             }
             saveQueue()
@@ -426,7 +432,8 @@ class PlaybackService : MediaSessionService() {
                 MediaSession.MediaItemsWithStartPosition(
                     saved.tracks.map { it.toMediaItem() },
                     saved.index,
-                    saved.positionMs,
+                    saved.tracks.getOrNull(saved.index)
+                        ?.let { container.trims.toClipPositionMs(it.id, saved.positionMs) } ?: saved.positionMs,
                 ),
             )
         }
