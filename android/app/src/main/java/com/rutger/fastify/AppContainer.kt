@@ -15,6 +15,7 @@ import com.rutger.fastify.data.Unplayable
 import com.rutger.fastify.data.PlayHistory
 import com.rutger.fastify.data.SearchHistory
 import com.rutger.fastify.data.ShazamHistory
+import com.rutger.fastify.data.TrimStore
 import com.rutger.fastify.playback.CastConnector
 import com.rutger.fastify.playback.CastScanner
 import com.rutger.fastify.playback.ConnectRemote
@@ -71,6 +72,7 @@ class AppContainer(val app: Application) {
     val library by lazy { LibraryRepository({ core }, snapshots, { contextHistory }) }
     val contextHistory by lazy { ContextHistory(File(app.filesDir, "played_contexts.json"), scope) }
     val queueStore by lazy { QueueStore(File(app.filesDir, "queue.json")) }
+    val trims by lazy { TrimStore(File(app.filesDir, "trims.json"), scope) }
     val shuffle by lazy { ShuffleStore(app.getSharedPreferences("shuffle", android.content.Context.MODE_PRIVATE)) }
     val unplayable by lazy { Unplayable(app.getSharedPreferences("unplayable", android.content.Context.MODE_PRIVATE)) }
     val streams by lazy { StreamPool(unplayable, normalisation) { core } }
