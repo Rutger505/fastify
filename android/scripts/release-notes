@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Release notes from git, as JSON: {"versions": [{"versionCode": N, "notes": ["…"]}, …]}, newest first.
+# Release notes from git, as JSON, newest first:
+#   {"commit": "<full sha of rev>", "versions": [{"versionCode": N, "notes": ["…"]}, …]}
+# commit lets scripts/publish check the APK was built from the commit it tags.
 #
 #   scripts/release-notes [rev]     default: HEAD
 #
-# A release is a tag v<versionCode> (scripts/publish tags it after uploading). Its notes are the
+# A release is a tag v<versionCode> (scripts/publish tags it). Its notes are the
 # subjects of the merges on main (--first-parent) since the previous release tag. Commits after the
-# newest tag form the release being built: v<commit count of rev>. The oldest release (or the first
+# newest tag form the release being built: v<scripts/version-code rev>. The oldest release (or the first
 # one, before any tag exists) gets the last $BASE merges.
 #
 # Subjects are "Merge <branch>: <description>" (AGENTS.md): only the description is kept, merges
@@ -23,7 +25,7 @@ notes() { # git-log range args…
     jq -R . | jq -s .
 }
 
-head_code="$(git rev-list --count "$REV")"
+head_code="$("$(dirname "$0")/version-code" "$REV")"
 mapfile -t tags < <(git tag -l 'v[0-9]*' --merged "$REV" | grep -E '^v[0-9]+$' | sort -t v -k2 -nr)
 
 # Release points, newest first: "<versionCode> <rev>".
@@ -43,4 +45,4 @@ for t in "${tags[@]}"; do points+=("${t#v} $t"); done
     fi
     jq -n --argjson code "$code" --argjson notes "$n" '{versionCode: $code, notes: $notes}'
   done
-} | jq -s '{versions: .}'
+} | jq -s --arg commit "$(git rev-parse --verify "$REV^{commit}")" '{commit: $commit, versions: .}'

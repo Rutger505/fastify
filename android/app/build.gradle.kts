@@ -12,9 +12,10 @@ val gitDescribe = providers.exec {
     isIgnoreExitValue = true
 }.standardOutput.asText.map { it.trim().ifEmpty { "dev" } }
 
-// Every commit on main is a new versionCode, so the in-app updater sees each published build as newer.
-val commitCount = providers.exec {
-    commandLine("git", "rev-list", "--count", "HEAD")
+// Each release is the previous release tag + 1 (scripts/version-code), so the in-app updater sees every
+// published build as newer and versions count releases, not commits.
+val releaseVersion = providers.exec {
+    commandLine("bash", rootProject.layout.projectDirectory.file("scripts/version-code").asFile.absolutePath)
 }.standardOutput.asText.map { it.trim().toInt() }
 
 // Where the in-app updater looks for version.json (android/scripts/publish). Debug builds only
@@ -30,10 +31,10 @@ android {
         applicationId = "com.rutger.fastify"
         minSdk = 35
         targetSdk = 37
-        versionCode = commitCount.get()
-        // Version is just v<commit count> (= versionCode); the hash only goes to Diagnostics. -dirty
+        versionCode = releaseVersion.get()
+        // Version is just v<versionCode>; the hash only goes to Diagnostics. -dirty
         // stays in the name so scripts/publish refuses uncommitted builds.
-        versionName = "v${commitCount.get()}" + (if (gitDescribe.get().endsWith("-dirty")) "-dirty" else "")
+        versionName = "v${releaseVersion.get()}" + (if (gitDescribe.get().endsWith("-dirty")) "-dirty" else "")
         buildConfigField("String", "GIT_HASH", "\"${gitDescribe.get()}\"")
         ndk { abiFilters += (providers.environmentVariable("FASTIFY_ABIS").orNull ?: "arm64-v8a").split(" ") }
     }
