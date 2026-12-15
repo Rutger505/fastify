@@ -61,14 +61,15 @@ fun NoteBullets(notes: List<String>, modifier: Modifier = Modifier, collapsedMax
     }
 }
 
-/** Home, after an update: notes of every release since the last one seen, until dismissed. */
+/** Home, after an update: notes of every release since the last one seen, until dismissed. Tap opens the full changelog. */
 @Composable
-fun WhatsNewCard(releaseNotes: ReleaseNotes) {
+fun WhatsNewCard(releaseNotes: ReleaseNotes, onOpen: () -> Unit) {
     val state by releaseNotes.state.collectAsStateWithLifecycle()
     val unseen = state.unseen
     if (unseen.isEmpty()) return
     Surface(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        onClick = onOpen,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,

@@ -118,6 +118,7 @@ class Navigator(private val nav: NavHostController) {
     fun openLyrics() = nav.navigate("lyrics")
     fun openDiagnostics() = nav.navigate("diagnostics")
     fun openSettings() = nav.navigate("settings")
+    fun openAbout() = nav.navigate("about")
     fun back() = nav.popBackStack()
 
     /** Bumped on a Search tab double-tap; SearchScreen clears + focuses its field when it changes. */
