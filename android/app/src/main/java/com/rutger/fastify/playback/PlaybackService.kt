@@ -169,19 +169,26 @@ class PlaybackService : MediaSessionService() {
     /** Last queue comes back paused and prepared: cached tracks are ready before you tap play. */
     private fun restoreQueue() {
         val saved = container.queueStore.load() ?: return
+        val resume = applySavedQueue(saved)
+        player.setMediaItems(resume.mediaItems, resume.startIndex, resume.startPositionMs)
+        player.prepare()
+        AppLog.i("Playback", "restored queue: ${resume.mediaItems.size} tracks @ ${resume.startIndex}")
+    }
+
+    /** Sets context/shuffle/repeat from [saved] and returns its items + start, shared by restore and resumption. */
+    private fun applySavedQueue(saved: SavedQueue): MediaSession.MediaItemsWithStartPosition {
         setContext(saved.contextUri)
         val autoplay = saved.autoplay.toSet()
         val queued = saved.queued.toSet()
         val index = saved.index.coerceIn(0, saved.tracks.lastIndex)
-        player.setMediaItems(
+        player.shuffleModeEnabled = saved.shuffle
+        player.repeatMode = saved.repeatMode
+        return MediaSession.MediaItemsWithStartPosition(
             saved.tracks.mapIndexed { i, t -> t.toMediaItem(autoplay = i in autoplay, queued = i in queued) },
             index,
             // Saved as a track position: the trim may have changed since.
             container.trims.toClipPositionMs(saved.tracks[index].id, saved.positionMs),
         )
-        player.shuffleModeEnabled = saved.shuffle
-        player.repeatMode = saved.repeatMode
-        player.prepare()
     }
 
     private fun saveQueue() {
@@ -420,22 +427,24 @@ class PlaybackService : MediaSessionService() {
         ): ListenableFuture<MutableList<MediaItem>> =
             Futures.immediateFuture(mediaItems.map { it.withPlayableUri() }.toMutableList())
 
-        // Bluetooth / lock-screen "play" after the service was killed.
+        // Bluetooth / lock-screen "play" while the player is empty (process was dead: woken via MediaButtonReceiver).
         override fun onPlaybackResumption(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
             isForPlayback: Boolean,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
             val saved = container.queueStore.load()
-                ?: return Futures.immediateFailedFuture(IllegalStateException("nothing to resume"))
-            return Futures.immediateFuture(
-                MediaSession.MediaItemsWithStartPosition(
-                    saved.tracks.map { it.toMediaItem() },
-                    saved.index,
-                    saved.tracks.getOrNull(saved.index)
-                        ?.let { container.trims.toClipPositionMs(it.id, saved.positionMs) } ?: saved.positionMs,
-                ),
+            if (saved == null) {
+                AppLog.w("Playback", "playback resumption from ${controller.packageName}: nothing to resume")
+                return Futures.immediateFailedFuture(IllegalStateException("nothing to resume"))
+            }
+            val resume = applySavedQueue(saved)
+            AppLog.i(
+                "Playback",
+                "playback resumption from ${controller.packageName} (play=$isForPlayback): " +
+                    "${resume.mediaItems.size} tracks @ ${resume.startIndex}",
             )
+            return Futures.immediateFuture(resume)
         }
     }
 
