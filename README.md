@@ -42,6 +42,8 @@ desktop client id, the same way librespot does.
   relative to the clip (seekbar 0..clip length); Connect state, Connect seeks/transfers, the
   saved queue and lyrics use the full-track position (`toTrackPositionMs`/`toClipPositionMs`).
   Read when the item is added to the player: changing a trim doesn't touch items already queued.
+  Edited via track menu → Trim (`TrimPage` in `ui/screens/Sheets.kt`): RangeSlider snapping to
+  whole seconds, ±1 s buttons, end at the track end stored as no end.
 - **Kotlin** (`android/`) owns the UI (Compose) and playback
   (Media3 ExoPlayer + MediaSessionService). ExoPlayer plays the decrypted Ogg Vorbis stream
   (320 kbps) that Rust hands it through `SpotifyDataSource`.
