@@ -278,10 +278,15 @@ The app updates itself from the CDN (`update/Updater.kt`), the way app stores do
 - Silent only when Fastify is the installer of record. The first update after a manual install needs
   a tap (Home card + notification), and so does every update Play Protect wants to check.
 
-- `versionCode` is the commit count (`git rev-list --count HEAD`), so every commit is newer. The
-  version shown everywhere is `v<versionCode>`; the git hash only appears in Diagnostics and logs.
+- `versionCode` is the previous release tag + 1 (`scripts/version-code`; a tagged commit is its own
+  tag), so releases count up by one. Builds between releases share the next number. Before the first
+  tag it was the commit count, so the tags continue from v179. The version shown everywhere is
+  `v<versionCode>`; the git hash only appears in Diagnostics and logs.
 - Publish: `scripts/publish` uploads `fastify-<versionCode>.apk`, `fastify.apk` and then `version.json`,
-  and verifies each one. It refuses dirty builds and versionCodes that aren't newer.
+  and verifies each one. It refuses dirty builds and versionCodes that aren't newer. Safe against
+  parallel builds/publishes: one publish at a time (flock), works on a private APK copy, the APK must
+  carry HEAD's commit (`commit` in `assets/release-notes.json`) and HEAD must be on origin/main, and it
+  claims `v<versionCode>` by pushing the tag (no force) before uploading.
 - Updates only install over the same signing key (`~/.local/share/android/debug.keystore` on the VM).
 - Debug builds only update when built with `FASTIFY_UPDATE_URL=<base url>`.
 

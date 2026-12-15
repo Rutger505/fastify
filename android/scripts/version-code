@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# The versionCode of a commit: each release is the previous one + 1.
+#
+#   scripts/version-code [rev]     default: HEAD
+#
+# rev carries a release tag v<N> (scripts/publish tags each release): N. Otherwise the newest
+# v<N> tag in its history + 1, i.e. the release being built. No tag at all: the commit count
+# (how versions were numbered before, so the first tag continued from there).
+# Used by Gradle (versionCode/versionName), scripts/release-notes and scripts/publish.
+set -euo pipefail
+
+REV="${1:-HEAD}"
+
+newest() { { grep -E '^v[0-9]+$' || true; } | sed 's/^v//' | sort -n | tail -1; }
+
+at="$(git tag -l 'v[0-9]*' --points-at "$REV" | newest)"
+if [ -n "$at" ]; then echo "$at"; exit 0; fi
+last="$(git tag -l 'v[0-9]*' --merged "$REV" | newest)"
+if [ -n "$last" ]; then echo $((last + 1)); else git rev-list --count "$REV"; fi

@@ -23,8 +23,8 @@ Cache-first Spotify client for Android: Kotlin/Compose app (`android/`) + libres
 
 ## Release
 
-- `versionCode` = git commit count; version shown as `v<versionCode>`.
-- Commit + push first, then `android/scripts/publish` (from the main checkout; tags `v<versionCode>`, release notes = merge subjects since the previous tag): uploads `fastify-<versionCode>.apk`, `fastify.apk`, then `version.json`, verifies each by sha256. Refuses dirty builds and non-newer versions. App auto-updates from `version.json` (README "Updates").
+- `versionCode` = previous release tag + 1 (`android/scripts/version-code`); version shown as `v<versionCode>`.
+- Commit + push first, then `android/scripts/publish` (from the main checkout; tags `v<versionCode>`, release notes = merge subjects since the previous tag): uploads `fastify-<versionCode>.apk`, `fastify.apk`, then `version.json`, verifies each by sha256. Refuses dirty builds, non-newer versions, APKs not built from HEAD, unpushed HEAD, a second publish at the same time (flock); claims the tag on origin before uploading. App auto-updates from `version.json` (README "Updates").
 - **Never copy APKs to the CDN by hand**: the app wouldn't see the new version.
 - **Never upload debug APKs** (~85 MB) to the CDN: large uploads OOM the SeaweedFS VM. Test the updater locally: debug build with `FASTIFY_UPDATE_URL=http://10.0.2.2:<port>/` + `python3 -m http.server` on 127.0.0.1.
 - Signing key `~/.local/share/android/debug.keystore`: losing it breaks updates (reinstall needed).
