@@ -87,6 +87,16 @@
             </intent-filter>
         </service>
 
+        <!-- Wakes the app for Bluetooth/headset play after its process died (update, reboot, swipe away):
+             Media3 then calls onPlaybackResumption. Without it the system has no receiver to route the key to. -->
+        <receiver
+            android:name="androidx.media3.session.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+
         <receiver
             android:name=".update.UpdateReceiver"
             android:exported="false" />
