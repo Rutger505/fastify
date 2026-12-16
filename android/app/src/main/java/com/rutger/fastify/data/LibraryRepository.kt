@@ -50,7 +50,7 @@ class LibraryRepository(
 
     private val _likedIds = MutableStateFlow<Set<String>?>(null)
 
-    /** Ids in Liked Songs, from the last known liked list. */
+    /** Ids in Liked Songs, from the last known liked list; null = unknown, not "nothing liked" ([loadLiked]). */
     val likedIds: StateFlow<Set<String>?>
         get() {
             if (_likedIds.value == null) {
@@ -98,21 +98,32 @@ class LibraryRepository(
             .map { likedByArtist(artistId) }
             .flowOn(Dispatchers.IO)
 
-    private val likedLoaded = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val likedLoading = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var likedFetchedAt = 0L
+
+    private val _likedError = MutableStateFlow<String?>(null)
+
+    /** Why the last [loadLiked] failed; null = not failed. */
+    val likedError: StateFlow<String?> = _likedError
 
     /**
-     * Artist page without a usable Liked snapshot: fetch Liked Songs once per process so the
-     * "Liked Songs" entry can show. No-op when the snapshot is there. Failures are logged only.
+     * Fetches Liked Songs unless that happened in the last [LIKED_MAX_AGE_MS], also with a snapshot:
+     * likes from other devices would otherwise stay unseen until the Liked Songs screen is opened.
+     * Failures keep the snapshot and are retried on the next call.
      */
-    suspend fun loadLikedIfMissing() = withContext(Dispatchers.IO) {
-        if (cachedLikedWithArtists() != null || !likedLoaded.compareAndSet(false, true)) return@withContext
-        AppLog.i("Library", "no usable Liked Songs snapshot for the artist page: fetching it")
+    suspend fun loadLiked(source: String) = withContext(Dispatchers.IO) {
+        if (System.currentTimeMillis() - likedFetchedAt < LIKED_MAX_AGE_MS) return@withContext
+        if (!likedLoading.compareAndSet(false, true)) return@withContext
+        AppLog.i("Library", "loading Liked Songs for $source, known ids: ${likedIds.value?.size ?: "none"}")
+        _likedError.value = null
         try {
             refreshLiked()
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            likedLoaded.set(false)
-            AppLog.w("Library", "liked songs for the artist page failed", e)
+            _likedError.value = "${e.javaClass.simpleName}: ${e.message}"
+            AppLog.w("Library", "loading Liked Songs for $source failed, keeping ${likedIds.value?.size ?: "no"} known ids", e)
+        } finally {
+            likedLoading.set(false)
         }
     }
 
@@ -332,6 +343,8 @@ class LibraryRepository(
     suspend fun setLiked(track: Track, liked: Boolean, source: String) = withContext(Dispatchers.IO) {
         val what = if (liked) "like" else "unlike"
         val wasLiked = likedIds.value?.contains(track.id) == true
+        likeWrites.incrementAndGet()
+        likesInFlight.incrementAndGet()
         setLikedId(track.id, liked)
         val start = System.currentTimeMillis()
         try {
@@ -342,20 +355,42 @@ class LibraryRepository(
             setLikedId(track.id, wasLiked)
             AppLog.w("Library", "$what track ${track.id} from $source failed after ${System.currentTimeMillis() - start} ms, rolled back to liked=$wasLiked", e)
             throw e
+        } finally {
+            likesInFlight.decrementAndGet()
         }
         AppLog.i("Library", "$what track ${track.id} from $source: ok in ${System.currentTimeMillis() - start} ms")
-        val current = cachedTracks(Collection.Liked).orEmpty().filter { it.id != track.id }
+        val cached = cachedTracks(Collection.Liked)
+        if (cached == null) {
+            // A snapshot of just this track would make every other liked track look not liked.
+            AppLog.d("Library", "no Liked Songs snapshot to update after $what")
+            return@withContext
+        }
+        val current = cached.filter { it.id != track.id }
         updateSnapshot(Collection.Liked.cacheKey, if (liked) listOf(track) + current else current)
+    }
+
+    private val likeWrites = java.util.concurrent.atomic.AtomicInteger()
+    private val likesInFlight = java.util.concurrent.atomic.AtomicInteger()
+
+    /** Refetches when a like/unlike ran meanwhile: the response may predate it and would undo it in the UI. */
+    private suspend fun fetchLiked(): List<TrackInfo> {
+        while (true) {
+            val before = likeWrites.get()
+            val inFlight = likesInFlight.get()
+            val tracks = core().likedTracks()
+            if (inFlight == 0 && likeWrites.get() == before) {
+                likedFetchedAt = System.currentTimeMillis()
+                _likedError.value = null
+                return tracks
+            }
+            AppLog.d("Library", "liked tracks changed while fetching, fetching again", repeated = true)
+        }
     }
 
     private val likeLock = Mutex()
 
     private fun setLikedId(id: String, liked: Boolean) = _likedIds.update { ids ->
-        when {
-            ids == null -> if (liked) setOf(id) else null
-            liked -> ids + id
-            else -> ids - id
-        }
+        if (liked) ids?.plus(id) else ids?.minus(id)
     }
 
     /**
@@ -465,7 +500,12 @@ class LibraryRepository(
         _changes.tryEmit(HOME)
     }
 
-    fun clear() = store.clear()
+    fun clear() {
+        store.clear()
+        _likedIds.value = null
+        _likedError.value = null
+        likedFetchedAt = 0L
+    }
 
     private fun updateSnapshot(key: String, tracks: List<Track>) {
         store.write(key, TRACKS, tracks)
@@ -595,7 +635,7 @@ class LibraryRepository(
 
     private suspend fun fetchTracks(c: Collection): List<Track> = timed("tracks ${c.cacheKey}") {
         when (c.kind) {
-            CollectionKind.LIKED -> core().likedTracks()
+            CollectionKind.LIKED -> fetchLiked()
             CollectionKind.PLAYLIST -> core().playlistTracks(c.id)
             CollectionKind.ALBUM -> {
                 val page = core().album(c.id)
@@ -620,6 +660,7 @@ class LibraryRepository(
 
     companion object {
         const val HOME = "home"
+        private const val LIKED_MAX_AGE_MS = 60_000L
         private const val FOLLOWED_ARTISTS = "followed_artists"
         /** App-side lyrics cache before the core cached them (line-only); superseded. */
         private const val LEGACY_LYRICS_PREFIX = "lyrics_"
