@@ -63,6 +63,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -95,6 +96,7 @@ import com.rutger.fastify.ui.fast
 import com.rutger.fastify.ui.theme.Green
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToLong
@@ -115,6 +117,8 @@ data class TrackMenu(
 )
 
 /** Sheet pages; Main first: moving to a higher ordinal slides forward. */
+private const val LIKED_KEY = "liked"
+
 private enum class MenuPage { Main, AddToPlaylist, Artists, Trim }
 
 fun Context.toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
@@ -303,6 +307,30 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
                                 checkError = "Membership check failed: ${e.javaClass.simpleName}: ${e.message}"
                             }
                         }
+                        // Rows toggle in place and the sheet stays open (closes by swipe/back/outside).
+                        // Optimistic: [shown] overrides the known state right away, reverted when the write fails.
+                        // Writes per row are chained so quick taps reach Spotify in tap order.
+                        val shown = remember(track.id) { mutableStateMapOf<String, Boolean>() }
+                        val lastWrite = remember(track.id) { HashMap<String, Job>() }
+                        fun toggle(key: String, on: Boolean, what: String, block: suspend () -> Unit) {
+                            shown[key] = on
+                            AppLog.d("Edit", "add sheet toggle $key -> $on")
+                            val prev = lastWrite[key]
+                            lastWrite[key] = c.scope.launch {
+                                prev?.join()
+                                try {
+                                    block()
+                                } catch (e: Exception) {
+                                    if (e is CancellationException) throw e
+                                    AppLog.w("Edit", "$what failed", e)
+                                    withContext(Dispatchers.Main) {
+                                        // Only revert if no later tap changed this row again.
+                                        if (shown[key] == on) shown[key] = !on
+                                        context.toast("$what failed: ${e.javaClass.simpleName}: ${e.message}")
+                                    }
+                                }
+                            }
+                        }
                         checkError?.let { Text(it, modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                         LazyColumn(Modifier.fillMaxWidth().height(420.dp)) {
                             item(key = "new") {
@@ -310,33 +338,23 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
                             }
                             item(key = "liked") {
                                 // Liked Songs as a toggle, so the player's add button can be undone here.
-                                val liked = likedIds?.contains(track.id) == true
+                                val liked = shown[LIKED_KEY] ?: (likedIds?.contains(track.id) == true)
                                 CollectionRow(Collection.Liked, trailing = {
                                     if (liked) Icon(Icons.Default.CheckCircle, "Liked, tap to remove", tint = Green)
                                     else Icon(Icons.Default.AddCircleOutline, "Not liked, tap to add", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }) {
-                                    c.write(context, "Like", if (liked) "Removed from Liked Songs" else "Added to Liked Songs") {
-                                        c.library.setLiked(track, !liked, "add sheet")
-                                    }
-                                    close()
+                                    toggle(LIKED_KEY, !liked, if (liked) "Unlike" else "Like") { c.library.setLiked(track, !liked, "add sheet") }
                                 }
                             }
                             items(playlists, key = { it.id }) { p ->
-                                val inIt = p.id in containing
+                                val inIt = shown[p.id] ?: (p.id in containing)
                                 CollectionRow(p, mosaic = true, trailing = {
                                     if (inIt) Icon(Icons.Default.CheckCircle, "In playlist, tap to remove", tint = Green)
                                     else Icon(Icons.Default.AddCircleOutline, "Not in playlist, tap to add", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }) {
-                                    if (inIt) {
-                                        c.writeReporting(context, "Remove") {
-                                            if (c.library.removeAllFromPlaylist(p, track) > 0) "Removed from ${p.title}" else "Wasn't in ${p.title}"
-                                        }
-                                    } else {
-                                        c.writeReporting(context, "Add") {
-                                            if (c.library.addToPlaylist(p, track)) "Added to ${p.title}" else "Already in ${p.title}"
-                                        }
-                                    }
-                                    close()
+                                    // The repository logs added/already-in and removed counts; the icon is the feedback here.
+                                    if (inIt) toggle(p.id, false, "Remove from ${p.title}") { c.library.removeAllFromPlaylist(p, track) }
+                                    else toggle(p.id, true, "Add to ${p.title}") { c.library.addToPlaylist(p, track) }
                                 }
                             }
                             if (playlists.isEmpty()) {
