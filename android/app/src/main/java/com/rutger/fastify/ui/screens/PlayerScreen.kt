@@ -1,5 +1,6 @@
 package com.rutger.fastify.ui.screens
 
+import com.rutger.fastify.diag.AppLog
 import com.rutger.fastify.ui.KeepScreenOn
 import com.rutger.fastify.ui.fast
 import androidx.compose.animation.AnimatedContent
@@ -420,11 +421,14 @@ fun PlayerScreen(onClose: () -> Unit) {
                     })
             }
             if (track != null) {
-                val liked = likedIds?.contains(track.id) == true
+                val liked = likedIds?.contains(track.id)
+                LaunchedEffect(track.id) { c.scope.launch { c.library.loadLiked("player") } }
                 // Spotify's add button: not liked = like + straight to the add-to-playlist page
                 // (dismissing keeps the like); liked = just the page, its Liked row un-likes.
+                // Unknown (null) = just the page too, its Liked row shows the state once loaded.
                 IconButton(onClick = {
-                    if (!liked) {
+                    AppLog.d("Library", "player add button: track=${track.id} liked=$liked known ids=${likedIds?.size ?: "not loaded"}")
+                    if (liked == false) {
                         c.scope.launch {
                             try {
                                 c.library.setLiked(track, true, "player")
@@ -436,9 +440,13 @@ fun PlayerScreen(onClose: () -> Unit) {
                     }
                     menu = TrackMenu(track, inPlayer = true, addToPlaylist = true)
                 }) {
-                    Icon(if (liked) Icons.Default.CheckCircle else Icons.Default.AddCircleOutline,
-                        if (liked) "In Liked Songs, add to playlist" else "Add to Liked Songs",
-                        tint = if (liked) Green else MaterialTheme.colorScheme.onSurface)
+                    Icon(if (liked == true) Icons.Default.CheckCircle else Icons.Default.AddCircleOutline,
+                        when (liked) {
+                            true -> "In Liked Songs, add to playlist"
+                            false -> "Add to Liked Songs"
+                            null -> "Add to playlist"
+                        },
+                        tint = if (liked == true) Green else MaterialTheme.colorScheme.onSurface)
                 }
             }
         }

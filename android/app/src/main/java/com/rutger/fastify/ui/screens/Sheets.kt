@@ -21,6 +21,7 @@ import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -178,6 +179,8 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
     var page by remember { mutableStateOf(if (menu.addToPlaylist) MenuPage.AddToPlaylist else MenuPage.Main) }
     var creating by remember { mutableStateOf(false) }
     val likedIds by c.library.likedIds.collectAsStateWithLifecycle()
+    val likedError by c.library.likedError.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { c.scope.launch { c.library.loadLiked("track menu") } }
     val username by c.username.collectAsStateWithLifecycle()
     val trims by c.trims.trims.collectAsStateWithLifecycle()
 
@@ -188,6 +191,11 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
             runCatching { withContext(Dispatchers.IO) { c.core.tracks(listOf(track.id)).firstOrNull()?.toTrack() } }
                 .getOrNull()?.let { track = it }
         }
+    }
+
+    val trackLiked = likedIds?.contains(track.id)
+    LaunchedEffect(track.id, trackLiked) {
+        AppLog.d("Library", "track menu: track=${track.id} liked=$trackLiked known ids=${likedIds?.size ?: "not loaded"}")
     }
 
     fun close(then: () -> Unit = {}) {
@@ -221,8 +229,11 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
             Column(Modifier.fillMaxWidth()) {
                 when (shown) {
                     MenuPage.Main -> {
-                        val liked = likedIds?.contains(track.id) == true
-                        MenuItem(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        val liked = trackLiked == true
+                        if (trackLiked == null) {
+                            MenuItem(Icons.Default.FavoriteBorder, "Liked Songs", enabled = false,
+                                detail = likedError?.let { "Loading failed: $it" } ?: "Loading…") {}
+                        } else MenuItem(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                             if (liked) "Remove from Liked Songs" else "Add to Liked Songs", tint = if (liked) Green else null) {
                             c.write(context, "Like", if (liked) "Removed from Liked Songs" else "Added to Liked Songs") {
                                 c.library.setLiked(track, !liked, "track menu")
@@ -332,18 +343,22 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
                             }
                         }
                         checkError?.let { Text(it, modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                        likedError?.let { Text("Loading Liked Songs failed: $it", modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                         LazyColumn(Modifier.fillMaxWidth().height(420.dp)) {
                             item(key = "new") {
                                 CreateRow("New playlist") { creating = true }
                             }
                             item(key = "liked") {
                                 // Liked Songs as a toggle, so the player's add button can be undone here.
-                                val liked = shown[LIKED_KEY] ?: (likedIds?.contains(track.id) == true)
+                                val liked = shown[LIKED_KEY] ?: trackLiked
                                 CollectionRow(Collection.Liked, trailing = {
-                                    if (liked) Icon(Icons.Default.CheckCircle, "Liked, tap to remove", tint = Green)
-                                    else Icon(Icons.Default.AddCircleOutline, "Not liked, tap to add", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    when (liked) {
+                                        true -> Icon(Icons.Default.CheckCircle, "Liked, tap to remove", tint = Green)
+                                        false -> Icon(Icons.Default.AddCircleOutline, "Not liked, tap to add", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        null -> Text(if (likedError == null) "Loading…" else "Loading failed", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                 }) {
-                                    toggle(LIKED_KEY, !liked, if (liked) "Unlike" else "Like") { c.library.setLiked(track, !liked, "add sheet") }
+                                    if (liked != null) toggle(LIKED_KEY, !liked, if (liked) "Unlike" else "Like") { c.library.setLiked(track, !liked, "add sheet") }
                                 }
                             }
                             items(playlists, key = { it.id }) { p ->
@@ -581,9 +596,9 @@ fun SheetTitle(text: String) {
 }
 
 @Composable
-fun MenuItem(icon: ImageVector, label: String, tint: androidx.compose.ui.graphics.Color? = null, detail: String? = null, onClick: () -> Unit) {
+fun MenuItem(icon: ImageVector, label: String, tint: androidx.compose.ui.graphics.Color? = null, detail: String? = null, enabled: Boolean = true, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 14.dp),
+        Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).alpha(if (enabled) 1f else 0.5f).padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, tint = tint ?: MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))

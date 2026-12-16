@@ -88,7 +88,7 @@ class ArtistViewModel(private val repo: LibraryRepository, private val id: Strin
 
     init {
         viewModelScope.launch { repo.loadFollowedIds() }
-        viewModelScope.launch { repo.loadLikedIfMissing() }
+        viewModelScope.launch { repo.loadLiked("artist page") }
         refresh()
     }
 
