@@ -1,5 +1,7 @@
 package com.rutger.fastify.data
 
+import com.rutger.fastify.core.PlayedKey
+import com.rutger.fastify.core.mergeRecentlyPlayed
 import com.rutger.fastify.core.LyricsSource
 import com.rutger.fastify.core.LyricsSync
 import kotlinx.serialization.Serializable
@@ -139,18 +141,10 @@ data class PlayedCollection(val collection: Collection, val playedAt: Long)
  * collection, latest play wins; newest first.
  */
 fun mergePlayed(remote: List<PlayedCollection>, local: List<PlayedCollection>): List<PlayedCollection> {
-    val byKey = LinkedHashMap<String, PlayedCollection>()
-    for (p in remote + local) {
-        val key = p.collection.cacheKey
-        val old = byKey[key]
-        // Keep the remote header (fresher: refetched each refresh), with the latest time.
-        byKey[key] = when {
-            old == null -> p
-            p.playedAt > old.playedAt -> old.copy(playedAt = p.playedAt)
-            else -> old
-        }
+    fun keys(list: List<PlayedCollection>) = list.map { PlayedKey(it.collection.cacheKey, it.playedAt) }
+    return mergeRecentlyPlayed(keys(remote), keys(local)).map { m ->
+        PlayedCollection((if (m.remote) remote else local)[m.index.toInt()].collection, m.playedAt)
     }
-    return byKey.values.sortedByDescending { it.playedAt }
 }
 
 @Serializable

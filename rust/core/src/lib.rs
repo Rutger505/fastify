@@ -17,6 +17,7 @@ mod library;
 mod lyrics;
 mod normalisation;
 mod pathfinder;
+pub mod playback;
 mod reconnect;
 mod shazam;
 mod stream;

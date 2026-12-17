@@ -1,6 +1,9 @@
 package com.rutger.fastify.playback
 
 import androidx.media3.exoplayer.source.ShuffleOrder
+import com.rutger.fastify.core.autoplayDue
+import com.rutger.fastify.core.autoplayRequest
+import com.rutger.fastify.core.shuffledOrder
 import kotlin.random.Random
 import android.app.PendingIntent
 import android.content.Intent
@@ -244,48 +247,36 @@ class PlaybackService : MediaSessionService() {
         val n = player.mediaItemCount
         if (!player.shuffleModeEnabled || n < 2) return
         val cur = player.currentMediaItemIndex.coerceIn(0, n - 1)
-        val order = playOrder()
-        val pos = order.indexOf(cur)
-        val items = (0 until n).map { player.getMediaItemAt(it) }
-        val head = if (reshuffle || pos < 0) listOf(cur) else order.subList(0, pos + 1)
-        val headSet = head.toSet()
-        val queued = (0 until n).filter { items[it].isQueued && it !in headSet }
-        var rest = (if (reshuffle || pos < 0) (0 until n).toList() else order.subList(pos + 1, order.size))
-            .filter { it !in headSet && !items[it].isQueued }
-        if (reshuffle) rest = rest.filterNot { items[it].isAutoplay }.shuffled() + rest.filter { items[it].isAutoplay }.shuffled()
-        val wanted = head + queued + rest
-        if (wanted == order || wanted.size != n) return
-        player.setShuffleOrder(AppendingShuffleOrder(ShuffleOrder.DefaultShuffleOrder(wanted.toIntArray(), Random.nextLong())))
+        val origins = (0 until n).map { player.getMediaItemAt(it).origin }
+        val wanted = shuffledOrder(origins, playOrder().map { it.toUInt() }, cur.toUInt(), reshuffle) ?: return
+        player.setShuffleOrder(AppendingShuffleOrder(ShuffleOrder.DefaultShuffleOrder(wanted.map { it.toInt() }.toIntArray(), Random.nextLong())))
     }
 
     /**
-     * Spotify-style autoplay: when at most [AUTOPLAY_WHEN_LEFT] tracks are left (repeat off),
-     * append recommendations for the queue's context, so playback just continues when the
-     * playlist/album ends. Without a context (search, recently played) the last track seeds it.
+     * Spotify-style autoplay: when the queue is about to run out ([autoplayDue]), append
+     * recommendations for the queue's context, so playback just continues when the playlist/album ends. Without a context (search, recently played) the last track seeds it.
      */
     private fun maybeAutoplay() {
-        if (player.repeatMode != Player.REPEAT_MODE_OFF) return
         if (player.mediaItemCount == 0 || autoplayJob?.isActive == true) return
         val indices = playOrder()
         val pos = indices.indexOf(player.currentMediaItemIndex).takeIf { it >= 0 } ?: return
-        if (indices.size - 1 - pos > AUTOPLAY_WHEN_LEFT) return
-        val order = indices.map { player.getMediaItemAt(it).mediaId }
-
-        val seed = contextUri ?: "spotify:track:${order.last()}"
-        val key = "$seed|${order.size}"
-        if (key == autoplayExhausted) return
+        if (!autoplayDue(player.repeat, indices.size.toUInt(), pos.toUInt())) return
+        val request = autoplayRequest(
+            contextUri, player.repeat, indices.map { player.getMediaItemAt(it).mediaId }, pos.toUInt(), autoplayExhausted,
+        ) ?: return
+        val seed = request.seed
         val count = player.mediaItemCount
         val context = contextUri
         autoplayJob = container.scope.launch(Dispatchers.Main) {
             try {
                 val tracks = withContext(Dispatchers.IO) {
-                    container.core.autoplay(seed, order).map { it.toTrack() }
+                    container.core.autoplay(seed, request.recentTrackIds).map { it.toTrack() }
                 }
                 // The queue changed meanwhile (other playlist started, track removed): drop it.
                 if (player.mediaItemCount != count || contextUri != context) return@launch
                 AppLog.i("Autoplay", "$seed: +${tracks.size} tracks")
                 if (tracks.isEmpty()) {
-                    autoplayExhausted = key
+                    autoplayExhausted = request.key
                     return@launch
                 }
                 val ended = player.playbackState == Player.STATE_ENDED
@@ -450,6 +441,5 @@ class PlaybackService : MediaSessionService() {
 
     private companion object {
         const val PREFETCH_AHEAD = 3
-        const val AUTOPLAY_WHEN_LEFT = 1
     }
 }
