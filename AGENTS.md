@@ -16,6 +16,7 @@ Cache-first Spotify client for Android: Kotlin/Compose app (`android/`) + libres
 ## Layout
 
 - `rust/core`: librespot 0.8 session, login, key store, CDN fetch/decrypt, audio cache (cache only, LRU by last play, limit in Settings; README "Architecture"), prefetch, spclient, Connect, Jam. `rust/build-android.sh` builds the .so + Kotlin bindings (Gradle task `cargoBuild<Variant>`).
+- `rust/core/src/playback/`: queue model, play order/autoplay/Connect queue rules, history, Connect receiver, shared with fastui (git dep). ExoPlayer holds Android's queue and asks `rules.rs` (glue: `playback/QueueRules.kt`); fastui uses `Queue`. Behaviour changes go there, never in Kotlin only. On-disk formats (`history.json`, `played_contexts.json`, `shuffle.json`, fastui's `queue.json`) must stay readable.
 - `rust/probe`: `fastify-probe <data-dir> …`, exercises the core against a real account without an emulator (`run` = every library call the app makes; usage at top of `src/main.rs`).
 - `android/`: app `com.rutger.fastify`, minSdk 35, target/compile 37.
 - `rust/vendor/librespot-core`: **FASTIFY PATCH**es (grep): Android reports as Linux (else login5/client-token fail, empty home), dealer reconnect, plain-JSON dealer pushes, cache `set_size_limit` + vanished files in prune, error body snippet in `StatusCode`, `RequestOptions::once()` (no retries for non-idempotent writes), `RequestOptions::no_query()` (no product/country/salt params: social-connect token/resolve 404s on them). Keep them.

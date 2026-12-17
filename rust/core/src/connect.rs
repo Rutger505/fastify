@@ -37,8 +37,8 @@ use crate::CoreError;
 use crate::library::{self, TrackInfo};
 
 /// Spotify's clients cap these; more overloads the web player.
-const MAX_PREV: usize = 10;
-const MAX_NEXT: usize = 80;
+pub(crate) const MAX_PREV: usize = 10;
+pub(crate) const MAX_NEXT: usize = 80;
 /// Kotlin must answer a command within this, else the sender gets a failure.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 /// We PUT is_active but another device stays active this long: it took over meanwhile.

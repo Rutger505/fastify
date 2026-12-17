@@ -13,16 +13,22 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.rutger.fastify.container
+import com.rutger.fastify.core.ConnectReceiver
 import com.rutger.fastify.core.ConnectRequest
 import com.rutger.fastify.core.FastifyCore
 import com.rutger.fastify.core.IncomingRequest
 import com.rutger.fastify.core.LocalPlayer
+import com.rutger.fastify.core.Origin
 import com.rutger.fastify.core.RemoteTrack
 import com.rutger.fastify.core.TrackInfo
+import com.rutger.fastify.core.UpcomingEntry
+import com.rutger.fastify.core.planSetQueue
+import com.rutger.fastify.core.repeatFromFlags
+import com.rutger.fastify.core.skipTarget
+import com.rutger.fastify.core.startIndex
 import com.rutger.fastify.data.toTrack
 import com.rutger.fastify.diag.AppLog
 import kotlin.coroutines.cancellation.CancellationException
-import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -64,14 +70,13 @@ class ConnectTarget(
      */
     private val ops = Channel<Op>(Channel.UNLIMITED)
     private var debounce: Job? = null
-    /** Last volume another device set (0..65535) and the stream index it became. */
-    private var remoteVolume: Pair<Int, UInt>? = null
+    /** First use is off the main thread ([ops], the request loop): it loads the core. */
+    private val receiver by lazy { ConnectReceiver(core()) }
 
     private sealed interface Op {
-        data class SetPlayer(val player: LocalPlayer) : Op
-        data class Reply(val id: ULong, val ok: Boolean, val note: String) : Op
-        data object Activate : Op
-        data object Deactivate : Op
+        /** [volumeStep] of [volumeMax]: the core turns it into [LocalPlayer.volume]. */
+        data class Publish(val player: LocalPlayer, val volumeStep: UInt, val volumeMax: UInt, val playing: Boolean, val idle: Boolean) : Op
+        data class Complete(val id: ULong, val ok: Boolean, val note: String) : Op
     }
 
     fun start() {
@@ -83,29 +88,27 @@ class ConnectTarget(
             for (op in ops) {
                 runCatching {
                     when (op) {
-                        is Op.SetPlayer -> core().connectSetPlayer(op.player)
-                        is Op.Reply -> core().connectReply(op.id, op.ok, op.note)
-                        Op.Activate -> core().connectActivate()
-                        Op.Deactivate -> core().connectDeactivate()
+                        // Forced: player events are already coalesced, and a short seek must get out too.
+                        is Op.Publish -> receiver.publish(
+                            op.player.copy(volume = receiver.volumeOut(op.volumeStep, op.volumeMax)), op.playing, op.idle, force = true,
+                        )
+                        is Op.Complete -> receiver.complete(op.id, op.ok, op.note)
                     }
                 }.onFailure { AppLog.w(TAG, "core ${op.javaClass.simpleName}", it, repeated = true) }
             }
         }
         publishNow()
         scope.launch {
-            var failures = 0
             while (isActive) {
-                runCatching { withContext(Dispatchers.IO) { core().connectNextRequest() } }
-                    .onSuccess { req ->
-                        failures = 0
-                        req?.let(::handle)
-                    }
-                    .onFailure { e ->
-                        if (e is CancellationException) throw e
-                        AppLog.w(TAG, "requests", e, repeated = true)
-                        delay(2_000L shl failures.coerceAtMost(4))
-                        failures++
-                    }
+                try {
+                    handle(withContext(Dispatchers.IO) { receiver.nextRequest() })
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // The core retries failed polls itself: this is the core not starting.
+                    AppLog.w(TAG, "requests", e, repeated = true)
+                    delay(REQUESTS_RETRY_MS)
+                }
             }
         }
     }
@@ -115,35 +118,21 @@ class ConnectTarget(
         resolver.unregisterContentObserver(volumeObserver)
         scope.cancel()
         // Back to a hidden observer: the device can't be reached without the service.
-        Thread { runCatching { core().connectSetPlayer(null) } }.start()
+        Thread { runCatching { receiver.detach() } }.start()
     }
 
-    /**
-     * Runs a request; the core logs it with [note] and the reply (one line per request). Events
-     * (no reply) are logged here.
-     */
+    /** Runs a request; the core logs it with what it did and replies. */
     private fun handle(req: IncomingRequest) {
         val source = if (req.command is ConnectRequest.Deactivated) "Connect: another device took over (event #${req.id})"
             else "Connect request #${req.id}"
         val result = runCatching { PlaySource.with(source) { execute(req.command) } }
-        val note = result.fold(
-            { "handled: $it; now ${playerState()}" },
-            { "failed: ${it.javaClass.simpleName}: ${it.message}; now ${playerState()}" },
-        )
+        val note = result.fold({ it }, { "${it.javaClass.simpleName}: ${it.message}" })
         publishNow()
-        if (req.isEvent) {
-            val from = req.fromDeviceId.ifEmpty { "server" }
-            AppLog.i(TAG, "event #${req.id} ${req.command.javaClass.simpleName} from $from -> $note")
-        } else {
-            ops.trySend(Op.Reply(req.id, result.isSuccess, note))
-        }
+        ops.trySend(Op.Complete(req.id, result.isSuccess, "$note; now ${playerState()}"))
     }
 
     private fun playerState() = "${player.currentMediaItem?.mediaId ?: "-"} @${player.currentPosition / 1000}s, " +
         "${if (player.playWhenReady) "playing" else "paused"}, ${player.mediaItemCount} items"
-
-    private val IncomingRequest.isEvent get() = command is ConnectRequest.Volume ||
-        command is ConnectRequest.Deactivated || command is ConnectRequest.Metadata
 
     /** Runs cmd on the player; returns what it did, for the log. */
     private fun execute(cmd: ConnectRequest): String = when (cmd) {
@@ -172,65 +161,45 @@ class ConnectTarget(
         }
         is ConnectRequest.SetOptions -> {
             cmd.shuffle?.let { player.shuffleModeEnabled = it }
-            setRepeat(cmd.repeatContext, cmd.repeatTrack)
+            repeatFromFlags(player.repeat, cmd.repeatContext, cmd.repeatTrack)?.let { player.repeat = it }
             "options shuffle ${cmd.shuffle}, repeat context ${cmd.repeatContext}, track ${cmd.repeatTrack}"
         }
         is ConnectRequest.AddToQueue -> {
-            addQueued(cmd.track.toTrack().toMediaItem(queued = true, addedBy = cmd.meta.addedBy, queueMeta = cmd.meta.metadata))
+            player.addQueued(cmd.track.toTrack().toMediaItem(queued = true, addedBy = cmd.meta.addedBy, queueMeta = cmd.meta.metadata))
             "queued ${cmd.track.id}" + if (cmd.meta.addedBy.isNotEmpty()) " (added by ${cmd.meta.addedBy})" else ""
         }
         is ConnectRequest.SetQueue -> { setQueue(cmd.next, cmd.added); "queue set: ${cmd.next.size} next, ${cmd.added.size} added" }
         is ConnectRequest.Metadata -> { fillStubs(cmd); "metadata for ${cmd.tracks.size} tracks, ${cmd.missing.size} missing" }
         is ConnectRequest.Volume -> {
             val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-            val index = (cmd.volume.toFloat() / 65535 * max).roundToInt()
+            val index = receiver.volumeIn(cmd.volume, max.toUInt()).toInt()
             audio.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0)
-            remoteVolume = index to cmd.volume
             "volume $index/$max"
         }
     }
 
-    /** After the current track and earlier queued ones, like a local "Add to queue". */
-    private fun addQueued(item: MediaItem) {
-        if (player.mediaItemCount == 0) {
-            player.setMediaItem(item)
-            player.prepare()
-            return
-        }
-        var at = player.currentMediaItemIndex + 1
-        while (at < player.mediaItemCount && player.getMediaItemAt(at).isQueued) at++
-        player.addMediaItem(at, item)
-    }
+    private fun upcoming(): List<Int> = playOrder().let { it.drop(it.indexOf(player.currentMediaItemIndex) + 1) }
 
     /**
-     * The sender saw only the published window (MAX_NEXT upcoming): drop window items missing
-     * from [next], add ones we don't have ([added] metadata; Jam guests queue this way), keep
-     * everything past the window, and follow its order (not while shuffling: the window is the
-     * shuffle order there, not the item order).
+     * Another device's edit of the upcoming list ([planSetQueue]; Jam guests queue this way). Its
+     * order isn't followed while shuffling: that's the shuffle order, not the item order.
      */
     private fun setQueue(next: List<RemoteTrack>, added: List<TrackInfo>) {
-        val known = (0 until player.mediaItemCount).map(::uid).toSet()
-        val info = added.associateBy { it.id }
-        val wanted = next.map { t ->
-            if (t.uid.isNotEmpty() && t.uid in known) return@map t.uid
-            val track = info[t.uri.removePrefix("spotify:track:")] ?: return@map t.uid
-            val uid = t.uid.ifEmpty { newUid() }
-            addQueued(
-                track.toTrack().toMediaItem(
-                    autoplay = t.provider == "autoplay", queued = t.provider == "queue", uid = uid,
+        val plan = planSetQueue(upcoming().map(::uid), next, added.map { it.id })
+        for (a in plan.add) {
+            val t = next[a.nextIndex.toInt()]
+            player.addQueued(
+                added[a.addedIndex.toInt()].toTrack().toMediaItem(
+                    autoplay = t.provider == Origin.AUTOPLAY.provider, queued = t.provider == Origin.QUEUED.provider, uid = a.uid,
                     addedBy = t.addedBy, queueMeta = t.metadata,
                 ),
             )
-            AppLog.i(TAG, "set_queue added ${track.id} (${t.provider}${if (t.addedBy.isNotEmpty()) ", added by ${t.addedBy}" else ""})")
-            uid
         }
-        val order = playOrder()
-        val window = order.drop(order.indexOf(player.currentMediaItemIndex) + 1).take(MAX_NEXT)
-        val keep = wanted.toSet()
-        window.filter { uid(it) !in keep }.sortedDescending().forEach(player::removeMediaItem)
+        val remove = plan.remove.toSet()
+        upcoming().filter { uid(it) in remove }.sortedDescending().forEach(player::removeMediaItem)
         if (player.shuffleModeEnabled) return
         var target = player.currentMediaItemIndex + 1
-        for (u in wanted) {
+        for (u in plan.order) {
             val from = (target until player.mediaItemCount).firstOrNull { uid(it) == u } ?: continue
             if (from != target) player.moveMediaItem(from, target)
             target++
@@ -267,12 +236,7 @@ class ConnectTarget(
         val items = cmd.tracks.map { it.toTrack().toMediaItem() }
         check(items.isNotEmpty()) { "no tracks" }
         val shuffle = cmd.shuffle ?: player.shuffleModeEnabled
-        val start = when {
-            cmd.startIndex >= 0 -> cmd.startIndex.coerceAtMost(items.lastIndex)
-            // Not a stub (big context, metadata still coming).
-            shuffle -> cmd.tracks.indices.filter { cmd.tracks[it].title.isNotEmpty() }.randomOrNull() ?: items.indices.random()
-            else -> 0
-        }
+        val start = startIndex(cmd.startIndex, shuffle, cmd.tracks.map { it.title.isNotEmpty() }).toInt()
         setContext(cmd.contextUri)
         // Off and on again: the service reshuffles with the start track first.
         player.shuffleModeEnabled = false
@@ -287,36 +251,22 @@ class ConnectTarget(
             })
         }
         player.shuffleModeEnabled = shuffle
-        setRepeat(cmd.repeatContext, cmd.repeatTrack)
+        repeatFromFlags(player.repeat, cmd.repeatContext, cmd.repeatTrack)?.let { player.repeat = it }
         player.prepare()
         player.playWhenReady = !cmd.paused
         return "loaded ${items.size} tracks (+${cmd.queued.size} queued) at $start @${cmd.positionMs.toLong() / 1000}s, " +
             if (cmd.paused) "paused" else "play"
     }
 
-    /** Spotify: repeat track = context + track flags. null keeps the current flag. */
-    private fun setRepeat(context: Boolean?, track: Boolean?) {
-        if (context == null && track == null) return
-        val ctx = context ?: (player.repeatMode != Player.REPEAT_MODE_OFF)
-        val one = track ?: (player.repeatMode == Player.REPEAT_MODE_ONE)
-        player.repeatMode = when {
-            one -> Player.REPEAT_MODE_ONE
-            ctx -> Player.REPEAT_MODE_ALL
-            else -> Player.REPEAT_MODE_OFF
-        }
-    }
-
     private fun skipNext(track: RemoteTrack?): String {
         if (track != null) {
-            val order = playOrder()
-            val upcoming = order.drop(order.indexOf(player.currentMediaItemIndex) + 1)
-            val id = track.uri.removePrefix("spotify:track:")
-            val target = upcoming.firstOrNull { uid(it) == track.uid }
-                ?: upcoming.firstOrNull { player.getMediaItemAt(it).mediaId == id }
+            val upcoming = upcoming()
+            val target = skipTarget(upcoming.map { UpcomingEntry(uid(it), player.getMediaItemAt(it).mediaId) }, track)
             if (target != null) {
-                player.seekTo(target, 0)
+                val index = upcoming[target.toInt()]
+                player.seekTo(index, 0)
                 player.play()
-                return "skip to item $target"
+                return "skip to item $index"
             }
         }
         player.seekToNext()
@@ -336,14 +286,9 @@ class ConnectTarget(
 
     private fun remoteTrack(index: Int): RemoteTrack {
         val item = player.getMediaItemAt(index)
-        val provider = when {
-            item.isQueued -> "queue"
-            item.isAutoplay -> "autoplay"
-            else -> "context"
-        }
         // Our own adds have no Spotify metadata; never publish the local marker.
         val addedBy = item.addedBy?.takeUnless { it == ADDED_BY_YOU }.orEmpty()
-        return RemoteTrack("spotify:track:${item.mediaId}", uid(index), provider, addedBy, item.queueMeta)
+        return RemoteTrack("spotify:track:${item.mediaId}", uid(index), item.origin.provider, addedBy, item.queueMeta)
     }
 
     private fun publish() {
@@ -361,7 +306,7 @@ class ConnectTarget(
         val order = if (count > 0) playOrder() else emptyList()
         val pos = order.indexOf(cur)
         val playing = player.playWhenReady && player.playbackState in setOf(Player.STATE_READY, Player.STATE_BUFFERING)
-        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         val volumeIndex = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
         val state = LocalPlayer(
             name = name,
@@ -379,12 +324,9 @@ class ConnectTarget(
             contextUri = contextUri(),
             prevTracks = if (pos > 0) order.subList((pos - MAX_PREV).coerceAtLeast(0), pos).map(::remoteTrack) else emptyList(),
             nextTracks = if (pos >= 0) order.drop(pos + 1).take(MAX_NEXT).map(::remoteTrack) else emptyList(),
-            // Echo what the other device set while the stream is still at that step, else its
-            // slider snaps to the nearest of the phone's ~15 steps.
-            volume = remoteVolume?.takeIf { it.first == volumeIndex }?.second
-                ?: (volumeIndex * 65535 / max).toUInt(),
+            volume = 0u,
         )
-        ops.trySend(Op.SetPlayer(state))
+        ops.trySend(Op.Publish(state, volumeIndex.toUInt(), max.toUInt(), playing = player.isPlaying, idle = count == 0))
     }
 
     /** STREAM_MUSIC index last seen by [volumeObserver]; other settings changes don't count. */
@@ -403,11 +345,11 @@ class ConnectTarget(
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             // Playing here takes over from whatever device was active (with the playing state).
-            if (isPlaying) { publishNow(); ops.trySend(Op.Activate) }
+            if (isPlaying) publishNow()
         }
 
         override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
-            if (timeline.isEmpty) { publishNow(); ops.trySend(Op.Deactivate) }
+            if (timeline.isEmpty) publishNow()
         }
 
         override fun onEvents(player: Player, events: Player.Events) = publish()
@@ -416,6 +358,7 @@ class ConnectTarget(
     private companion object {
         const val TAG = "ConnectTarget"
         const val PUBLISH_DEBOUNCE_MS = 150L
+        const val REQUESTS_RETRY_MS = 2_000L
         const val MAX_PREV = 10
         const val MAX_NEXT = 80
     }

@@ -47,6 +47,12 @@ desktop client id, the same way librespot does.
 - **Kotlin** (`android/`) owns the UI (Compose) and playback
   (Media3 ExoPlayer + MediaSessionService). ExoPlayer plays the decrypted Ogg Vorbis stream
   (320 kbps) that Rust hands it through `SpotifyDataSource`.
+- **Shared playback behaviour** (`rust/core/src/playback/`), also used by
+  [fastui](https://github.com/Rutger505/fastui): play order when shuffling, autoplay, where queued
+  tracks go, edits of the queue from other devices, play history, shuffle per context, the Connect
+  receiver loop. On Android ExoPlayer holds the queue (gapless playback and the media session need it
+  there) and asks `rules.rs` what to do; next/previous/repeat are ExoPlayer's own. fastui uses the
+  complete model in `queue.rs`.
 
 ## Cache-first startup
 
@@ -72,7 +78,7 @@ can move playback anywhere, both ways.
   `ConnectTarget` attaches the local player, registers as a player (`can_be_player`,
   controllable, not hidden). Without a player it's a hidden observer.
 - Incoming: `hm://connect-state/v1/player/command` (+ volume pushes) -> `ConnectRequest` for Kotlin
-  (`connect_next_request` / `connect_reply`); every request gets a reply (10 s timeout = failure).
+  (through `ConnectReceiver` in `playback/receiver.rs`: `next_request` / `complete`); every request gets a reply (10 s timeout = failure).
   Play/transfer contexts are resolved in Rust (playlist/album/collection like the library
   screens, else context-resolve with paging) and hydrated before Kotlin gets them.
 - Outgoing: `ConnectTarget` publishes the ExoPlayer state (track, position + timestamp, prev/next in

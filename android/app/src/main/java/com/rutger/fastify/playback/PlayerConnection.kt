@@ -13,6 +13,7 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.rutger.fastify.core.RemoteCommand
+import com.rutger.fastify.core.startIndex
 import com.rutger.fastify.data.Track
 import com.rutger.fastify.diag.AppLog
 import com.rutger.fastify.diag.UiLog
@@ -145,16 +146,19 @@ class PlayerConnection(
         }
         if (remoteOn && tracks.isNotEmpty()) {
             val on = sh ?: state.value.shuffle
-            val start = if (startIndex >= 0) startIndex.coerceAtMost(tracks.lastIndex) else if (on) tracks.indices.random() else 0
+            val start = startOf(tracks, startIndex, on)
             return remote.play(tracks, start, sh, contextUri)
         }
         playLocal(tracks, startIndex, sh, contextUri)
     }
 
+    private fun startOf(tracks: List<Track>, index: Int, shuffle: Boolean): Int =
+        startIndex(index, shuffle, tracks.map { it.title.isNotEmpty() }).toInt()
+
     private fun playLocal(tracks: List<Track>, startIndex: Int, shuffle: Boolean?, contextUri: String?) = withController {
         if (tracks.isEmpty()) return@withController
         val sh = shuffle ?: shuffleModeEnabled
-        val start = if (startIndex >= 0) startIndex.coerceAtMost(tracks.lastIndex) else if (sh) tracks.indices.random() else 0
+        val start = startOf(tracks, startIndex, sh)
         setContext(contextUri)
         shuffleModeEnabled = false
         setMediaItems(tracks.map { it.toMediaItem() }, start, 0)
@@ -278,14 +282,7 @@ class PlayerConnection(
     fun addToQueue(track: Track) = tap("add to queue ${track.id}").let { if (remoteOn) remote.addToQueue(track)
     else if (jam().redirect(RemoteCommand.AddToQueue(track.id))) Unit
     else withController {
-        if (mediaItemCount == 0) {
-            setMediaItem(track.toMediaItem())
-            prepare()
-            return@withController
-        }
-        var at = currentMediaItemIndex + 1
-        while (at < mediaItemCount && getMediaItemAt(at).isQueued) at++
-        addMediaItem(at, track.toMediaItem(queued = true))
+        addQueued(track.toMediaItem(queued = true))
     } }
 
     fun removeFromQueue(index: Int) = tap("remove queue item $index").let { if (remoteOn) remote.removeFromQueue(index) else withController {

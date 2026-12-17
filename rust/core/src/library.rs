@@ -15,7 +15,7 @@ use protobuf::{EnumOrUnknown, Message};
 
 use crate::CoreError;
 
-#[derive(uniffi::Record, Clone, Debug)]
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ArtistRef {
     pub id: String,
     pub name: String,
@@ -29,16 +29,23 @@ pub struct ArtistInfo {
     pub image_url: Option<String>,
 }
 
-#[derive(uniffi::Record, Clone, Debug)]
+/// Serialised in history, queue and snapshot files: Kotlin's camelCase, also reading the
+/// snake_case fastui used to write.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TrackInfo {
     pub id: String,
     pub title: String,
     pub artists: String,
     pub album: String,
+    #[serde(default, alias = "image_url")]
     pub image_url: Option<String>,
+    #[serde(alias = "duration_ms")]
     pub duration_ms: u64,
     /// Artists with ids, for "Go to artist". Same order as `artists`.
+    #[serde(default, alias = "artist_refs")]
     pub artist_refs: Vec<ArtistRef>,
+    #[serde(default, alias = "album_id")]
     pub album_id: Option<String>,
 }
 

@@ -682,6 +682,11 @@ fun TrackInfo.toTrack() = Track(
     albumId = albumId,
 )
 
+fun Track.toTrackInfo() = TrackInfo(
+    id, title, artists, album, imageUrl, durationMs.toULong(),
+    artistRefs.map { com.rutger.fastify.core.ArtistRef(it.id, it.name) }, albumId,
+)
+
 fun ArtistInfo.toArtistItem() = ArtistItem(id, name, imageUrl)
 
 fun Lyrics.toData() = LyricsData(
