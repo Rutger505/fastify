@@ -572,10 +572,11 @@ fun PlayerScreen(onClose: () -> Unit) {
                     val adder = if (rawAdder != null && jamInfo != null) jam.adder(rawAdder, jamInfo, adderProfiles) else null
                     if (rawAdder != null && jamInfo != null && adder == null) LaunchedEffect(rawAdder) { jam.lookupProfile(rawAdder) }
                     TrackRow(t, playing = i == state.index, onClick = { player.playQueueIndex(i) },
-                        onMore = { menu = TrackMenu(t, queueIndex = i.takeIf { it != state.index }) }, queued = i in state.queued,
+                        // Played tracks stay as history: only upcoming ones can be removed.
+                        onMore = { menu = TrackMenu(t, queueIndex = i.takeIf { pos > cur }) }, queued = i in state.queued,
                         addedBy = adder,
                         onSwipeQueue = { player.addToQueue(t) },
-                        onSwipeRemove = if (i != state.index) { { player.removeFromQueue(i) } } else null,
+                        onSwipeRemove = if (pos > cur) { { player.removeFromQueue(i) } } else null,
                         openPlayerIfPlaying = false)
                 }
             }

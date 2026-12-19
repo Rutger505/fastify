@@ -1,5 +1,6 @@
 package com.rutger.fastify.playback
 
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import com.rutger.fastify.core.Origin
@@ -50,4 +51,14 @@ fun Player.addQueued(item: MediaItem) {
         if (origin != Origin.QUEUED) break
     }
     addMediaItem(queuedInsertIndex(current.toUInt(), following).toInt(), item)
+}
+
+/**
+ * Repeat context keeps ExoPlayer in REPEAT_MODE_ALL, but rounds are appended instead of wrapping,
+ * so the history must not wrap either: on the oldest played track previous restarts it.
+ */
+fun Player.seekToPreviousInHistory(seekToPrevious: () -> Unit) {
+    val atOldest = currentTimeline.isEmpty ||
+        currentTimeline.getPreviousWindowIndex(currentMediaItemIndex, Player.REPEAT_MODE_OFF, shuffleModeEnabled) == C.INDEX_UNSET
+    if (atOldest && repeatMode == Player.REPEAT_MODE_ALL) seekTo(currentMediaItemIndex, 0) else seekToPrevious()
 }

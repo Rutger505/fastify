@@ -18,6 +18,7 @@ private const val EXTRA_QUEUED = "fastify.queued"
 private const val EXTRA_UID = "fastify.uid"
 private const val EXTRA_ADDED_BY = "fastify.addedBy"
 private const val EXTRA_QUEUE_META = "fastify.queueMeta"
+private const val EXTRA_ROUND = "fastify.round"
 
 /** [MediaItem.addedBy] of tracks queued on this phone (Spotify usernames never contain ':'). */
 const val ADDED_BY_YOU = ":you"
@@ -31,6 +32,7 @@ fun trackUri(id: String): Uri = Uri.Builder().scheme(TRACK_SCHEME).authority("tr
  * `autoplay`: a recommendation appended after the queue ran out (shown under "Recommended").
  * `queued`: added by hand ("Add to queue"): plays before the rest, never shuffled.
  * `addedBy`/`queueMeta`: queued items from Spotify Connect (see [RemoteTrack]); null = queued here.
+ * `round`: repeat-context round the item was appended for, 0 = the context as started.
  */
 fun Track.toMediaItem(
     autoplay: Boolean = false,
@@ -38,6 +40,7 @@ fun Track.toMediaItem(
     uid: String = newUid(),
     addedBy: String? = null,
     queueMeta: Map<String, String> = emptyMap(),
+    round: Int = 0,
 ): MediaItem = MediaItem.Builder()
     .setMediaId(id)
     .setUri(trackUri(id))
@@ -61,6 +64,7 @@ fun Track.toMediaItem(
                     if (queued) putBoolean(EXTRA_QUEUED, true)
                     putString(EXTRA_UID, uid)
                     if (queued) putString(EXTRA_ADDED_BY, addedBy ?: ADDED_BY_YOU)
+                    if (round > 0) putInt(EXTRA_ROUND, round)
                     if (queued && queueMeta.isNotEmpty()) {
                         putBundle(EXTRA_QUEUE_META, Bundle().apply { queueMeta.forEach { (k, v) -> putString(k, v) } })
                     }
@@ -98,6 +102,7 @@ val MediaItem.queueMeta: Map<String, String> get() {
     val b = mediaMetadata.extras?.getBundle(EXTRA_QUEUE_META) ?: return emptyMap()
     return b.keySet().mapNotNull { k -> b.getString(k)?.let { k to it } }.toMap()
 }
+val MediaItem.round: Int get() = mediaMetadata.extras?.getInt(EXTRA_ROUND) ?: 0
 /** See [newUid]. Items from older builds have none: fall back to the track id. */
 val MediaItem.uid: String get() = mediaMetadata.extras?.getString(EXTRA_UID) ?: "fy$mediaId"
 

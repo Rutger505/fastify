@@ -1,8 +1,15 @@
 package com.rutger.fastify.playback
 
 import androidx.media3.exoplayer.source.ShuffleOrder
+import com.rutger.fastify.core.ErrorAction
+import com.rutger.fastify.core.Origin
+import com.rutger.fastify.core.PlaybackErrorKind
+import com.rutger.fastify.core.Repeat
 import com.rutger.fastify.core.autoplayDue
 import com.rutger.fastify.core.autoplayRequest
+import com.rutger.fastify.core.historyOverflow
+import com.rutger.fastify.core.playbackError
+import com.rutger.fastify.core.repeatRoundOrder
 import com.rutger.fastify.core.shuffledOrder
 import kotlin.random.Random
 import android.app.PendingIntent
@@ -23,6 +30,7 @@ import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.rutger.fastify.container
+import com.rutger.fastify.data.Unplayable
 import com.rutger.fastify.data.toTrack
 import com.rutger.fastify.diag.AppLog
 import com.rutger.fastify.ui.MainActivity
@@ -44,8 +52,21 @@ class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private lateinit var player: ExoPlayer
     private var skippingUnplayable = false
-    /** Unplayable tracks skipped in a row: stops when the whole queue is (repeat all). */
-    private var unplayableRun = 0
+    /** Transient playback errors in a row, for [playbackError]; 0 once a track plays. */
+    private var transientErrors = 0u
+    /** Unavailable tracks skipped in a row: stops once every track in the queue failed (endless repeat rounds otherwise). */
+    private var unavailableRun = 0
+
+    /** The context's tracks as started: the next repeat-context round (the history cap drops the timeline's). */
+    private var contextItems: List<MediaItem> = emptyList()
+    /** Uid of the current item at the last queue change: gone from the timeline = a new queue. */
+    private var currentUid: String? = null
+    /** New queue still on its start track: turning shuffle on counts nothing as played. */
+    private var freshQueue = false
+    /** Saved queue on its way into the player (restore, playback resumption). */
+    private var pendingRestore: Restore? = null
+
+    private class Restore(val uids: List<String>, val order: List<Int>, val context: List<MediaItem>?)
 
     /** What the current queue was started from (spotify:playlist:..., ...), seeds autoplay; album gain (audio renderer thread). */
     @Volatile private var contextUri: String? = null
@@ -178,7 +199,10 @@ class PlaybackService : MediaSessionService() {
         AppLog.i("Playback", "restored queue: ${resume.mediaItems.size} tracks @ ${resume.startIndex}")
     }
 
-    /** Sets context/shuffle/repeat from [saved] and returns its items + start, shared by restore and resumption. */
+    /**
+     * Sets context/shuffle/repeat from [saved] and returns its items + start, shared by restore and
+     * resumption. Play order, uids and repeat context come back once the items are in ([onQueueChanged]).
+     */
     private fun applySavedQueue(saved: SavedQueue): MediaSession.MediaItemsWithStartPosition {
         setContext(saved.contextUri)
         val autoplay = saved.autoplay.toSet()
@@ -186,8 +210,15 @@ class PlaybackService : MediaSessionService() {
         val index = saved.index.coerceIn(0, saved.tracks.lastIndex)
         player.shuffleModeEnabled = saved.shuffle
         player.repeatMode = saved.repeatMode
+        val items = saved.tracks.mapIndexed { i, t ->
+            t.toMediaItem(
+                autoplay = i in autoplay, queued = i in queued,
+                uid = saved.uids.getOrNull(i) ?: newUid(), round = saved.rounds.getOrNull(i) ?: 0,
+            )
+        }
+        pendingRestore = Restore(items.map { it.uid }, saved.order, saved.context?.map { it.toMediaItem() })
         return MediaSession.MediaItemsWithStartPosition(
-            saved.tracks.mapIndexed { i, t -> t.toMediaItem(autoplay = i in autoplay, queued = i in queued) },
+            items,
             index,
             // Saved as a track position: the trim may have changed since.
             container.trims.toClipPositionMs(saved.tracks[index].id, saved.positionMs),
@@ -206,6 +237,11 @@ class PlaybackService : MediaSessionService() {
             contextUri = contextUri,
             autoplay = items.indices.filter { items[it].isAutoplay },
             queued = items.indices.filter { items[it].isQueued },
+            uids = items.map { it.uid },
+            order = if (player.shuffleModeEnabled) playOrder() else emptyList(),
+            rounds = items.map { it.round }.takeIf { r -> r.any { it > 0 } }.orEmpty(),
+            context = contextItems.takeIf { ctx -> ctx.map { it.mediaId } != startedContext(items).map { it.mediaId } }
+                ?.map { it.toTrack() },
         )
         container.scope.launch(Dispatchers.IO) { container.queueStore.save(queue) }
     }
@@ -238,6 +274,9 @@ class PlaybackService : MediaSessionService() {
         return order
     }
 
+    private fun setPlayOrder(order: List<Int>) =
+        player.setShuffleOrder(AppendingShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order.toIntArray(), Random.nextLong())))
+
     /**
      * Two queues, like Spotify: hand-queued tracks play right after the current one in the order
      * they were added, then the playlist (shuffled when shuffle is on), then recommendations.
@@ -248,8 +287,117 @@ class PlaybackService : MediaSessionService() {
         if (!player.shuffleModeEnabled || n < 2) return
         val cur = player.currentMediaItemIndex.coerceIn(0, n - 1)
         val origins = (0 until n).map { player.getMediaItemAt(it).origin }
-        val wanted = shuffledOrder(origins, playOrder().map { it.toUInt() }, cur.toUInt(), reshuffle) ?: return
-        player.setShuffleOrder(AppendingShuffleOrder(ShuffleOrder.DefaultShuffleOrder(wanted.map { it.toInt() }.toIntArray(), Random.nextLong())))
+        // Turning shuffle on: ExoPlayer's fresh random order isn't what played, the item order is.
+        val before = when {
+            !reshuffle -> playOrder()
+            freshQueue -> emptyList()
+            else -> (0 until n).toList()
+        }
+        // None = `before` is right, but after turning shuffle on ExoPlayer plays its own random order.
+        val wanted = shuffledOrder(origins, before.map { it.toUInt() }, cur.toUInt(), reshuffle)?.map { it.toInt() }
+            ?: before.takeIf { reshuffle } ?: return
+        if (wanted != playOrder()) setPlayOrder(wanted)
+    }
+
+    /** Round-0 context items: the context as it was started. */
+    private fun startedContext(items: List<MediaItem>) = items.filter { it.origin == Origin.CONTEXT && it.round == 0 }
+
+    private fun items() = (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }
+
+    /**
+     * After every playlist change: a new queue (the current item's uid is gone) starts a fresh
+     * history and remembers its context; a saved queue gets its play order back.
+     */
+    private fun onQueueChanged() {
+        val items = items()
+        val uid = player.currentMediaItem?.uid
+        val restore = pendingRestore
+        if (restore != null && items.map { it.uid } == restore.uids) {
+            pendingRestore = null
+            contextItems = restore.context ?: startedContext(items)
+            freshQueue = false
+            val order = restore.order.takeIf { player.shuffleModeEnabled && it.sorted() == items.indices.toList() }
+            // Older files have no play order: what's before the current item counts as played.
+            if (order != null) setPlayOrder(order) else arrangeShuffle(reshuffle = true)
+            AppLog.d("Queue", "restored: ${contextItems.size} context tracks, play order ${if (order != null) "saved" else "from the item order"}")
+        } else if (uid != null && items.none { it.uid == currentUid }) {
+            contextItems = startedContext(items)
+            freshQueue = true
+            AppLog.d("Queue", "new queue: ${items.size} items, ${contextItems.size} context tracks, history starts fresh")
+        }
+        currentUid = uid
+        arrangeShuffle(reshuffle = false)
+        ensureNextRound()
+    }
+
+    /** Removes [indices] in contiguous runs from the back, one timeline change per run. */
+    private fun removeItems(indices: Collection<Int>) {
+        val sorted = indices.sortedDescending()
+        var i = 0
+        while (i < sorted.size) {
+            var j = i
+            while (j + 1 < sorted.size && sorted[j + 1] == sorted[j] - 1) j++
+            player.removeMediaItems(sorted[j], sorted[i] + 1)
+            i = j + 1
+        }
+    }
+
+    private fun upcoming(): List<Int> = playOrder().let { order ->
+        val pos = order.indexOf(player.currentMediaItemIndex)
+        if (pos < 0) emptyList() else order.drop(pos + 1)
+    }
+
+    /** At most 100 played items stay ([historyOverflow]); older ones leave the timeline. */
+    private fun capHistory() {
+        val order = playOrder()
+        val pos = order.indexOf(player.currentMediaItemIndex)
+        if (pos <= 0) return
+        val drop = historyOverflow(pos.toUInt()).toInt()
+        if (drop == 0) return
+        removeItems(order.take(drop))
+        AppLog.d("Queue", "history cap: dropped the $drop oldest played tracks")
+    }
+
+    /**
+     * Repeat context without ExoPlayer wrapping around (that would replay hand-queued tracks in the
+     * same order): when the last item in play order is current, the next round (context tracks
+     * only, [repeatRoundOrder]) is appended, so it preloads gaplessly and history runs on across it.
+     * ExoPlayer stays in REPEAT_MODE_ALL, so session, UI and Connect report repeat context as-is.
+     */
+    private fun ensureNextRound() {
+        val n = player.mediaItemCount
+        if (player.repeat != Repeat.CONTEXT || contextItems.isEmpty() || n == 0) return
+        val cur = player.currentMediaItemIndex
+        if (player.currentTimeline.getNextWindowIndex(cur, Player.REPEAT_MODE_OFF, player.shuffleModeEnabled) != C.INDEX_UNSET) return
+        val items = items()
+        val round = items.maxOf { it.round } + 1
+        // A Connect load's stubs get their metadata later: take the filled-in item when there is one.
+        val filled = items.filter { !it.mediaMetadata.title.isNullOrEmpty() }.associateBy { it.mediaId }
+        val shuffle = player.shuffleModeEnabled
+        val order = repeatRoundOrder(contextItems.size.toUInt(), shuffle).map { n + it.toInt() }
+        val before = playOrder()
+        // Item order = context order (shuffle off later continues in context order); play order = the round's.
+        player.addMediaItems(contextItems.map { (filled[it.mediaId] ?: it).toTrack().toMediaItem(round = round) })
+        if (shuffle) setPlayOrder(before + order)
+        AppLog.i("Queue", "repeat context: round $round appended after ${player.getMediaItemAt(cur).mediaId}, ${order.size} tracks" +
+            if (shuffle) " (reshuffled)" else "")
+    }
+
+    /** Repeat context turned off (or to track): the next round, not started yet, goes again. */
+    private fun dropRoundsAhead() {
+        val cur = player.currentMediaItem ?: return
+        val ahead = upcoming().filter { player.getMediaItemAt(it).round > cur.round }
+        if (ahead.isEmpty()) return
+        removeItems(ahead)
+        AppLog.i("Queue", "repeat ${player.repeat}: dropped the next round (${ahead.size} tracks)")
+    }
+
+    /** Repeat context turned on: rounds hold no recommendations, also not the ones already appended. */
+    private fun dropAutoplayAhead() {
+        val ahead = upcoming().filter { player.getMediaItemAt(it).isAutoplay }
+        if (ahead.isEmpty()) return
+        removeItems(ahead)
+        AppLog.i("Queue", "repeat context: dropped ${ahead.size} upcoming recommendations")
     }
 
     /**
@@ -301,29 +449,49 @@ class PlaybackService : MediaSessionService() {
         session?.sessionExtras = Bundle().apply { uri?.let { putString(ARG_CONTEXT_URI, it) } }
     }
 
-    private inner class PlayerEvents : Player.Listener {
-        override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-            val id = player.currentMediaItem?.mediaId
-            val unplayable = com.rutger.fastify.data.Unplayable.cause(error)
-            if (unplayable == null || id == null) {
-                AppLog.e("Player", "playback error ${error.errorCodeName} on $id", error)
-                return
-            }
-            // No Ogg Vorbis file: retrying can't help. Skip it, the player shows why.
-            container.unplayable.mark(id, unplayable.message)
-            val title = player.currentMediaItem?.mediaMetadata?.title ?: id
-            container.unplayable.reportSkip("Skipped $title: ${unplayable.message}")
-            if (player.hasNextMediaItem() && ++unplayableRun < player.mediaItemCount) {
-                AppLog.i("Player", "skip $id (source: unplayable, ${unplayable.message})")
-                skippingUnplayable = true
-                player.seekToNextMediaItem()
-                player.prepare()
-            } else {
-                AppLog.i("Player", "stop at $id (unplayable, ${unplayable.message}), nothing after it")
-            }
+    /** Unavailable tracks are skipped, transient errors too until [playbackError] says stop. */
+    private fun onError(error: androidx.media3.common.PlaybackException) {
+        val item = player.currentMediaItem
+        if (item == null) {
+            AppLog.e("Player", "playback error ${error.errorCodeName} without a current item", error)
+            return
         }
+        val id = item.mediaId
+        val unplayable = Unplayable.cause(error)
+        val reason = unplayable?.message ?: (error.errorCodeName + (error.cause?.message?.let { ": $it" } ?: ""))
+        if (unplayable != null) {
+            container.unplayable.mark(id, unplayable.message)
+            unavailableRun++
+        } else {
+            AppLog.e("Player", "playback error ${error.errorCodeName} on $id", error)
+        }
+        val decision = playbackError(if (unplayable != null) PlaybackErrorKind.UNAVAILABLE else PlaybackErrorKind.TRANSIENT, transientErrors)
+        transientErrors = decision.transientInRow
+        val kind = if (unplayable != null) "unplayable" else "error ${decision.transientInRow} in a row"
+        val stop = when {
+            decision.action == ErrorAction.STOP -> "too many errors in a row"
+            !player.hasNextMediaItem() -> "nothing after it"
+            unavailableRun >= items().map { it.mediaId }.toSet().size -> "every track in the queue is unplayable"
+            else -> null
+        }
+        if (stop != null) {
+            AppLog.i("Player", "stop at $id ($kind, $reason): $stop")
+            return
+        }
+        val title = item.mediaMetadata.title ?: id
+        container.unplayable.reportSkip("Skipped $title: $reason")
+        AppLog.i("Player", "skip $id (source: $kind, $reason)")
+        skippingUnplayable = true
+        player.seekToNextMediaItem()
+        player.prepare()
+    }
+
+    private inner class PlayerEvents : Player.Listener {
+        override fun onPlayerError(error: androidx.media3.common.PlaybackException) = onError(error)
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) freshQueue = false
+            currentUid = mediaItem?.uid
             // The skip notice stays for the track we skipped to, until the next change.
             if (skippingUnplayable) skippingUnplayable = false else container.unplayable.reportSkip(null)
             mediaItem?.let { item ->
@@ -332,6 +500,8 @@ class PlaybackService : MediaSessionService() {
                 }
                 container.scope.launch(Dispatchers.IO) { container.history.record(item.toTrack()) }
             }
+            capHistory()
+            ensureNextRound()
             saveQueue()
             prefetchUpcoming()
             maybeAutoplay()
@@ -339,7 +509,7 @@ class PlaybackService : MediaSessionService() {
 
         override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
             if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
-                arrangeShuffle(reshuffle = false)
+                onQueueChanged()
                 maybeAutoplay()
             }
         }
@@ -349,7 +519,10 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            if (isPlaying) unplayableRun = 0
+            if (isPlaying) {
+                unavailableRun = 0
+                transientErrors = 0u
+            }
             // Playing here (transfer, Connect command) ends remote control, also with the app closed.
             if (isPlaying && container.remote.target.value != null) {
                 AppLog.i("Session", "phone plays: stop controlling the Connect device")
@@ -361,6 +534,7 @@ class PlaybackService : MediaSessionService() {
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
             // Every press reshuffles what's left; current track stays put.
             if (shuffleModeEnabled) arrangeShuffle(reshuffle = true)
+            ensureNextRound()
             // Shuffle is per context: remembered for the next time it's played.
             contextUri?.let { container.shuffle.set(it, shuffleModeEnabled) }
             saveQueue()
@@ -368,6 +542,12 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onRepeatModeChanged(repeatMode: Int) {
+            if (player.repeat == Repeat.CONTEXT) {
+                dropAutoplayAhead()
+                ensureNextRound()
+            } else {
+                dropRoundsAhead()
+            }
             saveQueue()
             maybeAutoplay()
         }

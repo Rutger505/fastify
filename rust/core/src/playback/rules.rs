@@ -86,10 +86,12 @@ pub struct SetQueuePlan {
     pub order: Vec<String>,
 }
 
-/// Play order when shuffling: what played, the current track, hand-queued ones in the order they
-/// were added, the context, autoplay recommendations last. `reshuffle`: new random order for
-/// everything but the current track and the hand-queued ones. `origins` by item index, `order` =
-/// item indices. None: `order` is right already.
+/// Play order when shuffling: what played, the current track, the unplayed hand-queued ones in
+/// the order they were added, the context, autoplay recommendations last. `reshuffle`: new random
+/// order for the context and autoplay items after the current track; what played stays as it is.
+/// `origins` by item index, `order` = item indices in the order the listener goes through them
+/// (turning shuffle on: the order before shuffling). `current` missing from `order`: nothing
+/// played yet, everything else counts as upcoming. None: `order` is right already.
 #[uniffi::export]
 pub fn shuffled_order(origins: Vec<Origin>, order: Vec<u32>, current: u32, reshuffle: bool) -> Option<Vec<u32>> {
     let n = origins.len() as u32;
@@ -97,10 +99,9 @@ pub fn shuffled_order(origins: Vec<Origin>, order: Vec<u32>, current: u32, reshu
         return None;
     }
     let origin = |i: u32| origins[i as usize];
-    let pos = order.iter().position(|&i| i == current);
-    let (head, rest): (Vec<u32>, Vec<u32>) = match pos {
-        Some(p) if !reshuffle => (order[..=p].to_vec(), order[p + 1..].to_vec()),
-        _ => (vec![current], (0..n).filter(|&i| i != current).collect()),
+    let (head, rest): (Vec<u32>, Vec<u32>) = match order.iter().position(|&i| i == current) {
+        Some(p) => (order[..=p].to_vec(), order[p + 1..].to_vec()),
+        None => (vec![current], (0..n).filter(|&i| i != current).collect()),
     };
     let in_head: HashSet<u32> = head.iter().copied().collect();
     let queued = (0..n).filter(|&i| origin(i) == Origin::Queued && !in_head.contains(&i));
@@ -114,6 +115,87 @@ pub fn shuffled_order(origins: Vec<Origin>, order: Vec<u32>, current: u32, reshu
     }
     let wanted: Vec<u32> = head.into_iter().chain(queued).chain(rest).collect();
     (wanted != order && wanted.len() == origins.len()).then_some(wanted)
+}
+
+/// Hand-queued items that stay when a new context starts locally: the unplayed ones, after
+/// `current` in `play_order` (the current one itself not), in play order. `current` None: nothing
+/// plays, every queued item is unplayed. A Connect load from another device replaces them instead.
+#[uniffi::export]
+pub fn queued_to_carry(origins: Vec<Origin>, play_order: Vec<u32>, current: Option<u32>) -> Vec<u32> {
+    let from = match current {
+        Some(c) => match play_order.iter().position(|&i| i == c) {
+            Some(p) => p + 1,
+            None => play_order.len(),
+        },
+        None => 0,
+    };
+    play_order[from..].iter().copied().filter(|&i| origins.get(i as usize) == Some(&Origin::Queued)).collect()
+}
+
+/// The next round with repeat context, as positions in the context's tracks: all of them, no
+/// hand-queued or autoplay ones; shuffled, or in context order. History continues before it.
+#[uniffi::export]
+pub fn repeat_round_order(context_len: u32, shuffle: bool) -> Vec<u32> {
+    repeat_round_with(context_len, shuffle, &mut rand::rng())
+}
+
+/// [`repeat_round_order`] with a given random source: a seeded one decides a round in advance
+/// (gapless preload of its first track).
+pub(super) fn repeat_round_with(context_len: u32, shuffle: bool, rng: &mut impl Rng) -> Vec<u32> {
+    let mut round: Vec<u32> = (0..context_len).collect();
+    if shuffle {
+        round.shuffle(rng);
+    }
+    round
+}
+
+/// Played items kept for "previous" and Connect's prev_tracks.
+pub const MAX_HISTORY: u32 = 100;
+
+/// How many of the oldest played items to drop, with `history_len` items before the current one.
+#[uniffi::export]
+pub fn history_overflow(history_len: u32) -> u32 {
+    history_len.saturating_sub(MAX_HISTORY)
+}
+
+/// Playback stops after this many transient errors in a row.
+pub const MAX_TRANSIENT_ERRORS: u32 = 3;
+
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaybackErrorKind {
+    /// The track can't play at all (no file, not available in the country, ...).
+    Unavailable,
+    /// Might work on a retry (network, CDN, timeout).
+    Transient,
+}
+
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorAction {
+    Skip,
+    Stop,
+}
+
+#[derive(uniffi::Record, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ErrorDecision {
+    pub action: ErrorAction,
+    /// Transient errors in a row, this one included: pass it to the next call, 0 once a track plays.
+    pub transient_in_row: u32,
+}
+
+/// What to do when the current track fails. Unavailable ones are always skipped (and leave the
+/// count alone); playback stops at [`MAX_TRANSIENT_ERRORS`] transient errors in a row.
+/// `transient_in_row`: the count before this error.
+#[uniffi::export]
+pub fn playback_error(kind: PlaybackErrorKind, transient_in_row: u32) -> ErrorDecision {
+    let decision = match kind {
+        PlaybackErrorKind::Unavailable => ErrorDecision { action: ErrorAction::Skip, transient_in_row },
+        PlaybackErrorKind::Transient => {
+            let n = transient_in_row + 1;
+            ErrorDecision { action: if n >= MAX_TRANSIENT_ERRORS { ErrorAction::Stop } else { ErrorAction::Skip }, transient_in_row: n }
+        }
+    };
+    log::debug!("playback error {kind:?} ({transient_in_row} transient before) -> {:?}", decision.action);
+    decision
 }
 
 /// Item index for a newly hand-queued track: after the current one and the ones queued before it.
@@ -259,7 +341,7 @@ mod tests {
     #[test]
     fn reshuffle_keeps_current_first_and_autoplay_last() {
         for _ in 0..20 {
-            let order = shuffled_order(vec![C, C, C, C, Q, A, A], vec![0, 1, 2, 3, 4, 5, 6], 2, true).unwrap();
+            let order = shuffled_order(vec![C, C, C, C, Q, A, A], vec![2, 0, 1, 3, 4, 5, 6], 2, true).unwrap();
             assert_eq!(order[..2], [2, 4]);
             let mut context = order[2..5].to_vec();
             let mut autoplay = order[5..].to_vec();
@@ -267,6 +349,66 @@ mod tests {
             autoplay.sort();
             assert_eq!((context, autoplay), (vec![0, 1, 3], vec![5, 6]));
         }
+    }
+
+    #[test]
+    fn reshuffle_never_pulls_played_queued_items_forward() {
+        // Played 0, queued 4, 1; playing 2; queued 5 unplayed.
+        for _ in 0..20 {
+            let before = vec![0, 4, 1, 2, 5, 3, 6];
+            let order = shuffled_order(vec![C, C, C, C, Q, Q, C], before.clone(), 2, true).unwrap_or(before);
+            assert_eq!(order[..5], [0, 4, 1, 2, 5]);
+            let mut rest = order[5..].to_vec();
+            rest.sort();
+            assert_eq!(rest, [3, 6]);
+        }
+    }
+
+    #[test]
+    fn reshuffle_without_history_takes_everything_but_the_current_one() {
+        let order = shuffled_order(vec![C, Q, C, C], vec![], 2, true).unwrap();
+        assert_eq!(order[..2], [2, 1]);
+    }
+
+    #[test]
+    fn unplayed_queued_items_carry_into_a_new_context() {
+        let origins = vec![C, Q, C, Q, Q, C];
+        assert_eq!(queued_to_carry(origins.clone(), vec![0, 1, 2, 3, 4, 5], Some(3)), [4]);
+        assert_eq!(queued_to_carry(origins.clone(), vec![0, 3, 4, 1, 2, 5], Some(0)), [3, 4, 1]);
+        assert_eq!(queued_to_carry(origins.clone(), vec![0, 1, 2, 3, 4, 5], None), [1, 3, 4]);
+        assert_eq!(queued_to_carry(origins, vec![0, 1], Some(9)), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn repeat_round_holds_every_context_track_once() {
+        assert_eq!(repeat_round_order(4, false), [0, 1, 2, 3]);
+        let mut round = repeat_round_order(30, true);
+        assert_ne!(round, (0..30).collect::<Vec<_>>(), "30 tracks in context order by chance");
+        round.sort();
+        assert_eq!(round, (0..30).collect::<Vec<_>>());
+        assert!(repeat_round_order(0, true).is_empty());
+    }
+
+    #[test]
+    fn history_keeps_the_last_hundred() {
+        assert_eq!(history_overflow(0), 0);
+        assert_eq!(history_overflow(MAX_HISTORY), 0);
+        assert_eq!(history_overflow(MAX_HISTORY + 7), 7);
+    }
+
+    #[test]
+    fn unavailable_tracks_skip_transient_errors_stop_at_three() {
+        use ErrorAction::{Skip, Stop};
+        use PlaybackErrorKind::{Transient, Unavailable};
+        let d = |kind, n| {
+            let d = playback_error(kind, n);
+            (d.action, d.transient_in_row)
+        };
+        assert_eq!(d(Unavailable, 0), (Skip, 0));
+        assert_eq!(d(Unavailable, 2), (Skip, 2));
+        assert_eq!(d(Transient, 0), (Skip, 1));
+        assert_eq!(d(Transient, 1), (Skip, 2));
+        assert_eq!(d(Transient, 2), (Stop, 3));
     }
 
     #[test]
