@@ -18,6 +18,14 @@ data class SavedQueue(
     val autoplay: List<Int> = emptyList(),
     /** Indices of hand-queued tracks in `tracks`. */
     val queued: List<Int> = emptyList(),
+    /** Connect uid per track; empty in older files (new uids then). */
+    val uids: List<String> = emptyList(),
+    /** Indices of `tracks` in play order while shuffling (history, current, upcoming); empty = random. */
+    val order: List<Int> = emptyList(),
+    /** Repeat-context round per track; empty = all 0. */
+    val rounds: List<Int> = emptyList(),
+    /** The context's tracks for the next repeat round; null = the round-0 context items of `tracks`. */
+    val context: List<Track>? = null,
 )
 
 /** Last queue + position, restored paused on launch so play is instant. */

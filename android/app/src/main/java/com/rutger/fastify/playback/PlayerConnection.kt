@@ -13,6 +13,7 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.rutger.fastify.core.RemoteCommand
+import com.rutger.fastify.core.queuedToCarry
 import com.rutger.fastify.core.startIndex
 import com.rutger.fastify.data.Track
 import com.rutger.fastify.diag.AppLog
@@ -133,7 +134,8 @@ class PlayerConnection(
      * `contextTitle`: its name, shown in the player header.
      * [shuffle] null: the context's own shuffle mode ([ShuffleStore]); no context keeps the
      * current mode. Shuffle is switched off and back on around the swap so the service
-     * reshuffles with the start track first.
+     * reshuffles with the start track first. Unplayed hand-queued tracks stay, right after the
+     * start track; the history starts fresh.
      */
     fun play(tracks: List<Track>, startIndex: Int = -1, shuffle: Boolean? = null, contextUri: String? = null, contextTitle: String? = null) {
         tap("play ${tracks.getOrNull(startIndex.coerceAtLeast(0))?.id ?: "-"} (index $startIndex of ${tracks.size}, context ${contextUri ?: "-"}, shuffle ${shuffle ?: "stored"})")
@@ -159,12 +161,23 @@ class PlayerConnection(
         if (tracks.isEmpty()) return@withController
         val sh = shuffle ?: shuffleModeEnabled
         val start = startOf(tracks, startIndex, sh)
+        val carried = carriedQueued()
+        if (carried.isNotEmpty()) AppLog.i("Playback", "new context: ${carried.size} unplayed queued tracks stay after the start track")
+        val items = tracks.map { it.toMediaItem() }.toMutableList().apply { addAll(start + 1, carried) }
         setContext(contextUri)
         shuffleModeEnabled = false
-        setMediaItems(tracks.map { it.toMediaItem() }, start, 0)
+        setMediaItems(items, start, 0)
         shuffleModeEnabled = sh
         prepare()
         play()
+    }
+
+    /** Hand-queued items not played yet, as they are (uid, adder, metadata), in play order. */
+    private fun MediaController.carriedQueued(): List<MediaItem> {
+        if (mediaItemCount == 0 || isRemote) return emptyList()
+        val items = (0 until mediaItemCount).map(::getMediaItemAt)
+        val carry = queuedToCarry(items.map { it.origin }, playOrder(this).map { it.toUInt() }, currentMediaItemIndex.toUInt())
+        return carry.map { items[it.toInt()] }
     }
 
     fun togglePlay() = tap(if (_state.value.isPlaying) "pause" else "play").let { if (remoteOn) remote.togglePlay() else withController {
@@ -286,8 +299,9 @@ class PlayerConnection(
     } }
 
     fun removeFromQueue(index: Int) = tap("remove queue item $index").let { if (remoteOn) remote.removeFromQueue(index) else withController {
-        if (index in 0 until mediaItemCount && index != currentMediaItemIndex) removeMediaItem(index)
-        else AppLog.d(TAG, "remove queue item $index ignored (current or out of range, $mediaItemCount items)")
+        val order = playOrder(this)
+        if (index in 0 until mediaItemCount && order.indexOf(index) > order.indexOf(currentMediaItemIndex)) removeMediaItem(index)
+        else AppLog.d(TAG, "remove queue item $index ignored (current, played or out of range, $mediaItemCount items)")
     } }
 
     /**
