@@ -151,7 +151,7 @@ class ConnectTarget(
             if (was) "already playing" else "resumed"
         }
         is ConnectRequest.SkipNext -> skipNext(cmd.track)
-        ConnectRequest.SkipPrev -> { player.seekToPrevious(); "skip prev" }
+        ConnectRequest.SkipPrev -> { player.seekToPreviousInHistory(player::seekToPrevious); "skip prev" }
         is ConnectRequest.SeekTo -> {
             // Remotes seek in the full track; the player is in the trimmed clip.
             val track = cmd.positionMs.toLong()

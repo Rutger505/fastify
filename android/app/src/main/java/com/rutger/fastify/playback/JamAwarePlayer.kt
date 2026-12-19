@@ -28,8 +28,11 @@ class JamAwarePlayer(
 
     override fun seekToNext() { if (!redirect("skip next", RemoteCommand.SkipNext)) super.seekToNext() }
     override fun seekToNextMediaItem() { if (!redirect("skip next", RemoteCommand.SkipNext)) super.seekToNextMediaItem() }
-    override fun seekToPrevious() { if (!redirect("skip prev", RemoteCommand.SkipPrev)) super.seekToPrevious() }
-    override fun seekToPreviousMediaItem() { if (!redirect("skip prev", RemoteCommand.SkipPrev)) super.seekToPreviousMediaItem() }
+    override fun seekToPrevious() { if (!redirect("skip prev", RemoteCommand.SkipPrev)) previousInHistory { super.seekToPrevious() } }
+    override fun seekToPreviousMediaItem() { if (!redirect("skip prev", RemoteCommand.SkipPrev)) previousInHistory { super.seekToPreviousMediaItem() } }
+
+    /** On the raw player: [seekTo] here would go to the Jam redirect again. */
+    private fun previousInHistory(previous: () -> Unit) = wrappedPlayer.seekToPreviousInHistory(previous)
 
     override fun seekTo(positionMs: Long) {
         // positionMs is in the clip (trim); the Jam gets the track position, comes back via ConnectTarget.
