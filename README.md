@@ -18,7 +18,11 @@ desktop client id, the same way librespot does.
 - **Audio cache** (`rust/core/src/audio_cache.rs`): one cache, no downloads/pinning; playing = keeping.
   librespot's cache in Android's `cacheDir/audio`, limit from Settings (2–32 GB, default 8 GB).
   Beyond it the least recently *played* files go: every play stamps the file's atime/mtime
-  (librespot's limiter orders by atime at startup; /data is noatime). Limit changes apply live
+  (librespot's limiter orders by atime at startup; /data is noatime; a streamed file is stamped
+  when its download completes and is saved). A streamed file is only saved complete: a stream
+  closed mid-download (`StreamPool` evicts beyond 3, skip) finishes in a background thread (max 2
+  at a time, then dropped; not on logout) so every started track ends up cached, trimmed or not.
+  Limit changes apply live
   (`set_audio_cache_limit`: rescan + prune, FASTIFY PATCH `Cache::set_size_limit`). Android may clear
   `cacheDir` when storage runs low: missing files are misses and refetch; startup logs at INFO when
   files vanished that LRU didn't remove (usage record in `files/audio-cache.json`). Old pinned
@@ -42,6 +46,11 @@ desktop client id, the same way librespot does.
   relative to the clip (seekbar 0..clip length); Connect state, Connect seeks/transfers, the
   saved queue and lyrics use the full-track position (`toTrackPositionMs`/`toClipPositionMs`).
   Read when the item is added to the player: changing a trim doesn't touch items already queued.
+  Uncached start: ExoPlayer reads the Ogg header, the last page (duration), then bisects to the
+  clip start, each a CDN round trip; `StreamPool` calls `TrackStream.warm(trimStartMs)` on open,
+  which fetches the tail and ±max(256 KiB, 5 %) around the bitrate estimate of the start in
+  parallel (needs `Range` from librespot-audio, FASTIFY PATCH). Prefetch downloads whole files,
+  so trims need nothing there.
   Edited via track menu → Trim (`TrimPage` in `ui/screens/Sheets.kt`): RangeSlider snapping to
   whole seconds, ±1 s buttons, end at the track end stored as no end.
 - **Kotlin** (`android/`) owns the UI (Compose) and playback
@@ -241,7 +250,8 @@ All-Time Top Songs, Discover Weekly, Release Radar, Daily Mixes; found by search
 
 - INFO, always one line: every external event. Jams: who started one (`starting a Jam (UI: …)` vs `seen via push NEW_SESSION, not started or joined from this app` + host/device), session id changes, members joining/leaving/removed, the Jam's device changing. Connect requests (`connect request #N <endpoint> from <device> [we: ...] -> handled/ignored/failed; reply ...`), active device changes (old -> new), transfers, play/pause/skip/seek with their source (UI, notification, media button, Connect device, autoplay, focus guard; `PlaySource.with` around the player call, ExoPlayer calls every one a user request), session/dealer/Jam connection changes, network up/down, audio cache changes (cleared outside the app, limit change, clear, migration), errors.
 - UI taps (`UiLog.tap`, INFO): what the user asked for, on which screen (`tap next on player -> this phone`); the PLAY/PAUSE/transfer lines say what happened. Screen changes, app foreground/background, trim memory, updater check/download steps too.
-- DEBUG (`AppLog.d`, `log::debug!`; file only in debug mode): periodic and repeated stuff, per-attempt lines (AP connects, retries), library fetch timings, buffering under 1 s, audio-focus ducks under 10 s, cluster changes that only touch the track or our own play state.
+- DEBUG (`AppLog.d`, `log::debug!`; file only in debug mode): periodic and repeated stuff, per-attempt lines (AP connects, retries), library fetch timings, buffering under 1 s, audio-focus ducks under 10 s, cluster changes that only touch the track or our own play state, track opens (cache hit/miss +
+open time, trim start, warm ranges, non-zero read offsets, background download finish).
 - Loops (watchers, retries): `AppLog.w(..., repeated = true)`. First one in full, then `(xN more since <time>)` every 10 min; while the network is down only counted, summed up in the "network up" line. librespot warnings get this automatically.
 - Stack traces: once per kind per process, later ones one line.
 - No silent drops: every code path that ignores a Connect request or event logs why.

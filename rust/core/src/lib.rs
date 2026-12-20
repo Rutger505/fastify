@@ -933,7 +933,9 @@ impl FastifyCore {
     /// Open a decrypted, seekable Ogg stream for a track. Blocking: call from a worker thread
     /// (ExoPlayer's loader thread). Cache hits need no session at all.
     pub fn open_track(&self, track_id: String) -> Result<Arc<TrackStream>, CoreError> {
+        let started = std::time::Instant::now();
         if let Some(stream) = self.open_cached(&track_id)? {
+            log::debug!("{track_id}: open from cache in {} ms", started.elapsed().as_millis());
             return Ok(Arc::new(stream));
         }
         let handle = self.rt.handle().clone();
@@ -943,8 +945,15 @@ impl FastifyCore {
             let file = AudioFile::open(&session, entry.file_id(), entry.bytes_per_second())
                 .await
                 .map_err(CoreError::from)?;
-            TrackStream::new(file, entry.key(), false)
+            // librespot may find it in its cache although open_cached missed (key not stored yet).
+            let cached = file.is_cached();
+            TrackStream::new(&track_id, file, entry.key(), entry.bytes_per_second(), cached)
         })?;
+        log::debug!(
+            "{track_id}: open {} in {} ms",
+            if stream.is_cached() { "from cache (librespot)" } else { "streaming, cache miss" },
+            started.elapsed().as_millis()
+        );
         Ok(Arc::new(stream))
     }
 
@@ -1059,7 +1068,7 @@ impl FastifyCore {
             log::debug!("{track_id}: key known, audio file not cached");
             return Ok(None);
         };
-        TrackStream::new(AudioFile::Cached(file), entry.key(), true).map(Some)
+        TrackStream::new(track_id, AudioFile::Cached(file), entry.key(), entry.bytes_per_second(), true).map(Some)
     }
 
     fn stats(&self, usage: audio_cache::Usage) -> AudioCacheStats {

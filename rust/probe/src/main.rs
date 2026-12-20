@@ -14,6 +14,7 @@
 //!   fastify-probe <data-dir> plremove <playlist id|uri>  # remove from library (= delete own / unfollow); edits the real rootlist!
 //!   fastify-probe <data-dir> like|unlike <track> | prefetch <track>
 //!   fastify-probe <data-dir> follow|unfollow <artist> | following   # followed artists (collection2 "artist")
+//!   fastify-probe <data-dir> stream <track> [start ms] [nowarm]  # reads like ExoPlayer's (trimmed) start, timed; then drops the stream and waits for the background download to cache it
 //!   fastify-probe <data-dir> norm <track>...  # normalisation header (cached or streamed) + gains per level
 //!   fastify-probe <data-dir> cache [clear|<limit MB>]  # audio cache stats / clear / set limit (probe starts at 512 MB)
 //!   fastify-probe <data-dir> target <name> [secs] [track]  # act as a Connect player, print commands
@@ -285,6 +286,42 @@ async fn main() {
             let t = Instant::now();
             let r = core.clone().prefetch(args[3].clone()).await.map_err(|e| e.to_string());
             println!("{r:?} in {} ms; cached={} {:?}", t.elapsed().as_millis(), core.is_track_cached(args[3].clone()), core.audio_cache_stats());
+        }
+        "stream" => {
+            let id = args[3].clone();
+            let start_ms: u64 = args.get(4).map_or(0, |s| s.parse().expect("start ms"));
+            let warm = args.get(5).map(String::as_str) != Some("nowarm");
+            let c = core.clone();
+            let id2 = id.clone();
+            tokio::task::spawn_blocking(move || {
+                let t = Instant::now();
+                let s = c.open_track(id2).expect("open");
+                println!("open in {} ms, cached={} length={}", t.elapsed().as_millis(), s.is_cached(), s.length());
+                if warm {
+                    s.warm(start_ms);
+                }
+                let len = s.length();
+                // 320 kbps ≈ 40 bytes/ms; ExoPlayer: header, last page, then seek reads around the start.
+                let at = (start_ms * 40).min(len.saturating_sub(1));
+                let mut reads = vec![("header", 0), ("tail", len.saturating_sub(65_536))];
+                if start_ms > 0 {
+                    reads.extend([("seek -", at.saturating_sub(100_000)), ("seek ~", at), ("seek +", (at + 100_000).min(len - 1))]);
+                }
+                let total = Instant::now();
+                for (what, offset) in reads {
+                    let t = Instant::now();
+                    let n = s.read(offset, 32 * 1024).expect("read").len();
+                    println!("  {what:<7} @{offset:>9}: {n} bytes in {} ms", t.elapsed().as_millis());
+                }
+                println!("start reads done in {} ms (warm {warm})", total.elapsed().as_millis());
+            })
+            .await
+            .expect("join");
+            let t = Instant::now();
+            while !core.is_track_cached(id.clone()) && t.elapsed() < std::time::Duration::from_secs(90) {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            println!("cached={} after drop ({} ms)", core.is_track_cached(id.clone()), t.elapsed().as_millis());
         }
         "norm" => for id in &args[3..] {
             let cached = core.is_track_cached(id.clone());
