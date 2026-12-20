@@ -7,6 +7,7 @@ import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
+import com.rutger.fastify.data.CacheDirs
 import okio.Path.Companion.toOkioPath
 
 class FastifyApp : Application(), SingletonImageLoader.Factory {
@@ -27,13 +28,13 @@ class FastifyApp : Application(), SingletonImageLoader.Factory {
         com.rutger.fastify.diag.AppLog.i("App", "trim memory level $level, heap ${(rt.totalMemory() - rt.freeMemory()) / 1_048_576} of ${rt.maxMemory() / 1_048_576} MB")
     }
 
-    // Artwork is cache-first too: 256 MB on disk, so covers render without network on launch.
+    // Artwork is cache-first too: 256 MB on disk (not cacheDir, see CacheDirs), so covers render without network on launch.
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         ImageLoader.Builder(context)
             .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.2).build() }
             .diskCache {
                 DiskCache.Builder()
-                    .directory(cacheDir.resolve("images").toOkioPath())
+                    .directory(CacheDirs.images(context).toOkioPath())
                     .maxSizeBytes(256L * 1024 * 1024)
                     .build()
             }

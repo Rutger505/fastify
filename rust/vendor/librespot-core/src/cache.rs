@@ -223,7 +223,7 @@ impl FsSizeLimiter {
 
             match fs::remove_file(&file) {
                 Ok(()) => count += 1,
-                // FASTIFY PATCH: already gone (Android clears cacheDir when storage runs low).
+                // FASTIFY PATCH: already gone (deleted behind the cache, e.g. app data cleared).
                 // Nothing to free; upstream failed save_file over it.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     debug!("Cache file {file:?} was already removed");
