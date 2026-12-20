@@ -15,6 +15,7 @@
 //!   fastify-probe <data-dir> like|unlike <track> | prefetch <track>
 //!   fastify-probe <data-dir> follow|unfollow <artist> | following   # followed artists (collection2 "artist")
 //!   fastify-probe <data-dir> stream <track> [start ms] [nowarm]  # reads like ExoPlayer's (trimmed) start, timed; then drops the stream and waits for the background download to cache it
+//!   fastify-probe <data-dir> save|unsave <album>   # saved albums (collection2 "collection"); edits the real library!
 //!   fastify-probe <data-dir> norm <track>...  # normalisation header (cached or streamed) + gains per level
 //!   fastify-probe <data-dir> cache [clear|<limit MB>]  # audio cache stats / clear / set limit (probe starts at 512 MB)
 //!   fastify-probe <data-dir> target <name> [secs] [track id|uri]  # act as a Connect player, print commands
@@ -278,6 +279,10 @@ async fn main() {
             let id = args[3].clone();
             let r = if cmd == "follow" { core.clone().follow_artist(id).await } else { core.clone().unfollow_artist(id).await };
             println!("{:?}", r.map_err(|e| e.to_string()));
+        }
+        "save" | "unsave" => {
+            let id = args[3].clone();
+            println!("{:?}", core.clone().set_album_saved(id, cmd == "save").await.map_err(|e| e.to_string()));
         }
         "following" => match core.clone().followed_artist_ids().await {
             Ok(ids) => println!("{} followed: {}", ids.len(), ids.join(" ")),

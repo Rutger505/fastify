@@ -864,6 +864,11 @@ impl FastifyCore {
             .await
     }
 
+    /// Save or unsave an album in the library (what [Self::saved_albums] lists).
+    pub async fn set_album_saved(self: Arc<Self>, album_id: String, saved: bool) -> Result<(), CoreError> {
+        self.with_session(move |s| async move { edit::set_album_saved(&s, &album_id, saved).await })
+            .await
+    }
     /// Audio cache usage and limit. Also refreshes the usage record.
     pub fn audio_cache_stats(&self) -> AudioCacheStats {
         let usage = audio_cache::scan(&self.audio_dir);
