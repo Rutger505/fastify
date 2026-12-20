@@ -314,8 +314,21 @@ pub fn plan_set_queue(upcoming_uids: Vec<String>, next: Vec<RemoteTrack>, added_
     SetQueuePlan { add, remove, order }
 }
 
+const TRACK_PREFIX: &str = "spotify:track:";
+
 pub fn track_id(uri: &str) -> &str {
-    uri.strip_prefix("spotify:track:").unwrap_or(uri)
+    uri.strip_prefix(TRACK_PREFIX).unwrap_or(uri)
+}
+
+/// `spotify:track:<id>` from a bare id or a uri, also with the prefix repeated. None unless the
+/// id is 22 base62 chars: Spotify rejects anything else, and a malformed uri left in the cluster
+/// makes it reject every later player registration (fastify#24).
+pub fn track_uri(id_or_uri: &str) -> Option<String> {
+    let mut id = id_or_uri.trim();
+    while let Some(rest) = id.strip_prefix(TRACK_PREFIX) {
+        id = rest;
+    }
+    (id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| format!("{TRACK_PREFIX}{id}"))
 }
 
 #[cfg(test)]
@@ -325,6 +338,19 @@ mod tests {
 
     fn remote(id: &str, uid: &str) -> RemoteTrack {
         RemoteTrack { uri: format!("spotify:track:{id}"), uid: uid.into(), provider: "queue".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn track_uri_normalises_or_rejects() {
+        let id = "4uLU6hMCjMI75M1A2tKUQC";
+        let uri = format!("spotify:track:{id}");
+        assert_eq!(track_uri(id).as_deref(), Some(uri.as_str()));
+        assert_eq!(track_uri(&uri).as_deref(), Some(uri.as_str()));
+        assert_eq!(track_uri(&format!("spotify:track:{uri}")).as_deref(), Some(uri.as_str()));
+        assert_eq!(track_uri("spotify:track:abc"), None);
+        assert_eq!(track_uri("4uLU6hMCjMI75M1A2tKU-C"), None);
+        assert_eq!(track_uri("spotify:episode:4uLU6hMCjMI75M1A2tKUQC"), None);
+        assert_eq!(track_uri(""), None);
     }
 
     fn strings(s: &[&str]) -> Vec<String> {

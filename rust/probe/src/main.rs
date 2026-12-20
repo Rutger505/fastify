@@ -16,7 +16,7 @@
 //!   fastify-probe <data-dir> follow|unfollow <artist> | following   # followed artists (collection2 "artist")
 //!   fastify-probe <data-dir> norm <track>...  # normalisation header (cached or streamed) + gains per level
 //!   fastify-probe <data-dir> cache [clear|<limit MB>]  # audio cache stats / clear / set limit (probe starts at 512 MB)
-//!   fastify-probe <data-dir> target <name> [secs] [track]  # act as a Connect player, print commands
+//!   fastify-probe <data-dir> target <name> [secs] [track id|uri]  # act as a Connect player, print commands
 //!     (PROBE_NO_ACTIVATE=1: refuse loads/resumes, never becomes the active device)
 //!   fastify-probe <data-dir> jam get|start|preview <invite>|join <invite> [control]|leave <id>|queueonly <id> <bool>|watch [secs]
 //!     (start registers a paused Connect device first, like target)
@@ -34,6 +34,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use fastify_core::FastifyCore;
+use fastify_core::playback::rules::{track_id, track_uri};
 use librespot_oauth::OAuthClientBuilder;
 
 const CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
@@ -103,7 +104,7 @@ async fn main() {
                             if s.ready { break; }
                             s = core.clone().connect_watch(s.version).await.expect("watch");
                         }
-                        let mut next = vec![fastify_core::RemoteTrack { uri: format!("spotify:track:{}", a(5)), uid: String::new(), provider: "queue".into(), ..Default::default() }];
+                        let mut next = vec![fastify_core::RemoteTrack { uri: valid_track_uri(&a(5)), uid: String::new(), provider: "queue".into(), ..Default::default() }];
                         // Not the active device: the cluster's queue isn't its own, send just the new track.
                         if s.active_device_id.as_deref() != Some(dev.as_str()) {
                             C::SetQueue { next, prev: Vec::new(), revision: String::new() }
@@ -123,7 +124,8 @@ async fn main() {
         "target" => {
             let name = args.get(3).cloned().unwrap_or_else(|| "Fastify probe".into());
             let secs: u64 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(60);
-            target(core, name, secs, args.get(5).cloned()).await
+            let track = args.get(5).map(|t| track_id(&valid_track_uri(t)).to_owned());
+            target(core, name, secs, track).await
         }
         "run" => run(core).await,
         "jam" => jam(core, &args[3..]).await,
@@ -444,12 +446,20 @@ fn tracks(t: &Vec<fastify_core::TrackInfo>) -> String {
 }
 
 
+/// Bare id or uri → `spotify:track:<id>`; exits on anything else, a malformed uri must never reach the cluster (fastify#24).
+fn valid_track_uri(id_or_uri: &str) -> String {
+    track_uri(id_or_uri).unwrap_or_else(|| {
+        eprintln!("invalid track id or uri: {id_or_uri:?}");
+        std::process::exit(2)
+    })
+}
+
 /// Simulated Connect player: registers as a device, applies commands to a fake queue, publishes
 /// the state back. With a track it loads it (paused) and becomes the active device right away.
 async fn target(core: Arc<FastifyCore>, name: String, secs: u64, track: Option<String>) {
     use fastify_core::{ConnectRequest as R, LocalPlayer, RemoteTrack};
     let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
-    let rt = |id: &str, i: usize, provider: &str| RemoteTrack { uri: format!("spotify:track:{id}"), uid: format!("fy{i}"), provider: provider.into(), ..Default::default() };
+    let rt = |id: &str, i: usize, provider: &str| RemoteTrack { uri: track_uri(id).unwrap_or_default(), uid: format!("fy{i}"), provider: provider.into(), ..Default::default() };
     // queue (id, provider), index, playing, position at time
     let mut queue: Vec<(String, String)> = Vec::new();
     let mut index = 0usize;

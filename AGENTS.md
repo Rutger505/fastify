@@ -91,7 +91,7 @@ App (`android/app/src/main/java/com/rutger/fastify/`):
 
 - No Kotlin tests: testable logic goes into the core (unit tests per module; parser fixtures in `core/testdata/`).
 - `fastify-probe <data-dir> …` = the core against Rutger's real account without an emulator (`run` = every library call the app makes, `req`/`raw` any spclient call, `pf` pathfinder). Ask first before: starting/ending a Jam, broadcast on/off, accepting/rejecting join requests, rootlist/playlist edits, like/follow, anything that starts/stops playback on his PC.
-- Connect/Jam: two probe data dirs (copy `credentials/`, own `keys/device_id`; README "Spotify Connect"). Probe `target` takes a bare track id: a full uri leaves a malformed cluster state that 400s every player registration (fastify#24; fix: play anything in the official app).
+- Connect/Jam: two probe data dirs (copy `credentials/`, own `keys/device_id`; README "Spotify Connect"). A malformed track uri in the cluster 400s every player registration (`INVALID_TRACK_URI`, fastify#24): build Connect track uris only via `playback::rules::track_uri`; recovery: play anything in the official app.
 - Emulator: debug build with `FASTIFY_ABIS="arm64-v8a x86_64"`. Updater locally: debug build with `FASTIFY_UPDATE_URL=http://10.0.2.2:<port>/` + `python3 -m http.server` on 127.0.0.1.
 - **No USB/adb to the phone.** Logs come from in-app Share logs (Home → Settings → Diagnostics).
 
