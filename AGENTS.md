@@ -98,7 +98,7 @@ App (`android/app/src/main/java/com/rutger/fastify/`):
 ## Release
 
 - `versionCode` = previous release tag + 1 (`android/scripts/version-code`); version shown as `v<versionCode>`.
-- Only when asked. Commit + push first, then `android/scripts/publish` (from the main checkout; tags `v<versionCode>`, release notes = merge subjects since the previous tag): uploads `fastify-<versionCode>.apk`, `fastify.apk`, then `version.json`, verifies each by sha256. Refuses dirty builds, non-newer versions, APKs not built from HEAD, unpushed HEAD, a second publish at the same time (flock); claims the tag on origin before uploading. App auto-updates from `version.json` (README "Updates").
+- Commit + push first, then `android/scripts/publish` (from the main checkout; tags `v<versionCode>`, release notes = merge subjects since the previous tag): uploads `fastify-<versionCode>.apk`, `fastify.apk`, then `version.json`, verifies each by sha256. Refuses dirty builds, non-newer versions, APKs not built from HEAD, unpushed HEAD, a second publish at the same time (flock); claims the tag on origin before uploading. App auto-updates from `version.json` (README "Updates").
 - **Never copy APKs to the CDN by hand**: the app wouldn't see the new version.
 - **Never upload debug APKs** (~85 MB) to the CDN: large uploads OOM the SeaweedFS VM.
 - Signing key `~/.local/share/android/debug.keystore`: losing it breaks updates (reinstall needed).
