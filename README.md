@@ -107,8 +107,16 @@ can move playback anywhere, both ways.
 - Pitfalls: server 403s commands the target rejects (pause while paused). Paused state must be
   `is_playing + is_paused + is_buffering` (like spirc), else the desktop greys out play. Never
   leave `context_uri` empty (falls back to the current track).
+- Track uris: every uri the core sends (published state, `add_to_queue`, `play`, `set_queue`,
+  probe) goes through `playback::rules::track_uri` (repeated `spotify:track:` stripped, 22-char
+  base62 id required). Malformed ones are skipped with a warning (`play`/`add_to_queue` fail),
+  never published: a malformed uri left in the cluster makes the server answer every later
+  player registration with `400 INVALID_TRACK_URI` (it validates the stale cluster state, not our
+  PUT; observers still register). The core logs that once at error and backs off 5 s -> 5 min.
+  Recovery: any valid state from a non-core client (play anything in the official Spotify app)
+  overwrites the cluster.
 - Probe: `fastify-probe <dir> connect` prints the cluster, `cmd <device> pause|next|transfer <to>|...`
-  sends one, `target <name> [secs] [track]` acts as a simulated player (with a track it becomes
+  sends one, `target <name> [secs] [track id|uri]` acts as a simulated player (with a track it becomes
   active; `PROBE_NO_ACTIVATE=1` refuses loads so it never takes playback from a device in use). Test with two probe dirs (copy `credentials/`, own `keys/device_id`), not the PC:
   PC playback is Rutger's, don't start/stop it without asking.
 - Not reachable when the service is gone (app closed and not playing).
