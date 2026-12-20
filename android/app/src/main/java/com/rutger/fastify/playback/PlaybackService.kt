@@ -2,11 +2,13 @@ package com.rutger.fastify.playback
 
 import androidx.media3.exoplayer.source.ShuffleOrder
 import com.rutger.fastify.core.ErrorAction
+import com.rutger.fastify.core.ErrorSkip
 import com.rutger.fastify.core.Origin
 import com.rutger.fastify.core.PlaybackErrorKind
 import com.rutger.fastify.core.Repeat
 import com.rutger.fastify.core.autoplayDue
 import com.rutger.fastify.core.autoplayRequest
+import com.rutger.fastify.core.errorSkip
 import com.rutger.fastify.core.historyOverflow
 import com.rutger.fastify.core.playbackError
 import com.rutger.fastify.core.repeatRoundOrder
@@ -52,6 +54,10 @@ class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private lateinit var player: ExoPlayer
     private var skippingUnplayable = false
+    /** The current track was reached with previous: if it fails, the skip goes backwards ([errorSkip]). */
+    private var reachedByPrevious = false
+    /** The transition under way is a backwards skip from [onError], so it counts as reached by previous too. */
+    private var skippingBack = false
     /** Transient playback errors in a row, for [playbackError]; 0 once a track plays. */
     private var transientErrors = 0u
     /** Unavailable tracks skipped in a row: stops once every track in the queue failed (endless repeat rounds otherwise). */
@@ -304,6 +310,21 @@ class PlaybackService : MediaSessionService() {
 
     private fun items() = (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }
 
+    /** Indexes before the current item in play order, nearest first; history doesn't wrap (repeat rounds are appended). */
+    private fun earlierIndexes(): List<Int> {
+        val timeline = player.currentTimeline
+        if (timeline.isEmpty) return emptyList()
+        return generateSequence(player.currentMediaItemIndex) { timeline.getPreviousWindowIndex(it, Player.REPEAT_MODE_OFF, player.shuffleModeEnabled) }
+            .drop(1).takeWhile { it != C.INDEX_UNSET }.toList()
+    }
+
+    private fun uidAfterCurrent(): String? {
+        val timeline = player.currentTimeline
+        if (timeline.isEmpty) return null
+        val next = timeline.getNextWindowIndex(player.currentMediaItemIndex, Player.REPEAT_MODE_OFF, player.shuffleModeEnabled)
+        return if (next == C.INDEX_UNSET) null else player.getMediaItemAt(next).uid
+    }
+
     /**
      * After every playlist change: a new queue (the current item's uid is gone) starts a fresh
      * history and remembers its context; a saved queue gets its play order back.
@@ -468,9 +489,11 @@ class PlaybackService : MediaSessionService() {
         val decision = playbackError(if (unplayable != null) PlaybackErrorKind.UNAVAILABLE else PlaybackErrorKind.TRANSIENT, transientErrors)
         transientErrors = decision.transientInRow
         val kind = if (unplayable != null) "unplayable" else "error ${decision.transientInRow} in a row"
+        val earlier = if (reachedByPrevious) earlierIndexes() else emptyList()
+        val skip = errorSkip(reachedByPrevious, earlier.map { player.getMediaItemAt(it).mediaId in container.unplayable })
         val stop = when {
             decision.action == ErrorAction.STOP -> "too many errors in a row"
-            !player.hasNextMediaItem() -> "nothing after it"
+            skip !is ErrorSkip.Back && !player.hasNextMediaItem() -> "nothing after it"
             unavailableRun >= items().map { it.mediaId }.toSet().size -> "every track in the queue is unplayable"
             else -> null
         }
@@ -480,9 +503,17 @@ class PlaybackService : MediaSessionService() {
         }
         val title = item.mediaMetadata.title ?: id
         container.unplayable.reportSkip("Skipped $title: $reason")
-        AppLog.i("Player", "skip $id (source: $kind, $reason)")
         skippingUnplayable = true
-        player.seekToNextMediaItem()
+        if (skip is ErrorSkip.Back) {
+            val target = earlier[skip.steps.toInt() - 1]
+            AppLog.i("Player", "skip $id back ${skip.steps} to ${player.getMediaItemAt(target).mediaId} (source: $kind after previous, $reason)")
+            skippingBack = true
+            player.seekTo(target, 0)
+        } else {
+            val why = if (reachedByPrevious) "after previous, nothing playable before it" else "forward"
+            AppLog.i("Player", "skip $id to next (source: $kind, $why, $reason)")
+            player.seekToNextMediaItem()
+        }
         player.prepare()
     }
 
@@ -491,6 +522,9 @@ class PlaybackService : MediaSessionService() {
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) freshQueue = false
+            reachedByPrevious = skippingBack || (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK && currentUid != null && uidAfterCurrent() == currentUid)
+            skippingBack = false
+            if (reachedByPrevious) AppLog.d("Player", "${mediaItem?.mediaId} reached by previous: a failure skips backwards")
             currentUid = mediaItem?.uid
             // The skip notice stays for the track we skipped to, until the next change.
             if (skippingUnplayable) skippingUnplayable = false else container.unplayable.reportSkip(null)

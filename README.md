@@ -62,6 +62,10 @@ desktop client id, the same way librespot does.
   receiver loop. On Android ExoPlayer holds the queue (gapless playback and the media session need it
   there) and asks `rules.rs` what to do; next/previous/repeat are ExoPlayer's own. fastui uses the
   complete model in `queue.rs`.
+- **Failed tracks** (`playback_error`, `error_skip`): unplayable ones are always skipped, transient
+  errors until 3 in a row. The skip follows the user's direction: a track reached with previous is
+  skipped backwards, past known-unplayable ones without trying them; nothing playable before it:
+  forward again, back to where previous was pressed.
 
 ## Cache-first startup
 
