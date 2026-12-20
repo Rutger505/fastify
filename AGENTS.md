@@ -1,38 +1,119 @@
 # Fastify: agent notes
 
-Cache-first Spotify client for Android: Kotlin/Compose app (`android/`) + librespot Rust core (`rust/core`) via UniFFI. Architecture, Connect, Jam, Pathfinder, logging, updates, build: see README. Rutger is the only user.
+Cache-first Spotify client for Android: Kotlin/Compose app (`android/`, `com.rutger.fastify`, minSdk 35, target/compile 37) + librespot 0.8 Rust core (`rust/core`) via UniFFI. Rutger is the only user. README = behaviour/spec per subsystem (Architecture, Cache-first startup, Connect, Jam, Pathfinder, UI rules, Logging, Build, Updates): read the section you touch, update it when behaviour changes; this file = where and how to change things. `plan.md`: "Later", "Not doing" (don't build those), "Already there".
+
+## Commands
+
+```bash
+# from rust/ (workspace: fastify-core, fastify-probe, uniffi-bindgen)
+cargo clippy -q -p fastify-core -p fastify-probe --message-format=short --color=never
+cargo test -q -p fastify-core                  # unit tests in #[cfg(test)] modules, offline (fixtures in core/testdata/)
+cargo test -q -p fastify-core playback::       # one module or name substring
+cargo run -q -p fastify-probe -- <data-dir> <cmd>   # core against the real account, see Testing
+# from android/ (Gradle runs rust/build-android.sh via cargoBuild<Variant>: .so + Kotlin bindings)
+./gradlew -q assembleDebug                     # FASTIFY_ABIS="arm64-v8a x86_64" for the emulator (default arm64-v8a)
+./gradlew -q :app:compileDebugKotlin           # Kotlin compile check (still builds the core)
+./gradlew -q assembleRelease                   # app/build/outputs/apk/release/app-release.apk
+./gradlew -q lint                              # not part of release builds (checkReleaseBuilds = false)
+```
+
+- No `cargo fmt`: no rustfmt config and the code isn't rustfmt-formatted (it would rewrite nearly every file). No ktlint either. Format by hand like the surrounding code (long lines are fine).
+- On the zeroclaw VM, Gradle and big cargo runs (core/probe builds) go through `buildq run -- <cmd>`.
+
+## Map
+
+Core (`rust/core/src/`):
+- `lib.rs` `FastifyCore`: the only object Kotlin calls; `#[uniffi::export] impl` = API, plain `impl` = `with_session`/`with_jam` helpers + Rust-only debug fns for the probe. `grep -n 'pub .*fn' rust/core/src/lib.rs` instead of reading it. Also UniFFI records `CastLogin`, `JamEvent`, `CatalogSearch`, `AudioCacheStats` + re-exports.
+- `library.rs`: reads over spclient: `rootlist`, `playlist_tracks`, `liked_tracks`/`saved_albums` (`collection_set`), `search_tracks`, `recently_played`, `autoplay`, `display_names`, `hydrate_tracks` (extended metadata); records `TrackInfo`, `PlaylistInfo`, `AlbumInfo`, `ArtistInfo`, `ArtistRef`, `PlayedContext`; `image_url`.
+- `edit.rs`: writes: playlist create/rename/add/remove (`playlist4` changes), `remove_from_library` (rootlist), `set_liked`/`set_followed` (`collection_write`). `collab.rs`: collaborators, invite link, profiles (`UserProfile`, `PlaylistCollab`).
+- `catalog.rs`: `artist` → `ArtistPage`, `album` → `AlbumPage`, `new_releases`, `followed_artist_ids`. `pathfinder.rs`: web GraphQL (`query`, hash scraping, `artist_overview`, `search_catalog`, `made_for_you`).
+- `keystore.rs` `KeyStore`: track → file id + audio key (`files/keys/`, also `device_id`). `audio_cache.rs`: usage scan/record, shrink check, downloads migration. `stream.rs` `TrackStream`: decrypted Ogg for ExoPlayer, `normalisation`.
+- `connect.rs` `Hub`: dealer, cluster, `ConnectRequest`/`IncomingRequest` (in), `RemoteCommand`/`command`/`transfer` (out), `RemoteState`/`RemoteDevice`/`RemoteTrack`, published `LocalPlayer` (`state_request`, `player_state`). `reconnect.rs`: session reconnect gate/backoff.
+- `jam.rs`: social-connect (`start`, `join`, `leave`, `kick`, `status`, `set_broadcast`, `resolve`, join requests, `JamInfo`/`JamStatus`/`NearbyJam`). `cast.rs`: CASTV2 launch + login of Spotify on a Chromecast.
+- `lyrics.rs`: Spotify → LRCLIB → Musixmatch, cache `Store`. `normalisation.rs`: header parse + `normalisation_gain`. `shazam/`: recognition (SongRec port). `applog.rs`: `LogSink`, `set_log_debug`, level filters, `body_snippet`. `error.rs` `CoreError` (Kotlin `CoreException`).
+- `playback/` (shared with fastui): `rules.rs` pure decisions exported to Kotlin (`shuffled_order`, `queued_insert_index`, `autoplay_due`/`autoplay_request`, `playback_error`, `plan_set_queue`, `skip_target`, …); `queue.rs` full `Queue` model (fastui only, `SavedQueue` = fastui `queue.json`); `receiver.rs` `ConnectReceiver` (request loop, replies, `needs_publish`); `history.rs` `TrackHistoryStore`, `CollectionHistoryStore`, `ShuffleStore`, `merge_recently_played`; `model.rs` `ContextRef`/`ContextInfo`; `store.rs` `read_json`/`write_json`.
+
+Rest of `rust/`:
+- `probe/src/main.rs`: `fastify-probe` CLI; usage at the top, all commands = `match cmd` arms in `main` (+ `run`, `jam`).
+- `bindgen/`: `uniffi-bindgen` binary; `build-android.sh`: cargo-ndk build + Kotlin bindings (package `com.rutger.fastify.core`, generated at build time, not in git; `core/uniffi.toml`).
+- `vendor/librespot-core`: patched copy via `[patch.crates-io]`, see Pitfalls.
+
+App (`android/app/src/main/java/com/rutger/fastify/`):
+- `AppContainer.kt`: manual DI, every long-lived object `by lazy` (cheap start); file names under `filesDir`; `warmUp`, `logout`. `FastifyApp.kt` (`Context.container`, Coil). `auth/AuthManager.kt`: OAuth PKCE, loopback redirect, first librespot login.
+- `data/LibraryRepository.kt`: every library call; `swr(key)` = snapshot then network → `Flow<Loadable<T>>`, `cached*()` for the first frame, likes/follows state, playlist edits, `toTrack`/`toCollection` mappers. `Models.kt`: `@Serializable` UI/snapshot models (`Track`, `Collection`, `HomeData`, `ArtistPageData`, `Loadable`). `SnapshotStore.kt`: `filesDir/snapshots/<key>.json`.
+- `data/` stores: `PlayHistory` (`history.json`), `ContextHistory` (`played_contexts.json`), `TrimStore` (`trims.json`), `SearchHistory`, `ShazamHistory`, `Unplayable` (prefs), settings `AudioCacheSettings`, `NormalisationSettings`, `JamSettings`.
+- `playback/PlaybackService.kt`: MediaSessionService + ExoPlayer: queue restore/save, shuffle order, history cap, repeat rounds, autoplay, errors, prefetch; wires `ConnectTarget`, `JamAwarePlayer`, `ConnectRemotePlayer`, `FocusGuard`, `PlaybackLog`.
+- `playback/` audio path: `SpotifyDataSource` → `StreamPool` (reuse on seek) → core `open_track`; `Prefetcher`; `Trim.kt` `TrimmingMediaSourceFactory`; `Normalisation.kt` (`GainProcessor`, `NormalisingRenderersFactory`); `MediaItems.kt` (`Track.toMediaItem`, extras: uid, origin, round, addedBy); `QueueRules.kt` (glue to core rules: `origin`, `addQueued`, `seekToPreviousInHistory`); `QueueStore.kt` `SavedQueue` (Android `queue.json`); `ShuffleStore`, `AppendingShuffleOrder`, `ContextTitles`.
+- `playback/PlayerConnection.kt`: UI handle (MediaController), `PlayerUiState`, `play`/`next`/`addToQueue`/`transferTo`…, routes to `ConnectRemote` while remote.
+- Connect: `ConnectTarget` (phone as Connect device: `ConnectReceiver` loop, `execute`, `publish`), `ConnectRemote` (watch cluster, control another device, transfers), `ConnectRemotePlayer` (session player while remote). Jam: `JamController` (state + actions, `redirect`), `JamAwarePlayer`, `JamNearbyHost` (auto-invite broadcast, join requests), `NearbyJamScanner` (mDNS/cluster tokens), `BleSocialRadar`. Cast: `CastScanner`, `CastConnector`. `FocusGuard`: resume after silent focus grabs.
+- `ui/Nav.kt`: `FastifyNavHost` (routes, bottom tabs home/search/shazam, MiniPlayer, transitions), `Navigator` (`openCollection`, `openArtist`, …). `ui/Motion.kt` `fast()`/`ANIM_MS`. `MainActivity.kt`: Jam/nearby invite links. `LoginScreen.kt`, `theme/Theme.kt`.
+- `ui/screens/`: one file per screen (`HomeScreen`, `LibraryScreen`, `CollectionScreen`, `ArtistScreen`, `SearchScreen`, `PlayerScreen` (+ `MiniPlayer`), `LyricsScreen`/`WordLyrics`, `ShazamScreen` (+ VM), `SettingsScreen` (+ VM), `DiagnosticsScreen`, `HistoryScreen`/`MadeForYouScreen`, `NewReleasesScreen`); `ViewModels.kt` (`SwrViewModel`, Home/Artist/Collection/Search VMs); `Sheets.kt` (`TrackMenu`, `TrackMenuSheet`, `FastifySheet`, `MenuItem`, `NameDialog`, `ConfirmDialog`, `AppContainer.write`); `DevicesSheet`, `JamSheet`, `JamBanners`, `CollaboratorsSheet` (+ VM); `Components.kt` (`TrackRow`, `CollectionRow`, `Artwork`, shelves); `LibraryItems.kt` (`playCollection`, cards); `ErrorCard`, `UpdateCard`, `ReleaseNotes.kt` (What's new, About).
+- `update/`: `Updater` (check/download/install), `UpdateWorker` (6 h job), `UpdateReceiver` (install result), `ReleaseNotes` (bundled `assets/release-notes.json`). `diag/`: `AppLog` (+ `CoreSink`), `UiLog`, `NetworkLog`, `LogShare`, `Diagnostics` (probes).
+- `android/scripts/`: `version-code`, `release-notes`, `publish`.
+
+## Data flow
+
+- Play: screen → `playCollection`/`PlayerConnection.play` → MediaController → `PlaybackService` ExoPlayer (session player = `JamAwarePlayer`) → `TrimmingMediaSourceFactory` → `SpotifyDataSource` → `StreamPool` → `FastifyCore::open_track` → `TrackStream` (key from `KeyStore`, file from librespot cache or CDN). Gain: `NormalisingRenderersFactory`. Next 3 tracks: `Prefetcher` → `prefetch`. Queue saved to `queue.json`, restored paused on service start.
+- Queue decisions: `PlaybackService`/`ConnectTarget` ask core `playback::rules` (via `QueueRules.kt` and direct calls); next/previous/repeat are ExoPlayer's own.
+- Library: screen → `viewModel { XViewModel(c.library) }` → `LibraryRepository.swr` (snapshot read sync for the first frame, then core call over `with_session` → library/catalog/pathfinder) → snapshot written → `Loadable` (stale data + error on failure).
+- Connect in: dealer → `connect::Hub` → `ConnectReceiver.next_request` → `ConnectTarget.execute` on ExoPlayer → `complete` (reply); local changes → `ConnectTarget.publish` → `receiver.publish` → cluster.
+- Connect out: `PlayerConnection` (remote on) → `ConnectRemote.send` → `connect_command`/`connect_transfer`; state via `connect_watch` → `RemoteState` → `ConnectRemote` → UI + `ConnectRemotePlayer`.
+- Jam: `JamController` → `jam_*` (core `jam.rs`, `with_jam`); updates via `jam_watch`/`jam_social_watch`; guest controls → `JamAwarePlayer` → `JamController.redirect` → `jam_command`, coming back as Connect commands.
+- Updates: `UpdateWorker`/foreground → `Updater.check` (`version.json`) → download + sha256 → PackageInstaller → `UpdateReceiver`; UI `UpdateCard`.
+
+## Recipes
+
+- **Core API for Kotlin**: Spotify call in the right module (reads `library.rs`, writes `edit.rs`, pages `catalog.rs`, GraphQL `pathfinder.rs`, playlist sharing `collab.rs`) → `pub async fn` in the exported `impl FastifyCore` through `with_session` (Jam/Connect device needed: `with_jam`) → new types `#[derive(uniffi::Record)]`/`uniffi::Enum`, errors `CoreError` → probe arm + usage line → try it with the probe → Gradle build regenerates bindings (Kotlin: camelCase, async = `suspend`) → `LibraryRepository` method (`timed`, snapshot via `swr`) → VM/screen. Test: unit test on the parser (JSON fixture in `core/testdata/` like `artist_overview.json`), probe.
+- **New screen data / screen**: model in `Models.kt` (`@Serializable`, new fields with defaults) + mapper in `LibraryRepository.kt` → `swr("<key>")` + `cached*` → `SwrViewModel` subclass in `ViewModels.kt` → `ui/screens/XScreen.kt` → `composable("x")` in `FastifyNavHost` + `Navigator.openX` (`go()` keeps the tab stack; full-screen routes in `fullScreen`) → README if user-visible.
+- **Track menu item**: `TrackMenuSheet` in `Sheets.kt` (`MenuItem`; sub page = `MenuPage` value; needs row context → `TrackMenu` field, set where screens build `TrackMenu(...)`) → write through `AppContainer.write(context, what, done) { … }` (toast + log) → `LibraryRepository`. Playlist/album actions: `CollectionScreen.kt`. Other sheets: `FastifySheet` wrapper.
+- **Setting**: class in `data/` on prefs `"settings"` with a `StateFlow` + `AppLog.i` on change (like `NormalisationSettings`) → lazy in `AppContainer` → `XSection(c)` in `SettingsScreen.kt` → consumer collects the flow; core-side value → exported setter (like `set_audio_cache_limit`) → README Architecture "Settings".
+- **Queue/playback rule**: pure fn in `playback/rules.rs` (`#[uniffi::export]`, unit tests) + same behaviour in `queue.rs` for fastui → call from `PlaybackService` (own queue), `ConnectTarget` (Connect edits), `JamAwarePlayer` → new saved state = defaulted field in `SavedQueue` (`QueueStore.kt`). fastui picks it up with a rev bump there. Test `cargo test -q -p fastify-core playback::`, then emulator.
+- **Connect receiver behaviour**: parsing/hydration in `connect.rs` (`to_request`, `load_from_*`), reply/publish rules in `playback/receiver.rs` → `ConnectTarget.execute` arm. A new `ConnectRequest` variant breaks fastui's exhaustive match: adapt there too. Test: probe `target` + `connect`/`cmd` from a second probe dir.
+- **Controlling other devices**: `RemoteCommand` variant + `command_json` (connect.rs) → `ConnectRemote` method → `PlayerConnection` remote branch (+ `ConnectRemotePlayer` for system buttons). Test: probe `target` as the receiver.
+- **Jam**: core `jam.rs` + `jam_*` in lib.rs → `JamController` (`run(label, cause)` logs the change) → `JamSheet`/`JamBanners`; nearby: `JamNearbyHost`, `NearbyJamScanner`, `BleSocialRadar`. Test: probe `jam …` (Testing rules).
+- **Persisted file**: core-owned (`playback/history.rs` stores, `store::read_json`/`write_json`) or Kotlin store in `data/` (`Json { ignoreUnknownKeys = true }`), path in `AppContainer`. Old files must stay readable: new fields defaulted, never rename keys.
+- **Logging**: Kotlin `AppLog.i/d/w/e` (`repeated = true` in loops), taps `UiLog.tap`, player calls inside `PlaySource.with(source)`; core `log::info!`/`debug!` (levels in `applog.rs` `max_level`/`file_level`), HTTP errors with `body_snippet`.
+- **librespot patch**: edit `rust/vendor/librespot-core/src/…`, mark `// FASTIFY PATCH: <why>`, add it to the Pitfalls list here.
+- **Release**: see Release.
 
 ## Rules
 
-- **Merge to main**: no PRs, never commit on `main` itself: branch in a worktree `../fastify-<name>`, commit there, then in the main checkout `git pull --ff-only && git merge --no-ff <branch> && git push` with subject `Merge <branch>: <what changed, for users>` (`-m`): that text becomes the in-app release notes; merges without `: <description>` are left out.
+- **Merge to main**: no PRs, never commit on `main` itself: branch in a worktree `../fastify-<name>`, commit there, then in the main checkout `git pull --ff-only && git merge --no-ff <branch> && git push` with subject `Merge <branch>: <what changed, for users>` (`-m`): `scripts/release-notes` turns those subjects into the in-app release notes; merges without `: <description>` are left out.
 - **License GPL-3.0** (LICENSE); `rust/core/src/shazam/` is ported from SongRec (GPL-3.0).
+- **Spotify logic lives in Rust**, UI + playback in Kotlin. Playback behaviour goes into core `playback/` (fastui shares it, git dep), never Kotlin only.
 - **UI text English only.** Rutger's label examples may be Dutch ("Door Spotify samengesteld"): use the English equivalent ("Made for you").
 - **Errors**: show real errors in the UI (status, message), no polished copy.
-- **Logging**: follow README "Logging" (INFO one line per external event incl. play/skip source, loops `repeated = true`, periodic/per-attempt = DEBUG, no silent drops).
+- **Logging**: README "Logging": INFO one line per external event incl. play/skip source, loops `repeated = true`, periodic/per-attempt = DEBUG, no silent drops (log why a Connect request/event is ignored), never tokens/credentials/private URLs.
 - **Animations** max 150 ms: `fast()` / `ANIM_MS` from `ui/Motion.kt` for every animationSpec, never Compose/Material defaults. Transitions slide (also predictive back), no scaling. README "UI rules".
+- **Docs**: behaviour change → README section. Moving/renaming a module, file or key type → update Map/Recipes here in the same change.
+
+## Testing
+
+- No Kotlin tests: testable logic goes into the core (unit tests per module; parser fixtures in `core/testdata/`).
+- `fastify-probe <data-dir> …` = the core against Rutger's real account without an emulator (`run` = every library call the app makes, `req`/`raw` any spclient call, `pf` pathfinder). Ask first before: starting/ending a Jam, broadcast on/off, accepting/rejecting join requests, rootlist/playlist edits, like/follow, anything that starts/stops playback on his PC.
+- Connect/Jam: two probe data dirs (copy `credentials/`, own `keys/device_id`; README "Spotify Connect"). Probe `target` takes a bare track id: a full uri leaves a malformed cluster state that 400s every player registration (fastify#24; fix: play anything in the official app).
+- Emulator: debug build with `FASTIFY_ABIS="arm64-v8a x86_64"`. Updater locally: debug build with `FASTIFY_UPDATE_URL=http://10.0.2.2:<port>/` + `python3 -m http.server` on 127.0.0.1.
 - **No USB/adb to the phone.** Logs come from in-app Share logs (Home → Settings → Diagnostics).
-- **Connect/Jam tests**: never start/stop Rutger's PC playback or a real Jam on his account without asking; use two probe dirs (README "Spotify Connect").
-
-## Layout
-
-- `rust/core`: librespot 0.8 session, login, key store, CDN fetch/decrypt, audio cache (cache only, LRU by last play, limit in Settings; README "Architecture"), prefetch, spclient, Connect, Jam. `rust/build-android.sh` builds the .so + Kotlin bindings (Gradle task `cargoBuild<Variant>`).
-- `rust/core/src/playback/`: queue model, play order/autoplay/Connect queue rules, history, Connect receiver, shared with fastui (git dep). ExoPlayer holds Android's queue and asks `rules.rs` (glue: `playback/QueueRules.kt`); fastui uses `Queue`. Behaviour changes go there, never in Kotlin only. On-disk formats (`history.json`, `played_contexts.json`, `shuffle.json`, fastui's `queue.json`) must stay readable.
-- `rust/probe`: `fastify-probe <data-dir> …`, exercises the core against a real account without an emulator (`run` = every library call the app makes; usage at top of `src/main.rs`).
-- `android/`: app `com.rutger.fastify`, minSdk 35, target/compile 37.
-- `rust/vendor/librespot-core`: **FASTIFY PATCH**es (grep): Android reports as Linux (else login5/client-token fail, empty home), dealer reconnect, plain-JSON dealer pushes, cache `set_size_limit` + vanished files in prune, error body snippet in `StatusCode`, `RequestOptions::once()` (no retries for non-idempotent writes), `RequestOptions::no_query()` (no product/country/salt params: social-connect token/resolve 404s on them). Keep them.
-- `vergen` pinned to 9.0.6 in `Cargo.lock` (9.1 breaks librespot build.rs). Don't `cargo update` it.
 
 ## Release
 
 - `versionCode` = previous release tag + 1 (`android/scripts/version-code`); version shown as `v<versionCode>`.
-- Commit + push first, then `android/scripts/publish` (from the main checkout; tags `v<versionCode>`, release notes = merge subjects since the previous tag): uploads `fastify-<versionCode>.apk`, `fastify.apk`, then `version.json`, verifies each by sha256. Refuses dirty builds, non-newer versions, APKs not built from HEAD, unpushed HEAD, a second publish at the same time (flock); claims the tag on origin before uploading. App auto-updates from `version.json` (README "Updates").
+- Only when asked. Commit + push first, then `android/scripts/publish` (from the main checkout; tags `v<versionCode>`, release notes = merge subjects since the previous tag): uploads `fastify-<versionCode>.apk`, `fastify.apk`, then `version.json`, verifies each by sha256. Refuses dirty builds, non-newer versions, APKs not built from HEAD, unpushed HEAD, a second publish at the same time (flock); claims the tag on origin before uploading. App auto-updates from `version.json` (README "Updates").
 - **Never copy APKs to the CDN by hand**: the app wouldn't see the new version.
-- **Never upload debug APKs** (~85 MB) to the CDN: large uploads OOM the SeaweedFS VM. Test the updater locally: debug build with `FASTIFY_UPDATE_URL=http://10.0.2.2:<port>/` + `python3 -m http.server` on 127.0.0.1.
+- **Never upload debug APKs** (~85 MB) to the CDN: large uploads OOM the SeaweedFS VM.
 - Signing key `~/.local/share/android/debug.keystore`: losing it breaks updates (reinstall needed).
+
+## Pitfalls
+
+- `rust/vendor/librespot-core` **FASTIFY PATCH**es (grep; re-check all on a librespot upgrade): Android reports as Linux (else login5/client-token fail, empty home), dealer reconnect after a failed url/token fetch, plain-JSON dealer pushes, cache `set_size_limit` + vanished files in prune, error body snippet in `StatusCode`, `RequestOptions::once()` (no retries for non-idempotent writes), `RequestOptions::no_query()` (no product/country/salt params: social-connect token/resolve 404s on them). Keep them.
+- `vergen` pinned to 9.0.6 in `Cargo.lock` (9.1 breaks librespot build.rs). Don't `cargo update` it.
+- Kotlin only sees core changes after a Gradle build (bindings come from the compiled `.so`).
+- On-disk formats must stay readable: `history.json`, `played_contexts.json`, `shuffle.json` (core stores), Android `queue.json` (`SavedQueue`), `trims.json`, fastui's `queue.json` (`queue.rs`). Snapshots that fail to parse are deleted (empty first frame until the network answers): new model fields need defaults.
+- `KeyStore::put` uses one tmp file per track: two concurrent first opens of the same uncached track race, one gets ENOENT (fastify#21).
 
 ## Spotify pitfalls
 
 - Desktop client id `65b708073fc0480ea92a077233ca87bd` (`KEYMASTER_CLIENT_ID`). **Web API (api.spotify.com) always 429s: never use it.**
-- Library/search in `rust/core/src/library.rs` over the librespot session: playlists = rootlist, tracks = `get_playlist`, liked + albums = POST `/collection/v2/paging` set `collection` (fallback context-resolve `spotify:user:<u>:collection`), followed artists = set `artist`; writes (like, follow) = POST `/collection/v2/write`, metadata = extended-metadata `TRACK_V4`/`ALBUM_V4`, search = context-resolve `spotify:search:<q+words>` (tracks; albums/playlists/artists via pathfinder `searchDesktop`). Covers: `https://i.scdn.co/image/<hex id>`.
-- Collaborators in `rust/core/src/collab.rs`: collaborative = playlist4 `UPDATE_LIST_ATTRIBUTES` (`/playlist/v2/playlist/<id>/changes`); members = GET `/playlist-permission/v1/playlist/<id>/permission/members` (`memberPermissions`, owner not in it); invite = POST `.../permission-grant` `{"permission":{"permissionLevel":"CONTRIBUTOR"},"ttlMs":…}` → `token` → `open.spotify.com/playlist/<id>?pt=<token>`, no token when base level already CONTRIBUTOR (collaborative on: plain link); remove = DELETE `.../permission/member/user/<u>` (200 also for non-members); members can't be added directly (403), only via invite. Names: `/user-profile-view/v3/profile/<u>`.
+- Library/search in `library.rs` over the librespot session: playlists = rootlist, tracks = `get_playlist`, liked + albums = POST `/collection/v2/paging` set `collection` (fallback context-resolve `spotify:user:<u>:collection`), followed artists = set `artist`; writes (like, follow) = POST `/collection/v2/write`, metadata = extended-metadata `TRACK_V4`/`ALBUM_V4`, search = context-resolve `spotify:search:<q+words>` (tracks; albums/playlists/artists via pathfinder `searchDesktop`). Covers: `https://i.scdn.co/image/<hex id>`.
+- Collaborators in `collab.rs`: collaborative = playlist4 `UPDATE_LIST_ATTRIBUTES` (`/playlist/v2/playlist/<id>/changes`); members = GET `/playlist-permission/v1/playlist/<id>/permission/members` (`memberPermissions`, owner not in it); invite = POST `.../permission-grant` `{"permission":{"permissionLevel":"CONTRIBUTOR"},"ttlMs":…}` → `token` → `open.spotify.com/playlist/<id>?pt=<token>`, no token when base level already CONTRIBUTOR (collaborative on: plain link); remove = DELETE `.../permission/member/user/<u>` (200 also for non-members); members can't be added directly (403), only via invite. Names: `/user-profile-view/v3/profile/<u>`.
 - Recently played tracks are Fastify's own history (`filesDir/history.json`). Recently played playlists/albums (Home top list, Recent sort): spclient GET `/recently-played/v3/user/<u>/recently-played` (any device) merged with Fastify's own `played_contexts.json`. Probe: `recent`.
