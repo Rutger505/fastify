@@ -90,6 +90,10 @@ can move playback anywhere, both ways.
   (through `ConnectReceiver` in `playback/receiver.rs`: `next_request` / `complete`); every request gets a reply (10 s timeout = failure).
   Play/transfer contexts are resolved in Rust (playlist/album/collection like the library
   screens, else context-resolve with paging) and hydrated before Kotlin gets them.
+  A transfer from a Fastify core client (Fastify, fastui) only carries our published window
+  (current + 80 next) as a complete-looking page: when the page fills that window, a
+  playlist/album/artist/collection is resolved by uri instead (inline tracks kept when that fails
+  or lacks the current track).
 - Outgoing: `ConnectTarget` publishes the ExoPlayer state (track, position + timestamp, prev/next in
   play order, options, volume) on every player event; the core PUTs it from its own task (serialized, never blocks
   commands). Queue uids are stable per media item (`uid` extra, `MediaItems.kt`), not indices.
