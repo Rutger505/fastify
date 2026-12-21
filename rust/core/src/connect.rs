@@ -33,6 +33,8 @@ use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 
+use crate::playback::rules::track_uri;
+
 use crate::CoreError;
 use crate::library::{self, TrackInfo};
 
@@ -51,6 +53,9 @@ const HYDRATE_AFTER: usize = 150;
 const FILL_BATCH: usize = 500;
 /// Registration (NEW_DEVICE PUT) failed: try again after this.
 const REGISTER_RETRY: Duration = Duration::from_secs(5);
+/// Registration keeps failing on a malformed track uri in the cluster (fastify#24): back off up
+/// to this, only another client's valid state clears it.
+const REGISTER_RETRY_MAX: Duration = Duration::from_secs(300);
 
 #[derive(uniffi::Record, Clone, Debug, Default)]
 pub struct RemoteDevice {
@@ -884,12 +889,13 @@ async fn putter(session: Session, sh: Arc<Shared>, mut reg: watch::Receiver<u64>
     let mut local_rx = sh.local.subscribe();
     let mut registered = false;
     let mut retry_register = false;
+    let mut retry_delay = REGISTER_RETRY;
     loop {
         let register = tokio::select! {
             r = reg.changed() => { if r.is_err() { return; } true }
             r = local_rx.changed() => { if r.is_err() { return; } false }
             () = sh.kick.notified() => false,
-            () = tokio::time::sleep(REGISTER_RETRY), if retry_register => true,
+            () = tokio::time::sleep(retry_delay), if retry_register => true,
         };
         local_rx.borrow_and_update();
         if register {
@@ -903,10 +909,25 @@ async fn putter(session: Session, sh: Arc<Shared>, mut reg: watch::Receiver<u64>
                 Ok(()) => {
                     registered = true;
                     retry_register = false;
+                    retry_delay = REGISTER_RETRY;
                     log::info!("connect registered (player: {})", sh.local.borrow().is_some());
+                }
+                Err(e) if is_invalid_track_uri(&e) => {
+                    if retry_delay == REGISTER_RETRY {
+                        log::error!(
+                            "connect register: {e}: the cluster holds a malformed track uri from an earlier state; \
+                             player registration fails until another client publishes a valid state \
+                             (play anything in the official Spotify app)"
+                        );
+                    } else {
+                        log::debug!("connect register still rejected (INVALID_TRACK_URI), next try in {retry_delay:?}");
+                    }
+                    retry_register = true;
+                    retry_delay = (retry_delay * 2).min(REGISTER_RETRY_MAX);
                 }
                 Err(e) => {
                     retry_register = true;
+                    retry_delay = REGISTER_RETRY;
                     log::warn!("connect register: {e}");
                 }
             }
@@ -926,6 +947,11 @@ async fn putter(session: Session, sh: Arc<Shared>, mut reg: watch::Receiver<u64>
             log::warn!("connect put state: {e}");
         }
     }
+}
+
+/// 400 INVALID_TRACK_URI: the server validates the cluster's stale player state, not our PUT.
+fn is_invalid_track_uri(e: &CoreError) -> bool {
+    e.to_string().contains("INVALID_TRACK_URI")
 }
 
 /// PUT our device + player state; the response is the cluster as the server sees it now.
@@ -1013,9 +1039,22 @@ fn device_info(session: &Session, device_type: DeviceType, local: Option<&LocalP
     }
 }
 
-fn provided(t: &RemoteTrack) -> ProvidedTrack {
+/// Uri safe to send to Connect: track uris normalised, malformed ones None (skipped with a
+/// warning, never published). Other `spotify:` uris pass unchanged.
+fn connect_uri(uri: &str) -> Option<String> {
+    if uri.starts_with("spotify:") && !uri.starts_with("spotify:track:") {
+        return Some(uri.to_owned());
+    }
+    let valid = track_uri(uri);
+    if valid.is_none() {
+        log::warn!("connect: skipping malformed track uri {uri:?}");
+    }
+    valid
+}
+
+fn provided(t: &RemoteTrack) -> Option<ProvidedTrack> {
     let mut p = ProvidedTrack {
-        uri: t.uri.clone(),
+        uri: connect_uri(&t.uri)?,
         uid: t.uid.clone(),
         provider: t.provider.clone(),
         ..Default::default()
@@ -1024,22 +1063,24 @@ fn provided(t: &RemoteTrack) -> ProvidedTrack {
         p.metadata.extend(t.metadata.iter().map(|(k, v)| (k.clone(), v.clone())));
         p.metadata.insert("is_queued".into(), "true".into());
     }
-    p
+    Some(p)
 }
 
 fn player_state(session: &Session, l: &LocalPlayer) -> PlayerState {
     // Never leave the context empty: the other clients treat that as "nothing playing".
+    let track = l.track.as_ref().and_then(provided);
     let ctx = l
         .context_uri
-        .clone()
-        .or_else(|| l.track.as_ref().map(|t| t.uri.clone()))
+        .as_deref()
+        .and_then(connect_uri)
+        .or_else(|| track.as_ref().map(|t| t.uri.clone()))
         .unwrap_or_default();
     let prev: Vec<ProvidedTrack> = l.prev_tracks
         [l.prev_tracks.len().saturating_sub(MAX_PREV)..]
         .iter()
-        .map(provided)
+        .filter_map(provided)
         .collect();
-    let next: Vec<ProvidedTrack> = l.next_tracks.iter().take(MAX_NEXT).map(provided).collect();
+    let next: Vec<ProvidedTrack> = l.next_tracks.iter().take(MAX_NEXT).filter_map(provided).collect();
     let mut revision = DefaultHasher::new();
     next.iter().for_each(|t| t.uid.hash(&mut revision));
     let playing = l.is_playing;
@@ -1051,12 +1092,13 @@ fn player_state(session: &Session, l: &LocalPlayer) -> PlayerState {
             feature_identifier: "fastify".into(),
             ..Default::default()
         }),
-        track: l.track.as_ref().map(provided).into(),
+        // Like spirc: paused = playing + paused + buffering, else the desktop greys out play.
+        is_playing: track.is_some(),
+        track: track.into(),
         playback_speed: if playing { 1.0 } else { 0.0 },
         position_as_of_timestamp: l.position_ms as i64,
         duration: l.duration_ms as i64,
         // Like spirc: paused = playing + paused + buffering, else the desktop greys out play.
-        is_playing: l.track.is_some(),
         is_paused: !playing,
         is_buffering: !playing || l.is_buffering,
         is_system_initiated: true,
@@ -1436,6 +1478,41 @@ async fn load_from_play(
     }, stubs))
 }
 
+/// A transfer from a Fastify core client carries only its published window (current + MAX_NEXT
+/// next, queued ones included) as a complete-looking page, so a page that fills the window may be
+/// a cut-off context. Only kinds whose full track list can be resolved by uri qualify.
+fn may_be_window(inline: &[String], queued: usize, uri: &str) -> bool {
+    let resolvable = ["playlist", "album", "artist"].iter().any(|k| library::id_from_uri(uri, k).is_some())
+        || uri.ends_with(":collection")
+        || uri == "spotify:collection:tracks";
+    resolvable && inline.len() + queued >= MAX_NEXT
+}
+
+/// Full context by uri, falling back to the inline tracks when resolving fails or the current
+/// track isn't in it. A shuffled sender's page is in its shuffle order; the receiver reshuffles.
+async fn resolve_full_context(session: &Session, uri: &str, inline: Vec<String>, start_id: Option<&str>) -> Vec<String> {
+    match library::context_track_ids(session, uri).await {
+        Ok(full) => pick_full_context(uri, inline, full, start_id),
+        Err(e) => {
+            log::warn!("transfer: resolving {uri} failed, keeping {} inline track(s): {e}", inline.len());
+            inline
+        }
+    }
+}
+
+fn pick_full_context(uri: &str, inline: Vec<String>, full: Vec<String>, start_id: Option<&str>) -> Vec<String> {
+    if full.len() <= inline.len() {
+        log::debug!("transfer: {uri} resolves to {} track(s), inline page ({}) was complete", full.len(), inline.len());
+        return inline;
+    }
+    if start_id.is_some_and(|id| !full.iter().any(|f| f == id)) {
+        log::warn!("transfer: current track not in resolved {uri} ({} tracks), keeping {} inline", full.len(), inline.len());
+        return inline;
+    }
+    log::info!("transfer: inline page of {} track(s) was a window, resolved {uri} to {}", inline.len(), full.len());
+    full
+}
+
 async fn load_from_transfer(
     session: &Session,
     t: TransferState,
@@ -1448,7 +1525,10 @@ async fn load_from_transfer(
         "transfer: context {:?}, track {:?}, {} queued, paused {}",
         ctx.uri, start_id, t.queue.tracks.len(), t.playback.is_paused()
     );
-    let ids = context_ids(session, &ctx).await;
+    let mut ids = context_ids(session, &ctx).await;
+    if let Some(uri) = context_uri_of(&ctx).filter(|u| may_be_window(&ids, t.queue.tracks.len(), u)) {
+        ids = resolve_full_context(session, &uri, ids, start_id.as_deref()).await;
+    }
     let (tracks, start_index, stubs) = hydrate_with_start(session, ids, start_id).await?;
     let queued_ids: Vec<String> = t
         .queue
@@ -1598,18 +1678,22 @@ fn publish(tx: &watch::Sender<RemoteState>, c: &Cluster, me: &str, confirmed: bo
     });
 }
 
-fn track_json(t: &RemoteTrack) -> Value {
-    let mut v = json!({ "uri": t.uri, "uid": t.uid, "provider": t.provider });
+fn track_json(t: &RemoteTrack) -> Option<Value> {
+    let mut v = json!({ "uri": connect_uri(&t.uri)?, "uid": t.uid, "provider": t.provider });
     if t.provider == "queue" {
         let mut meta: serde_json::Map<String, Value> =
             t.metadata.iter().map(|(k, v)| (k.clone(), Value::from(v.as_str()))).collect();
         meta.insert("is_queued".into(), "true".into());
         v["metadata"] = Value::Object(meta);
     }
-    v
+    Some(v)
 }
 
-pub(crate) fn command_json(cmd: &RemoteCommand) -> Value {
+fn invalid_track(id_or_uri: &str) -> CoreError {
+    CoreError::other(format!("invalid track id or uri {id_or_uri:?}"))
+}
+
+pub(crate) fn command_json(cmd: &RemoteCommand) -> Result<Value, CoreError> {
     let mut c = match cmd {
         RemoteCommand::Pause => json!({ "endpoint": "pause" }),
         RemoteCommand::Resume => json!({ "endpoint": "resume" }),
@@ -1625,25 +1709,28 @@ pub(crate) fn command_json(cmd: &RemoteCommand) -> Value {
             "endpoint": "set_options", "repeating_context": context, "repeating_track": track,
         }),
         RemoteCommand::SkipTo { track } => {
-            json!({ "endpoint": "skip_next", "track": track_json(track) })
+            json!({ "endpoint": "skip_next", "track": track_json(track).ok_or_else(|| invalid_track(&track.uri))? })
         }
         RemoteCommand::AddToQueue { track_id } => json!({
             "endpoint": "add_to_queue",
             "track": {
-                "uri": format!("spotify:track:{track_id}"),
+                "uri": track_uri(track_id).ok_or_else(|| invalid_track(track_id))?,
                 "metadata": { "is_queued": "true" },
                 "provider": "queue",
             },
         }),
         RemoteCommand::SetQueue { next, prev, revision } => json!({
             "endpoint": "set_queue",
-            "next_tracks": next.iter().map(track_json).collect::<Vec<_>>(),
-            "prev_tracks": prev.iter().map(track_json).collect::<Vec<_>>(),
+            "next_tracks": next.iter().filter_map(track_json).collect::<Vec<_>>(),
+            "prev_tracks": prev.iter().filter_map(track_json).collect::<Vec<_>>(),
             "queue_revision": revision,
         }),
         RemoteCommand::Play { context_uri, track_ids, start_index, position_ms, shuffle } => {
-            let uris: Vec<String> =
-                track_ids.iter().map(|id| format!("spotify:track:{id}")).collect();
+            // Reject instead of skipping: dropping an id would shift start_index.
+            let uris = track_ids
+                .iter()
+                .map(|id| track_uri(id).ok_or_else(|| invalid_track(id)))
+                .collect::<Result<Vec<_>, _>>()?;
             let start = uris.get(*start_index as usize).cloned();
             let context = match context_uri {
                 Some(uri) => json!({ "uri": uri, "url": format!("context://{uri}") }),
@@ -1676,7 +1763,7 @@ pub(crate) fn command_json(cmd: &RemoteCommand) -> Value {
         "command_id": uuid::Uuid::new_v4().simple().to_string(),
         "command_initiated_time": now_ms(),
     });
-    json!({ "command": c })
+    Ok(json!({ "command": c }))
 }
 
 fn json_headers() -> HeaderMap {
@@ -1697,7 +1784,7 @@ pub async fn command(session: &Session, to: &str, cmd: &RemoteCommand) -> Result
         _ => (
             Method::POST,
             format!("/connect-state/v1/player/command/from/{from}/to/{to}"),
-            command_json(cmd),
+            command_json(cmd)?,
         ),
     };
     let body = serde_json::to_vec(&body).map_err(CoreError::other)?;
@@ -1731,6 +1818,32 @@ mod tests {
     use super::*;
 
     const ME: &str = "me-id";
+
+    fn ids(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("t{i}")).collect()
+    }
+
+    #[test]
+    fn transfer_page_filling_the_window_may_be_cut_off() {
+        let pl = "spotify:playlist:abc";
+        assert!(may_be_window(&ids(80), 1, pl));
+        assert!(may_be_window(&ids(79), 1, pl));
+        assert!(!may_be_window(&ids(40), 1, pl));
+        assert!(may_be_window(&ids(80), 0, "spotify:user:u:collection"));
+        assert!(may_be_window(&ids(80), 0, "spotify:album:x"));
+        assert!(!may_be_window(&ids(80), 0, "spotify:station:playlist:abc"));
+        assert!(!may_be_window(&ids(80), 0, "spotify:track:abc"));
+    }
+
+    #[test]
+    fn full_context_replaces_window_only_when_it_has_the_current_track() {
+        let uri = "spotify:playlist:abc";
+        let inline: Vec<String> = ids(890)[500..580].to_vec();
+        assert_eq!(pick_full_context(uri, inline.clone(), ids(890), Some("t500")).len(), 890);
+        assert_eq!(pick_full_context(uri, inline.clone(), ids(890), None).len(), 890);
+        assert_eq!(pick_full_context(uri, inline.clone(), ids(890), Some("gone")), inline);
+        assert_eq!(pick_full_context(uri, inline.clone(), ids(80), Some("t500")), inline);
+    }
 
     fn hub_playing(phone_app: &str) -> Hub {
         let hub = Hub::new();
@@ -1802,13 +1915,13 @@ mod tests {
     #[test]
     fn queued_track_keeps_metadata_and_added_by() {
         let t = json_track(&json!({
-            "uri": "spotify:track:abc", "uid": "q1", "provider": "queue",
+            "uri": "spotify:track:4uLU6hMCjMI75M1A2tKUQC", "uid": "q1", "provider": "queue",
             "metadata": {"is_queued": "true", "added_by_username": "spotify:user:alice", "x": "1"},
         }));
         assert_eq!(t.added_by, "alice");
         assert_eq!(t.metadata.get("x").map(String::as_str), Some("1"));
         assert!(!t.metadata.contains_key("is_queued"));
-        let back = track_json(&t);
+        let back = track_json(&t).unwrap();
         assert_eq!(back["metadata"]["added_by_username"], "spotify:user:alice");
         assert_eq!(back["metadata"]["is_queued"], "true");
     }
@@ -1819,5 +1932,34 @@ mod tests {
         assert!(t.added_by.is_empty() && t.metadata.is_empty());
         let q = json_queue_track(&json!({"uri": "spotify:track:abc", "metadata": {"queued_by": "bob"}}), Some("queue"));
         assert_eq!(q.added_by, "bob");
+    }
+
+    const ID: &str = "4uLU6hMCjMI75M1A2tKUQC";
+
+    #[test]
+    fn malformed_track_uris_are_never_sent() {
+        let doubled = format!("spotify:track:spotify:track:{ID}");
+        let fixed = RemoteTrack { uri: doubled.clone(), provider: "queue".into(), ..Default::default() };
+        assert_eq!(provided(&fixed).unwrap().uri, format!("spotify:track:{ID}"));
+        let bad = RemoteTrack { uri: "spotify:track:spotify:track:abc".into(), ..Default::default() };
+        assert!(provided(&bad).is_none());
+        assert_eq!(connect_uri("spotify:episode:x").as_deref(), Some("spotify:episode:x"));
+
+        assert!(command_json(&RemoteCommand::AddToQueue { track_id: "abc".into() }).is_err());
+        let q = command_json(&RemoteCommand::AddToQueue { track_id: doubled.clone() }).unwrap();
+        assert_eq!(q["command"]["track"]["uri"], format!("spotify:track:{ID}"));
+        let play = |ids: Vec<String>| RemoteCommand::Play { context_uri: None, track_ids: ids, start_index: 0, position_ms: 0, shuffle: None };
+        assert!(command_json(&play(vec![ID.into(), "abc".into()])).is_err());
+        let p = command_json(&play(vec![doubled])).unwrap();
+        assert_eq!(p["command"]["options"]["skip_to"]["track_uri"], format!("spotify:track:{ID}"));
+        let set = RemoteCommand::SetQueue { next: vec![fixed, bad], prev: Vec::new(), revision: String::new() };
+        assert_eq!(command_json(&set).unwrap()["command"]["next_tracks"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn invalid_track_uri_register_error_is_recognised() {
+        let e = CoreError::other(r#"400 {"error_type":"INVALID_TRACK_URI","message":"Could not create gid from track uri"}"#);
+        assert!(is_invalid_track_uri(&e));
+        assert!(!is_invalid_track_uri(&CoreError::other("503")));
     }
 }

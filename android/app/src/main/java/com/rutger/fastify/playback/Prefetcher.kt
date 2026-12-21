@@ -1,9 +1,9 @@
 package com.rutger.fastify.playback
 
-import android.util.Log
 import com.rutger.fastify.core.CoreException
 import com.rutger.fastify.core.FastifyCore
 import com.rutger.fastify.data.Unplayable
+import com.rutger.fastify.diag.AppLog
 import java.util.Collections
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,7 +27,7 @@ class Prefetcher(private val scope: CoroutineScope, private val unplayable: Unpl
                 } catch (e: CoreException.Unplayable) {
                     unplayable.mark(id, e.message)
                 } catch (e: Exception) {
-                    Log.w("FastifyPrefetch", "prefetch $id failed: ${e.message}")
+                    AppLog.w("Prefetch", "prefetch $id failed: ${e.message}", repeated = true)
                 } finally {
                     inFlight.remove(id)
                 }
