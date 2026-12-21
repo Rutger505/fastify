@@ -31,7 +31,7 @@ Core (`rust/core/src/`):
 - `connect.rs` `Hub`: dealer, cluster, `ConnectRequest`/`IncomingRequest` (in), `RemoteCommand`/`command`/`transfer` (out), `RemoteState`/`RemoteDevice`/`RemoteTrack`, published `LocalPlayer` (`state_request`, `player_state`). `reconnect.rs`: session reconnect gate/backoff.
 - `jam.rs`: social-connect (`start`, `join`, `leave`, `kick`, `status`, `set_broadcast`, `resolve`, join requests, `JamInfo`/`JamStatus`/`NearbyJam`). `cast.rs`: CASTV2 launch + login of Spotify on a Chromecast.
 - `lyrics.rs`: Spotify → LRCLIB → Musixmatch, cache `Store`. `normalisation.rs`: header parse + `normalisation_gain`. `shazam/`: recognition (SongRec port). `applog.rs`: `LogSink`, `set_log_debug`, level filters, `body_snippet`. `error.rs` `CoreError` (Kotlin `CoreException`).
-- `playback/` (shared with fastui): `rules.rs` pure decisions exported to Kotlin (`shuffled_order`, `queued_insert_index`, `autoplay_due`/`autoplay_request`, `playback_error`, `plan_set_queue`, `skip_target`, …); `queue.rs` full `Queue` model (fastui only, `SavedQueue` = fastui `queue.json`); `receiver.rs` `ConnectReceiver` (request loop, replies, `needs_publish`); `history.rs` `TrackHistoryStore`, `CollectionHistoryStore`, `ShuffleStore`, `merge_recently_played`; `model.rs` `ContextRef`/`ContextInfo`; `store.rs` `read_json`/`write_json`.
+- `playback/` (shared with fastui): `rules.rs` pure decisions exported to Kotlin (`shuffled_order`, `queued_insert_index`, `autoplay_due`/`autoplay_request`, `playback_error`, `plan_set_queue`, `skip_target`, …); `queue.rs` full `Queue` model (fastui only, `SavedQueue` = fastui `queue.json`); `receiver.rs` `ConnectReceiver` (request loop, replies, `needs_publish`); `history.rs` `TrackHistoryStore`, `CollectionHistoryStore`, `ShuffleStore`, `merge_recently_played`; `model.rs` `ContextRef`/`ContextInfo`; `store.rs` `read_json`/`write_json` (atomic, unique tmp per write).
 
 Rest of `rust/`:
 - `probe/src/main.rs`: `fastify-probe` CLI; usage at the top, all commands = `match cmd` arms in `main` (+ `run`, `jam`).
@@ -110,7 +110,6 @@ App (`android/app/src/main/java/com/rutger/fastify/`):
 - `vergen` pinned to 9.0.6 in `Cargo.lock` (9.1 breaks librespot build.rs). Don't `cargo update` it.
 - Kotlin only sees core changes after a Gradle build (bindings come from the compiled `.so`).
 - On-disk formats must stay readable: `history.json`, `played_contexts.json`, `shuffle.json` (core stores), Android `queue.json` (`SavedQueue`), `trims.json`, fastui's `queue.json` (`queue.rs`). Snapshots that fail to parse are deleted (empty first frame until the network answers): new model fields need defaults.
-- `KeyStore::put` uses one tmp file per track: two concurrent first opens of the same uncached track race, one gets ENOENT (fastify#21).
 
 ## Spotify pitfalls
 
