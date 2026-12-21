@@ -198,6 +198,32 @@ pub fn playback_error(kind: PlaybackErrorKind, transient_in_row: u32) -> ErrorDe
     decision
 }
 
+/// Where a failed track is skipped to.
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorSkip {
+    /// The track `steps` back in the play order.
+    Back { steps: u32 },
+    Next,
+}
+
+/// Skips follow the user's direction: a track reached with previous is skipped backwards, past
+/// the known-unplayable ones without trying them. Nothing playable back there: forward again, to
+/// where they came from. `earlier_unplayable`: per track before the failed one in play order,
+/// nearest first, whether it's known unplayable.
+#[uniffi::export]
+pub fn error_skip(reached_by_previous: bool, earlier_unplayable: Vec<bool>) -> ErrorSkip {
+    let skip = if !reached_by_previous {
+        ErrorSkip::Next
+    } else {
+        match earlier_unplayable.iter().position(|&unplayable| !unplayable) {
+            Some(i) => ErrorSkip::Back { steps: i as u32 + 1 },
+            None => ErrorSkip::Next,
+        }
+    };
+    log::debug!("error skip (previous: {reached_by_previous}, {} earlier) -> {skip:?}", earlier_unplayable.len());
+    skip
+}
+
 /// Item index for a newly hand-queued track: after the current one and the ones queued before it.
 /// `following`: origins of the items after `current`, at least up to the first that isn't queued.
 #[uniffi::export]
@@ -355,6 +381,24 @@ mod tests {
 
     fn strings(s: &[&str]) -> Vec<String> {
         s.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn error_skip_goes_forward_unless_reached_by_previous() {
+        assert_eq!(error_skip(false, vec![false, false]), ErrorSkip::Next);
+        assert_eq!(error_skip(false, vec![]), ErrorSkip::Next);
+    }
+
+    #[test]
+    fn error_skip_after_previous_goes_back_past_known_unplayable_tracks() {
+        assert_eq!(error_skip(true, vec![false]), ErrorSkip::Back { steps: 1 });
+        assert_eq!(error_skip(true, vec![true, true, false, false]), ErrorSkip::Back { steps: 3 });
+    }
+
+    #[test]
+    fn error_skip_after_previous_without_anything_playable_back_goes_forward() {
+        assert_eq!(error_skip(true, vec![]), ErrorSkip::Next);
+        assert_eq!(error_skip(true, vec![true, true]), ErrorSkip::Next);
     }
 
     #[test]
