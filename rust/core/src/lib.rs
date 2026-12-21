@@ -853,6 +853,13 @@ impl FastifyCore {
             .await
     }
 
+    /// Artist headers (name, portrait) by id, one batched lookup, in the given order. Ids
+    /// without metadata are left out.
+    pub async fn artists(self: Arc<Self>, ids: Vec<String>) -> Result<Vec<ArtistInfo>, CoreError> {
+        self.with_session(|s| async move { catalog::artists(&s, &ids).await })
+            .await
+    }
+
     /// Follow an artist (collection2 set "artist"; also what [Self::new_releases] reads).
     pub async fn follow_artist(self: Arc<Self>, artist_id: String) -> Result<(), CoreError> {
         self.with_session(move |s| async move { edit::set_followed(&s, &artist_id, true).await })

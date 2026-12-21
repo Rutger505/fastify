@@ -256,6 +256,37 @@ pub async fn followed_artist_ids(session: &Session) -> Result<Vec<String>, CoreE
         .collect())
 }
 
+/// Artist headers (name, portrait) by id in one batched ARTIST_V4 lookup, in the given order.
+/// Ids without metadata are logged and left out.
+pub async fn artists(session: &Session, ids: &[String]) -> Result<Vec<ArtistInfo>, CoreError> {
+    let uris = ids
+        .iter()
+        .map(|id| Ok(format!("spotify:artist:{}", parse_id(id)?.to_base62().map_err(CoreError::from)?)))
+        .collect::<Result<Vec<_>, CoreError>>()?;
+    let data = extended(session, &uris, ExtensionKind::ARTIST_V4).await?;
+    let mut out = Vec::with_capacity(uris.len());
+    for uri in &uris {
+        let Some(bytes) = data.get(uri) else {
+            log::warn!("artists: no ARTIST_V4 metadata for {uri}, left out");
+            continue;
+        };
+        match metadata::Artist::parse_from_bytes(bytes) {
+            Ok(a) => out.push(artist_info(uri, &a)),
+            Err(e) => log::warn!("artists: bad ARTIST_V4 for {uri}, left out: {e}"),
+        }
+    }
+    log::debug!("artists: {} of {} with metadata", out.len(), ids.len());
+    Ok(out)
+}
+
+fn artist_info(uri: &str, a: &metadata::Artist) -> ArtistInfo {
+    ArtistInfo {
+        id: id_from_uri(uri, "artist").unwrap_or_default().to_owned(),
+        name: a.name().to_owned(),
+        image_url: artist_image(a),
+    }
+}
+
 /// Albums, singles and EPs by followed artists released in the last `days` days, newest first.
 pub async fn new_releases(session: &Session, days: u32) -> Result<Vec<AlbumInfo>, CoreError> {
     let artists: Vec<String> = followed_artist_ids(session)

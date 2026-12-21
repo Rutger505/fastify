@@ -3,7 +3,7 @@
 //!   fastify-probe <data-dir> login     # OAuth; prints the URL, waits on 127.0.0.1:8898
 //!   fastify-probe <data-dir> run       # every library call the app makes
 //!   fastify-probe <data-dir> raw <path>  # raw spclient GET
-//!   fastify-probe <data-dir> topsongs | recent  # made-for-you playlists | recently played playlists/albums (+ headers)
+//!   fastify-probe <data-dir> topsongs | recent  # made-for-you playlists | recently played playlists/albums/artists (+ headers)
 //!   fastify-probe <data-dir> search <query>  # tracks, albums, playlists, artists
 //!   fastify-probe <data-dir> artist|album <id>
 //!   fastify-probe <data-dir> lyrics <track id>  # provider, sync, first lines with word timings (cache: <data-dir>/lyrics/)
@@ -13,7 +13,7 @@
 //!   fastify-probe <data-dir> collab <playlist> | collabset <playlist> on|off | collabinvite <playlist> | collabrm <playlist> <user>  # own playlists only
 //!   fastify-probe <data-dir> plremove <playlist id|uri>  # remove from library (= delete own / unfollow); edits the real rootlist!
 //!   fastify-probe <data-dir> like|unlike <track> | prefetch <track>
-//!   fastify-probe <data-dir> follow|unfollow <artist> | following   # followed artists (collection2 "artist")
+//!   fastify-probe <data-dir> follow|unfollow <artist> | following   # followed artists (collection2 "artist") + batched headers
 //!   fastify-probe <data-dir> stream <track> [start ms] [nowarm]  # reads like ExoPlayer's (trimmed) start, timed; then drops the stream and waits for the background download to cache it
 //!   fastify-probe <data-dir> save|unsave <album>   # saved albums (collection2 "collection"); edits the real library!
 //!   fastify-probe <data-dir> norm <track>...  # normalisation header (cached or streamed) + gains per level
@@ -201,6 +201,11 @@ async fn main() {
                     Ok(a) => for a in a { println!("album {} {} - {}", a.id, a.name, a.artists) },
                     Err(e) => println!("ERR albums {e}"),
                 }
+                let artists: Vec<String> = l.iter().filter(|c| c.kind == "artist").map(|c| c.id.clone()).collect();
+                match core.clone().artists(artists).await {
+                    Ok(a) => for a in a { println!("artist {} {} {:?}", a.id, a.name, a.image_url) },
+                    Err(e) => println!("ERR artists {e}"),
+                }
             }
             Err(e) => println!("ERR {e}"),
         },
@@ -285,7 +290,13 @@ async fn main() {
             println!("{:?}", core.clone().set_album_saved(id, cmd == "save").await.map_err(|e| e.to_string()));
         }
         "following" => match core.clone().followed_artist_ids().await {
-            Ok(ids) => println!("{} followed: {}", ids.len(), ids.join(" ")),
+            Ok(ids) => {
+                println!("{} followed: {}", ids.len(), ids.join(" "));
+                match core.clone().artists(ids).await {
+                    Ok(l) => for a in l { println!("artist {} {} {:?}", a.id, a.name, a.image_url) },
+                    Err(e) => println!("ERR artists {e}"),
+                }
+            }
             Err(e) => println!("ERR {e}"),
         },
         "like" | "unlike" => println!("{:?}", core.clone().set_liked(vec![args[3].clone()], cmd == "like").await.map_err(|e| e.to_string())),
