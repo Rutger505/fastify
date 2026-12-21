@@ -145,7 +145,7 @@ object LogUpload {
         val what = label(reasons)
         AppLog.flush()
         val now = System.currentTimeMillis()
-        val p = logUploadPrepare(File(app.filesDir, "logs").path, marker(), info(extra), reasons.toList(), now)
+        val p = logUploadPrepare(File(app.filesDir, "logs").path, "fastify", marker(), info(extra), reasons.toList(), now)
         if (p.lines == 0u && !manual) {
             AppLog.d(TAG, "$what: no new log lines, skipped")
             finished(reasons, p.marker)
@@ -212,6 +212,7 @@ object LogUpload {
             "debug logging: ${if (AppLog.debug.value) "on" else "off"}, zone ${ZoneId.systemDefault()}",
         ),
         extra = extra,
+        logFormat = "local time; MM-dd HH:mm:ss.SSS <level>/<tag>: message",
     )
 
     private fun pending(): Set<LogUploadReason> =

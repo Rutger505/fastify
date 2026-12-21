@@ -14,14 +14,14 @@ mod error;
 mod keystore;
 mod jam;
 mod library;
-mod logupload;
+pub mod logupload;
 mod lyrics;
 mod normalisation;
 mod pathfinder;
 pub mod playback;
 mod reconnect;
 mod shazam;
-mod sigv4;
+pub mod sigv4;
 mod stream;
 
 use std::collections::HashMap;

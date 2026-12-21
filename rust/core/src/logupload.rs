@@ -1,6 +1,7 @@
 //! Automatic log upload (README "Log upload"), ported from workstation-connect's `LogUploadLogic`:
 //! the pure parts. Kotlin's `diag/LogUpload` flushes the log, schedules (WorkManager), does the
-//! HTTP PUT and keeps the state (pending reasons, marker, recent uploads) in prefs.
+//! HTTP PUT and keeps the state (pending reasons, marker, recent uploads) in prefs. fastui uses
+//! the same functions from Rust ([log_upload_prepare_files], own prefix and bucket).
 //!
 //! Marker = log file name + byte offset after the last uploaded line: AppLog only appends, files
 //! are named by their start time, so "after the marker" = the rest of that file + every newer one.
@@ -64,11 +65,13 @@ pub struct LogUploadInfo {
     pub about: Vec<String>,
     /// Extra block after the header (Diagnostics results on a manual upload).
     pub extra: Option<String>,
+    /// Line format, shown above the log lines.
+    pub log_format: String,
 }
 
 #[derive(uniffi::Record, Debug, Clone)]
 pub struct PreparedLogUpload {
-    /// Object key in the bucket, `fastify/<model>/<YYYY-MM-DD>/<HHMMSS>-<reasons>.log`.
+    /// Object key in the bucket, `<prefix>/<model>/<YYYY-MM-DD>/<HHMMSS>-<reasons>.log`.
     pub key: String,
     pub body: Vec<u8>,
     /// Store after a successful PUT; None = no log files at all (keep the old one).
@@ -79,7 +82,7 @@ pub struct PreparedLogUpload {
     pub since_marker: bool,
 }
 
-/// Write-only key from the build (BuildConfig). Not Debug: never log it.
+/// Write-only key (Fastify: BuildConfig; fastui: `~/.config/fastui-logs/env`). Not Debug: never log it.
 #[derive(uniffi::Record, Clone)]
 pub struct LogUploadCredentials {
     pub access_key: String,
@@ -149,15 +152,58 @@ pub fn log_upload_record(recent: Vec<i64>, now_ms: i64) -> Vec<i64> {
 
 /// Reads the log lines after `marker` from `dir` (AppLog's `filesDir/logs`) and builds the body:
 /// header + newest [MAX_BODY] bytes of those lines. A line still being written stays for next time.
+/// `prefix`: first object key segment (`fastify`).
 #[uniffi::export]
 pub fn log_upload_prepare(
     dir: String,
+    prefix: String,
     marker: Option<LogMarker>,
     info: LogUploadInfo,
     reasons: Vec<LogUploadReason>,
     now_ms: i64,
 ) -> Result<PreparedLogUpload, CoreError> {
-    let collected = collect(Path::new(&dir), marker.as_ref(), MAX_BODY)?;
+    let dir = Path::new(&dir);
+    let files = app_log_files(dir)?;
+    let start = start(&files, marker.as_ref(), |m| files.partition_point(|(name, _)| *name < m.file));
+    prepare(dir, &files, start, &prefix, marker, info, reasons, now_ms)
+}
+
+/// [log_upload_prepare] for logs that aren't AppLog's: `files` in `dir`, oldest first (missing ones
+/// skipped). A marker naming a file not in the list = everything. Renaming a file on rotation:
+/// rename the marker's file too, else the new file with the old name counts as the marked one.
+pub fn log_upload_prepare_files(
+    dir: &Path,
+    files: &[&str],
+    prefix: &str,
+    marker: Option<LogMarker>,
+    info: LogUploadInfo,
+    reasons: Vec<LogUploadReason>,
+    now_ms: i64,
+) -> Result<PreparedLogUpload, CoreError> {
+    let mut found = Vec::new();
+    for name in files {
+        match std::fs::metadata(dir.join(name)) {
+            Ok(meta) => found.push((name.to_string(), meta.len())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let start = start(&found, marker.as_ref(), |_| 0);
+    prepare(dir, &found, start, prefix, marker, info, reasons, now_ms)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare(
+    dir: &Path,
+    files: &[(String, u64)],
+    start: Start,
+    prefix: &str,
+    marker: Option<LogMarker>,
+    info: LogUploadInfo,
+    reasons: Vec<LogUploadReason>,
+    now_ms: i64,
+) -> Result<PreparedLogUpload, CoreError> {
+    let collected = collect(dir, files, start, MAX_BODY)?;
     let label = reasons_label(&reasons);
     let mut head = String::new();
     for line in &info.about {
@@ -177,11 +223,11 @@ pub fn log_upload_prepare(
         head.push_str(extra.trim_end());
         head.push('\n');
     }
-    head.push_str("\n==== app log (local time; MM-dd HH:mm:ss.SSS <level>/<tag>: message) ====\n");
+    head.push_str(&format!("\n==== app log ({}) ====\n", info.log_format));
     let mut body = head.into_bytes();
     body.extend_from_slice(&collected.text);
     Ok(PreparedLogUpload {
-        key: object_key(&info.model, &label, now_ms),
+        key: object_key(prefix, &info.model, &label, now_ms),
         body,
         marker: collected.marker.or(marker),
         lines: collected.text.iter().filter(|b| **b == b'\n').count() as u32,
@@ -255,9 +301,9 @@ fn sanitize(s: &str) -> String {
     if out.is_empty() { "unknown".into() } else { out }
 }
 
-fn object_key(model: &str, label: &str, epoch_ms: i64) -> String {
+fn object_key(prefix: &str, model: &str, label: &str, epoch_ms: i64) -> String {
     let (y, mo, d, h, mi, s) = civil(epoch_ms);
-    format!("fastify/{}/{y:04}-{mo:02}-{d:02}/{h:02}{mi:02}{s:02}-{label}.log", sanitize(model))
+    format!("{}/{}/{y:04}-{mo:02}-{d:02}/{h:02}{mi:02}{s:02}-{label}.log", sanitize(prefix), sanitize(model))
 }
 
 fn amz_date(epoch_ms: i64) -> String {
@@ -303,7 +349,8 @@ fn is_log_file(name: &str) -> bool {
         && b[4..23].iter().enumerate().all(|(i, c)| if i == 8 || i == 15 { *c == b'-' } else { c.is_ascii_digit() })
 }
 
-fn collect(dir: &Path, marker: Option<&LogMarker>, max: usize) -> Result<Collected, CoreError> {
+/// AppLog's files in `dir` with their size, oldest first.
+fn app_log_files(dir: &Path) -> Result<Vec<(String, u64)>, CoreError> {
     let mut files: Vec<(String, u64)> = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
@@ -313,15 +360,26 @@ fn collect(dir: &Path, marker: Option<&LogMarker>, max: usize) -> Result<Collect
         }
     }
     files.sort();
-    let (first, offset, since_marker) = match marker {
+    Ok(files)
+}
+
+/// First file index, byte offset in it, and whether that is right after the marker.
+type Start = (usize, u64, bool);
+
+/// `missing`: first file index when the marker's file isn't there any more.
+fn start(files: &[(String, u64)], marker: Option<&LogMarker>, missing: impl Fn(&LogMarker) -> usize) -> Start {
+    match marker {
         None => (0, 0, false),
         Some(m) => match files.iter().position(|(name, _)| *name == m.file) {
             Some(i) if m.offset <= files[i].1 => (i, m.offset, true),
             // Shorter than the marker: not the file we read (rewritten), take it whole.
             Some(i) => (i, 0, false),
-            None => (files.partition_point(|(name, _)| *name < m.file), 0, false),
+            None => (missing(m), 0, false),
         },
-    };
+    }
+}
+
+fn collect(dir: &Path, files: &[(String, u64)], (first, offset, since_marker): Start, max: usize) -> Result<Collected, CoreError> {
     let mut parts: Vec<Vec<u8>> = Vec::new();
     let mut total = 0usize;
     let mut marker_out = None;
@@ -369,7 +427,7 @@ mod tests {
     const T: i64 = 1_795_467_849_000;
 
     fn info() -> LogUploadInfo {
-        LogUploadInfo { model: "Pixel 9".into(), about: vec!["app: v42".into()], extra: None }
+        LogUploadInfo { model: "Pixel 9".into(), about: vec!["app: v42".into()], extra: None, log_format: "local time".into() }
     }
 
     fn write(dir: &Path, name: &str, text: &str) {
@@ -394,9 +452,9 @@ mod tests {
 
     #[test]
     fn object_keys() {
-        assert_eq!(object_key("Pixel 9", "crash", T), "fastify/Pixel_9/2026-11-23/210409-crash.log");
-        assert_eq!(object_key("a/b-c.d", "jam", T), "fastify/a_b-c.d/2026-11-23/210409-jam.log");
-        assert_eq!(object_key("", "manual", T), "fastify/unknown/2026-11-23/210409-manual.log");
+        assert_eq!(object_key("fastify", "Pixel 9", "crash", T), "fastify/Pixel_9/2026-11-23/210409-crash.log");
+        assert_eq!(object_key("fastify", "a/b-c.d", "jam", T), "fastify/a_b-c.d/2026-11-23/210409-jam.log");
+        assert_eq!(object_key("fastify", "", "manual", T), "fastify/unknown/2026-11-23/210409-manual.log");
         assert_eq!(reasons_label(&[Jam, Crash, Jam, Playback]), "crash_playback_jam");
         assert_eq!(reasons_label(&[]), "unknown");
     }
@@ -412,9 +470,9 @@ mod tests {
 
     #[test]
     fn signs_put() {
-        let creds = LogUploadCredentials { access_key: "AKID".into(), secret_key: "SECRET".into(), bucket: "wsconnect-logs".into() };
+        let creds = LogUploadCredentials { access_key: "AKID".into(), secret_key: "SECRET".into(), bucket: "fastify-logs".into() };
         let put = log_upload_sign(creds, "fastify/Pixel_9/2026-11-23/210409-crash.log".into(), b"hi".to_vec(), T);
-        assert_eq!(put.url, "https://cdn.rutgerpronk.com/wsconnect-logs/fastify/Pixel_9/2026-11-23/210409-crash.log");
+        assert_eq!(put.url, "https://cdn.rutgerpronk.com/fastify-logs/fastify/Pixel_9/2026-11-23/210409-crash.log");
         let get = |n: &str| put.headers.iter().find(|h| h.name == n).unwrap().value.clone();
         assert_eq!(get("x-amz-date"), "20261123T210409Z");
         assert_eq!(get("x-amz-content-sha256"), sigv4::sha256_hex(b"hi"));
@@ -450,7 +508,7 @@ mod tests {
         write(dir.path(), A, "a1\na2\n");
         write(dir.path(), B, "b1\nb2 still writ");
         write(dir.path(), "other.txt", "nope\n");
-        let p = log_upload_prepare(dir.path().to_string_lossy().into(), None, info(), vec![Playback, Crash], T).unwrap();
+        let p = log_upload_prepare(dir.path().to_string_lossy().into(), "fastify".into(), None, info(), vec![Playback, Crash], T).unwrap();
         assert_eq!(body_log(&p), "a1\na2\nb1\n");
         assert_eq!(p.lines, 3);
         assert!(!p.since_marker);
@@ -466,16 +524,16 @@ mod tests {
         let d = dir.path().to_string_lossy().to_string();
         write(dir.path(), A, "a1\na2\n");
         let m = Some(LogMarker { file: A.into(), offset: 3 });
-        let p = log_upload_prepare(d.clone(), m.clone(), info(), vec![Jam], T).unwrap();
+        let p = log_upload_prepare(d.clone(), "fastify".into(), m.clone(), info(), vec![Jam], T).unwrap();
         assert_eq!(body_log(&p), "a2\n");
         assert!(p.since_marker);
         assert_eq!(p.marker, Some(LogMarker { file: A.into(), offset: 6 }));
         write(dir.path(), B, "b1\n");
-        let p = log_upload_prepare(d.clone(), m, info(), vec![Jam], T).unwrap();
+        let p = log_upload_prepare(d.clone(), "fastify".into(), m, info(), vec![Jam], T).unwrap();
         assert_eq!(body_log(&p), "a2\nb1\n");
         // Nothing new: empty log, marker stays put.
         let m = p.marker.clone();
-        let p = log_upload_prepare(d, m.clone(), info(), vec![Jam], T).unwrap();
+        let p = log_upload_prepare(d, "fastify".into(), m.clone(), info(), vec![Jam], T).unwrap();
         assert_eq!(body_log(&p), "");
         assert_eq!(p.marker, m);
     }
@@ -486,15 +544,15 @@ mod tests {
         let d = dir.path().to_string_lossy().to_string();
         write(dir.path(), B, "b1\n");
         let gone = Some(LogMarker { file: A.into(), offset: 100 });
-        let p = log_upload_prepare(d.clone(), gone, info(), vec![Connect], T).unwrap();
+        let p = log_upload_prepare(d.clone(), "fastify".into(), gone, info(), vec![Connect], T).unwrap();
         assert_eq!(body_log(&p), "b1\n");
         assert!(!p.since_marker);
         let past_end = Some(LogMarker { file: B.into(), offset: 100 });
-        let p = log_upload_prepare(d.clone(), past_end, info(), vec![Connect], T).unwrap();
+        let p = log_upload_prepare(d.clone(), "fastify".into(), past_end, info(), vec![Connect], T).unwrap();
         assert_eq!(body_log(&p), "b1\n");
         assert!(!p.since_marker);
         let newer = Some(LogMarker { file: "app-20261124-000000-000.log".into(), offset: 5 });
-        let p = log_upload_prepare(d, newer.clone(), info(), vec![Connect], T).unwrap();
+        let p = log_upload_prepare(d, "fastify".into(), newer.clone(), info(), vec![Connect], T).unwrap();
         assert_eq!(body_log(&p), "");
         assert_eq!(p.marker, Some(LogMarker { file: B.into(), offset: 3 }));
     }
@@ -503,7 +561,7 @@ mod tests {
     fn empty_dir_keeps_marker() {
         let dir = tempfile::tempdir().unwrap();
         let m = Some(LogMarker { file: A.into(), offset: 3 });
-        let p = log_upload_prepare(dir.path().to_string_lossy().into(), m.clone(), info(), vec![Manual], T).unwrap();
+        let p = log_upload_prepare(dir.path().to_string_lossy().into(), "fastify".into(), m.clone(), info(), vec![Manual], T).unwrap();
         assert_eq!(p.marker, m);
         assert_eq!(p.lines, 0);
     }
@@ -513,11 +571,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), A, "aaaa\nbbbb\n");
         write(dir.path(), B, "cccc\ndddd\n");
-        let c = collect(dir.path(), None, 12).unwrap();
+        let files = app_log_files(dir.path()).unwrap();
+        let c = collect(dir.path(), &files, (0, 0, false), 12).unwrap();
         assert_eq!(c.text, b"cccc\ndddd\n");
         assert_eq!(c.cut, 10);
         assert_eq!(c.marker, Some(LogMarker { file: B.into(), offset: 10 }));
-        let c = collect(dir.path(), None, 7).unwrap();
+        let c = collect(dir.path(), &files, (0, 0, false), 7).unwrap();
         assert_eq!(c.text, b"dddd\n");
     }
 
@@ -529,7 +588,29 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut i = info();
         i.extra = Some("OK  dns\n".into());
-        let p = log_upload_prepare(dir.path().to_string_lossy().into(), None, i, vec![Manual], T).unwrap();
+        let p = log_upload_prepare(dir.path().to_string_lossy().into(), "fastify".into(), None, i, vec![Manual], T).unwrap();
         assert!(String::from_utf8(p.body).unwrap().contains("==== diagnostics ====\nOK  dns\n\n==== app log"));
+    }
+
+    #[test]
+    fn named_files_with_own_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = ["fastui.log.1", "fastui.log"];
+        let prep = |m: Option<LogMarker>| log_upload_prepare_files(dir.path(), &files, "fastui", m, info(), vec![Manual], T).unwrap();
+        write(dir.path(), "fastui.log", "a\nb\npart");
+        let p = prep(None);
+        assert_eq!(p.key, "fastui/Pixel_9/2026-11-23/210409-manual.log");
+        assert_eq!(body_log(&p), "a\nb\n");
+        assert_eq!(p.marker, Some(LogMarker { file: "fastui.log".into(), offset: 4 }));
+        // Rotated at startup (marker renamed along), new lines in a fresh file.
+        std::fs::rename(dir.path().join("fastui.log"), dir.path().join("fastui.log.1")).unwrap();
+        write(dir.path(), "fastui.log", "c\n");
+        let p = prep(Some(LogMarker { file: "fastui.log.1".into(), offset: 4 }));
+        assert!(p.since_marker);
+        assert_eq!(body_log(&p), "part\nc\n");
+        // Marker on a file that's gone: everything that's left.
+        let p = prep(Some(LogMarker { file: "old.log".into(), offset: 1 }));
+        assert!(!p.since_marker);
+        assert_eq!(body_log(&p), "a\nb\npart\nc\n");
     }
 }
