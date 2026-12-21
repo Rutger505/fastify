@@ -28,9 +28,50 @@ class TrimStore(private val file: File, private val scope: CoroutineScope) {
     private val json = Json { ignoreUnknownKeys = true }
     private val serializer = MapSerializer(String.serializer(), Trim.serializer())
     private val _trims = MutableStateFlow(load())
+    /** Saved trims. */
     val trims: StateFlow<Map<String, Trim>> = _trims
+    /** Unsaved trim from the editor (track id -> trim, null trim = untrimmed), heard live until saved or dropped. */
+    private var preview: Pair<String, Trim?>? = null
+    private val _effective = MutableStateFlow(_trims.value)
+    /** What plays: saved trims with the editor's preview on top. The player follows this live. */
+    val effective: StateFlow<Map<String, Trim>> = _effective
 
-    fun get(trackId: String): Trim? = _trims.value[key(trackId)]
+    fun get(trackId: String): Trim? = _effective.value[key(trackId)]
+
+    fun saved(trackId: String): Trim? = _trims.value[key(trackId)]
+
+    /** Editor preview of an unsaved trim; same rules as [set]. Ends with [set], [clear] or [endPreview]. */
+    @Synchronized
+    fun preview(trackId: String, startMs: Long, endMs: Long?): Boolean {
+        val id = key(trackId)
+        val trim = Trim(startMs, endMs)
+        if (!trim.isValid()) {
+            AppLog.w("Trim", "rejected invalid preview track=$id $trim (min length ${MIN_LENGTH_MS}ms)")
+            return false
+        }
+        val wanted = trim.takeUnless { startMs == 0L && endMs == null }
+        preview = if (wanted == _trims.value[id]) null else id to wanted
+        AppLog.d("Trim", "preview track=$id ${wanted ?: "untrimmed"}${if (preview == null) " (= saved)" else ""}")
+        publish()
+        return true
+    }
+
+    @Synchronized
+    fun endPreview(trackId: String) {
+        val id = key(trackId)
+        if (preview?.first != id) return
+        preview = null
+        AppLog.d("Trim", "preview dropped track=$id, back to ${_trims.value[id] ?: "untrimmed"}")
+        publish()
+    }
+
+    private fun publish() {
+        val (id, trim) = preview ?: run {
+            _effective.value = _trims.value
+            return
+        }
+        _effective.value = if (trim == null) _trims.value - id else _trims.value + (id to trim)
+    }
 
     /**
      * Stores a trim; false (and a WARN) when invalid: start < 0, or end not at least
@@ -48,9 +89,14 @@ class TrimStore(private val file: File, private val scope: CoroutineScope) {
             clear(id)
             return true
         }
-        if (_trims.value[id] == trim) return true
+        if (preview?.first == id) preview = null
+        if (_trims.value[id] == trim) {
+            publish()
+            return true
+        }
         val map = _trims.value + (id to trim)
         _trims.value = map
+        publish()
         AppLog.i("Trim", "trim set track=$id $trim")
         scope.launch(io) { save(map, "set $id") }
         return true
@@ -59,9 +105,14 @@ class TrimStore(private val file: File, private val scope: CoroutineScope) {
     @Synchronized
     fun clear(trackId: String) {
         val id = key(trackId)
-        if (id !in _trims.value) return
+        if (preview?.first == id) preview = null
+        if (id !in _trims.value) {
+            publish()
+            return
+        }
         val map = _trims.value - id
         _trims.value = map
+        publish()
         AppLog.i("Trim", "trim cleared track=$id")
         scope.launch(io) { save(map, "clear $id") }
     }

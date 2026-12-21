@@ -5,6 +5,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.WrappingMediaSource
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.rutger.fastify.data.Trim
 import com.rutger.fastify.data.TrimStore
@@ -55,6 +56,8 @@ fun MediaItem.clipDurationMs(): Long? {
 
 val MediaItem.isTrimmed: Boolean get() = clippingConfiguration != MediaItem.ClippingConfiguration.UNSET
 
+val MediaItem.trimLabel: String get() = if (isTrimmed) "start=${trimStartMs}ms end=${trimEndMs?.let { "${it}ms" } ?: "-"}" else "untrimmed"
+
 /** Player position (relative to the clip) -> position in the full track. */
 fun MediaItem.toTrackPositionMs(clipMs: Long): Long = clipMs.coerceAtLeast(0) + trimStartMs
 
@@ -72,8 +75,8 @@ private fun clipPositionMs(trackMs: Long, startMs: Long, endMs: Long?): Long {
 
 /**
  * Applies [withTrim] to every item when ExoPlayer creates its source, so no queue path (own
- * queue, Connect target, restored queue, autoplay, ...) can skip it. Trims are read at that
- * moment: a trim changed later applies the next time the item is added.
+ * queue, Connect target, restored queue, autoplay, ...) can skip it. Items already in the player
+ * get a changed trim from PlaybackService.applyTrimsLive.
  */
 @UnstableApi
 class TrimmingMediaSourceFactory(
@@ -94,7 +97,18 @@ class TrimmingMediaSourceFactory(
 
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
         val item = mediaItem.withTrim(trims)
-        if (item.isTrimmed) AppLog.d("Trim", "source clipped track=${item.mediaId} start=${item.trimStartMs}ms end=${item.trimEndMs?.let { "${it}ms" } ?: "-"}")
-        return delegate.createMediaSource(item)
+        if (item.isTrimmed) AppLog.d("Trim", "source clipped track=${item.mediaId} ${item.trimLabel}")
+        return ClipChangeRecreates(delegate.createMediaSource(item))
     }
+}
+
+/**
+ * Media3 updates an unclipped source in place when only the clip changes (ProgressiveMediaSource
+ * ignores clipping), so a live trim on an untrimmed item wouldn't clip. A changed clip always gets
+ * a new source.
+ */
+@UnstableApi
+private class ClipChangeRecreates(source: MediaSource) : WrappingMediaSource(source) {
+    override fun canUpdateMediaItem(mediaItem: MediaItem): Boolean =
+        mediaItem.clippingConfiguration == getMediaItem().clippingConfiguration && super.canUpdateMediaItem(mediaItem)
 }
