@@ -607,7 +607,9 @@ class LibraryRepository(
      * (not saved, e.g. an album from search) from the last snapshot or, among the first
      * [PLAYED_RESOLVE] only, fetched headers. Unresolvable ones are dropped (logged).
      */
-    private suspend fun resolvePlayed(contexts: List<PlayedContext>, home: HomeData): List<PlayedCollection> {
+    private suspend fun resolvePlayed(played: List<PlayedContext>, home: HomeData): List<PlayedCollection> {
+        // Artists have no Collection kind (yet): leave them out before the header budget.
+        val contexts = played.filter { it.kind != "artist" }
         val known = HashMap<String, Collection>()
         cachedHome()?.played?.forEach { known[it.collection.cacheKey] = it.collection }
         (home.playlists + home.albums + home.madeForYou).forEach { known[it.cacheKey] = it }
