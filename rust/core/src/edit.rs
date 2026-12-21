@@ -519,6 +519,18 @@ pub async fn set_followed(session: &Session, artist_id: &str, followed: bool) ->
     Ok(())
 }
 
+/// Save or unsave an album (collection2 set "collection", next to Liked Songs).
+pub async fn set_album_saved(session: &Session, album_id: &str, saved: bool) -> Result<(), CoreError> {
+    let id = parse_id(album_id)?.to_base62().map_err(CoreError::from)?;
+    let uri = format!("spotify:album:{id}");
+    if let Err(e) = collection_write(session, "collection", std::slice::from_ref(&uri), !saved).await {
+        log::warn!("save album {id} (saved={saved}) failed: {e}");
+        return Err(e);
+    }
+    log::info!("saved={saved} for album {id}");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

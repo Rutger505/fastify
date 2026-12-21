@@ -18,7 +18,11 @@ desktop client id, the same way librespot does.
 - **Audio cache** (`rust/core/src/audio_cache.rs`): one cache, no downloads/pinning; playing = keeping.
   librespot's cache in `noBackupFilesDir/audio` (not `cacheDir`: Android clears that on low storage), limit from Settings (2–32 GB, default 8 GB).
   Beyond it the least recently *played* files go: every play stamps the file's atime/mtime
-  (librespot's limiter orders by atime at startup; /data is noatime). Limit changes apply live
+  (librespot's limiter orders by atime at startup; /data is noatime; a streamed file is stamped
+  when its download completes and is saved). A streamed file is only saved complete: a stream
+  closed mid-download (`StreamPool` evicts beyond 3, skip) finishes in a background thread (max 2
+  at a time, then dropped; not on logout) so every started track ends up cached, trimmed or not.
+  Limit changes apply live
   (`set_audio_cache_limit`: rescan + prune, FASTIFY PATCH `Cache::set_size_limit`). Files deleted behind
   the cache are misses and refetch; startup logs at INFO when
   files vanished that LRU didn't remove (usage record in `files/audio-cache.json`). Old pinned
@@ -42,9 +46,21 @@ desktop client id, the same way librespot does.
   stream, i.e. a known length from `SpotifyDataSource`). Player positions/durations are then
   relative to the clip (seekbar 0..clip length); Connect state, Connect seeks/transfers, the
   saved queue and lyrics use the full-track position (`toTrackPositionMs`/`toClipPositionMs`).
-  Read when the item is added to the player: changing a trim doesn't touch items already queued.
+  Applied live (`PlaybackService.applyTrimsLive`, follows `TrimStore.effective`): items of that
+  track already in the player (playing or queued) are replaced by a re-clipped copy at the same
+  index, uid and play order (shuffle order restored), so history, queue and Connect see no track
+  change. The playing one keeps its absolute track position (core `live_trim_action`): before the
+  new start → jump to the start, at/past the new end → next track; seekbar and Connect position
+  follow the new clip. INFO `trim applied live` per item (old -> new clip, what the playing one did).
+  Uncached start: ExoPlayer reads the Ogg header, the last page (duration), then bisects to the
+  clip start, each a CDN round trip; `StreamPool` calls `TrackStream.warm(trimStartMs)` on open,
+  which fetches the tail and ±max(256 KiB, 5 %) around the bitrate estimate of the start in
+  parallel (needs `Range` from librespot-audio, FASTIFY PATCH). Prefetch downloads whole files,
+  so trims need nothing there.
   Edited via track menu → Trim (`TrimPage` in `ui/screens/Sheets.kt`): RangeSlider snapping to
-  whole seconds, ±1 s buttons, end at the track end stored as no end.
+  whole seconds, ±1 s buttons, end at the track end stored as no end. Releasing the slider or a
+  ±1 s tap previews the trim live (`TrimStore.preview`, not saved); Save keeps it, leaving the
+  page without saving drops it (playback goes back to the saved trim).
 - **Kotlin** (`android/`) owns the UI (Compose) and playback
   (Media3 ExoPlayer + MediaSessionService). ExoPlayer plays the decrypted Ogg Vorbis stream
   (320 kbps) that Rust hands it through `SpotifyDataSource`.
@@ -54,6 +70,10 @@ desktop client id, the same way librespot does.
   receiver loop. On Android ExoPlayer holds the queue (gapless playback and the media session need it
   there) and asks `rules.rs` what to do; next/previous/repeat are ExoPlayer's own. fastui uses the
   complete model in `queue.rs`.
+- **Failed tracks** (`playback_error`, `error_skip`): unplayable ones are always skipped, transient
+  errors until 3 in a row. The skip follows the user's direction: a track reached with previous is
+  skipped backwards, past known-unplayable ones without trying them; nothing playable before it:
+  forward again, back to where previous was pressed.
 
 ## Cache-first startup
 
@@ -82,6 +102,10 @@ can move playback anywhere, both ways.
   (through `ConnectReceiver` in `playback/receiver.rs`: `next_request` / `complete`); every request gets a reply (10 s timeout = failure).
   Play/transfer contexts are resolved in Rust (playlist/album/collection like the library
   screens, else context-resolve with paging) and hydrated before Kotlin gets them.
+  A transfer from a Fastify core client (Fastify, fastui) only carries our published window
+  (current + 80 next) as a complete-looking page: when the page fills that window, a
+  playlist/album/artist/collection is resolved by uri instead (inline tracks kept when that fails
+  or lacks the current track).
 - Outgoing: `ConnectTarget` publishes the ExoPlayer state (track, position + timestamp, prev/next in
   play order, options, volume) on every player event; the core PUTs it from its own task (serialized, never blocks
   commands). Queue uids are stable per media item (`uid` extra, `MediaItems.kt`), not indices.
@@ -108,8 +132,16 @@ can move playback anywhere, both ways.
 - Pitfalls: server 403s commands the target rejects (pause while paused). Paused state must be
   `is_playing + is_paused + is_buffering` (like spirc), else the desktop greys out play. Never
   leave `context_uri` empty (falls back to the current track).
+- Track uris: every uri the core sends (published state, `add_to_queue`, `play`, `set_queue`,
+  probe) goes through `playback::rules::track_uri` (repeated `spotify:track:` stripped, 22-char
+  base62 id required). Malformed ones are skipped with a warning (`play`/`add_to_queue` fail),
+  never published: a malformed uri left in the cluster makes the server answer every later
+  player registration with `400 INVALID_TRACK_URI` (it validates the stale cluster state, not our
+  PUT; observers still register). The core logs that once at error and backs off 5 s -> 5 min.
+  Recovery: any valid state from a non-core client (play anything in the official Spotify app)
+  overwrites the cluster.
 - Probe: `fastify-probe <dir> connect` prints the cluster, `cmd <device> pause|next|transfer <to>|...`
-  sends one, `target <name> [secs] [track]` acts as a simulated player (with a track it becomes
+  sends one, `target <name> [secs] [track id|uri]` acts as a simulated player (with a track it becomes
   active; `PROBE_NO_ACTIVATE=1` refuses loads so it never takes playback from a device in use). Test with two probe dirs (copy `credentials/`, own `keys/device_id`), not the PC:
   PC playback is Rutger's, don't start/stop it without asking.
 - Not reachable when the service is gone (app closed and not playing).
@@ -236,17 +268,32 @@ All-Time Top Songs, Discover Weekly, Release Radar, Daily Mixes; found by search
 
 ## Logging
 
-`diag/AppLog.kt` (Kotlin) and `applog.rs` (core, forwarded into the same file). Share logs (Home → Settings → Diagnostics) sends every retained file, oldest first, plus logcat, under a header: version + versionCode + git hash, device, Android version, debug logging on/off, time range of the files.
+`diag/AppLog.kt` (Kotlin) and `applog.rs` (core, forwarded into the same file). Share logs (Home → Settings → Diagnostics) sends every retained file, oldest first, plus logcat, under a header: version + versionCode + git hash, device, Android version, debug logging on/off, time range of the files. Automatic upload to S3: see Log upload.
 
 - **Debug logging** (Diagnostics switch, on by default; `AppLog.debug`, core `set_log_debug`): DEBUG lines of the app, our core and librespot also go to the file, so a shared log explains a bug afterwards without turning anything on first. Off: DEBUG is logcat only (librespot's not even there). Third-party crates (hyper, h2, rustls, tokio) stay at INFO either way. Never tokens, credentials or private URLs, also not at DEBUG; HTTP errors carry status + max 200 chars of body (`applog::body_snippet`).
 
 - INFO, always one line: every external event. Jams: who started one (`starting a Jam (UI: …)` vs `seen via push NEW_SESSION, not started or joined from this app` + host/device), session id changes, members joining/leaving/removed, the Jam's device changing. Connect requests (`connect request #N <endpoint> from <device> [we: ...] -> handled/ignored/failed; reply ...`), active device changes (old -> new), transfers, play/pause/skip/seek with their source (UI, notification, media button, Connect device, autoplay, focus guard; `PlaySource.with` around the player call, ExoPlayer calls every one a user request), session/dealer/Jam connection changes, network up/down, audio cache changes (cleared outside the app, limit change, clear, migration), errors.
 - UI taps (`UiLog.tap`, INFO): what the user asked for, on which screen (`tap next on player -> this phone`); the PLAY/PAUSE/transfer lines say what happened. Screen changes, app foreground/background, trim memory, updater check/download steps too.
-- DEBUG (`AppLog.d`, `log::debug!`; file only in debug mode): periodic and repeated stuff, per-attempt lines (AP connects, retries), library fetch timings, buffering under 1 s, audio-focus ducks under 10 s, cluster changes that only touch the track or our own play state.
+- DEBUG (`AppLog.d`, `log::debug!`; file only in debug mode): periodic and repeated stuff, per-attempt lines (AP connects, retries), library fetch timings, buffering under 1 s, audio-focus ducks under 10 s, cluster changes that only touch the track or our own play state, track opens (cache hit/miss +
+open time, trim start, warm ranges, non-zero read offsets, background download finish).
 - Loops (watchers, retries): `AppLog.w(..., repeated = true)`. First one in full, then `(xN more since <time>)` every 10 min; while the network is down only counted, summed up in the "network up" line. librespot warnings get this automatically.
 - Stack traces: once per kind per process, later ones one line.
 - No silent drops: every code path that ignores a Connect request or event logs why.
 - Files: `filesDir/logs/app-<start>.log`, new one per day or at 1 MB; kept max 7 days and 16 MB in total (a few days of debug logging), oldest deleted first (small files: that only loses a small chunk). Bigger files (old layout) are cut to their last 1 MB.
+
+## Log upload
+
+Logs of a bug reach S3 without Rutger sending files. Core `logupload.rs` (body, object key, limits, S3 error text) + `sigv4.rs`, app `diag/LogUpload.kt` (triggers, state, PUT); ported from workstation-connect-android's `LogUpload.kt`.
+
+- **Where**: SigV4-signed PUT (header auth, signed payload, `us-east-1`) to the private SeaweedFS bucket `wsconnect-logs` on `https://cdn.rutgerpronk.com`, shared with workstation-connect, prefix `fastify/`. Write-only key.
+- **Path**: `fastify/<Build.MODEL>/<YYYY-MM-DD>/<HHMMSS>-<reasons>.log` (UTC; model sanitised to `[A-Za-z0-9._-]`; several reasons joined by `_` in a fixed order, e.g. `crash_playback`).
+- **Content**: header (app version + versionCode + git hash + build type, device, Android version, debug logging on/off, time zone, reasons, UTC time, whether the log starts at the last upload), Diagnostics results on a manual upload, then only the AppLog lines after the marker (file name + byte offset where the last successful upload ended). No marker or its file pruned → from the oldest kept line. Newest ~1 MB at most; a line still being written waits for the next upload.
+- **Triggers**: `crash` (uncaught exception: flag in prefs, AppLog writes the trace, uploaded on the next start), `playback` (ExoPlayer error other than an unavailable track), `connect` (Connect watch/receiver failing, first failure of a run; failed command or transfer), `jam` (Jam watch failing, first failure; failed join/command/action), `manual` (Diagnostics → **Upload logs**, next to Share logs; toast with the object key or the error).
+- **Limits** (automatic only; manual has none): triggers within 5 s become one upload, then min 5 min between attempts (crash excepted), max 12 attempts per rolling 24 h; still limited when the timer fires → it waits again. Nothing new since the marker → skipped (DEBUG). Pending reasons survive a restart (prefs `log_upload`).
+- **Failure**: marker and pending reasons stay; a WorkManager job retries once there's network (backoff from 1 min, 6 attempts), the next trigger also does. Uploads run on one background thread, never on the UI thread.
+- **Logging** (tag `LogUpload`): start + success INFO, debounce/skip DEBUG, failure WARN with HTTP status + S3 `<Code>: <Message>` (never the full error body). Never the key or the `Authorization` header.
+- **Key at build time**, never in git (public repo): `android/app/build.gradle.kts` reads `~/.config/fastify-logs/env` (`FASTIFY_LOGS_ACCESS_KEY=…`, `FASTIFY_LOGS_SECRET_KEY=…`, optional `FASTIFY_LOGS_BUCKET=…`; `FASTIFY_LOGS_ENV` overrides the path), else workstation-connect's `~/.config/wsconnect-logs/env` (`WSCONNECT_LOGS_ACCESS_KEY`/`_SECRET_KEY`) into `BuildConfig.LOGS_*`. The build prints only `log upload key found (<file>)` or `MISSING`. No key → upload off: one INFO line at start, no Upload logs button. The key does end up in the APK: write-only, so worst case is junk uploads.
+- **Fetch** (MinIO client with an alias for the CDN's S3, `rcdn` on Rocky's VM): `mcli ls --recursive rcdn/wsconnect-logs/fastify/`, `mcli cp rcdn/wsconnect-logs/fastify/<model>/<date>/<file>.log .` (or `mcli cat`).
 
 ## Build
 

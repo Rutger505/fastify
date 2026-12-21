@@ -198,6 +198,32 @@ pub fn playback_error(kind: PlaybackErrorKind, transient_in_row: u32) -> ErrorDe
     decision
 }
 
+/// Where a failed track is skipped to.
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorSkip {
+    /// The track `steps` back in the play order.
+    Back { steps: u32 },
+    Next,
+}
+
+/// Skips follow the user's direction: a track reached with previous is skipped backwards, past
+/// the known-unplayable ones without trying them. Nothing playable back there: forward again, to
+/// where they came from. `earlier_unplayable`: per track before the failed one in play order,
+/// nearest first, whether it's known unplayable.
+#[uniffi::export]
+pub fn error_skip(reached_by_previous: bool, earlier_unplayable: Vec<bool>) -> ErrorSkip {
+    let skip = if !reached_by_previous {
+        ErrorSkip::Next
+    } else {
+        match earlier_unplayable.iter().position(|&unplayable| !unplayable) {
+            Some(i) => ErrorSkip::Back { steps: i as u32 + 1 },
+            None => ErrorSkip::Next,
+        }
+    };
+    log::debug!("error skip (previous: {reached_by_previous}, {} earlier) -> {skip:?}", earlier_unplayable.len());
+    skip
+}
+
 /// Item index for a newly hand-queued track: after the current one and the ones queued before it.
 /// `following`: origins of the items after `current`, at least up to the first that isn't queued.
 #[uniffi::export]
@@ -314,8 +340,45 @@ pub fn plan_set_queue(upcoming_uids: Vec<String>, next: Vec<RemoteTrack>, added_
     SetQueuePlan { add, remove, order }
 }
 
+/// What the playing track does when its trim changes under it ([`live_trim_action`]).
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveTrimAction {
+    /// Keep playing at the same spot in the track: this position in the new clip.
+    Seek { clip_position_ms: u64 },
+    /// The spot is before the new start: play from the start of the clip.
+    JumpToStart,
+    /// The spot is at or past the new end: on to the next track.
+    SkipNext,
+}
+
+/// New trim on the playing track: where it continues, keeping its absolute position in the track.
+/// `track_position_ms`: position in the full track; `end_ms` None = the track's end.
+#[uniffi::export]
+pub fn live_trim_action(track_position_ms: u64, start_ms: u64, end_ms: Option<u64>) -> LiveTrimAction {
+    let action = match end_ms {
+        Some(end) if track_position_ms >= end => LiveTrimAction::SkipNext,
+        _ if track_position_ms < start_ms => LiveTrimAction::JumpToStart,
+        _ => LiveTrimAction::Seek { clip_position_ms: track_position_ms - start_ms },
+    };
+    log::debug!("live trim at {track_position_ms}ms, clip {start_ms}..{end_ms:?} -> {action:?}");
+    action
+}
+
+const TRACK_PREFIX: &str = "spotify:track:";
+
 pub fn track_id(uri: &str) -> &str {
-    uri.strip_prefix("spotify:track:").unwrap_or(uri)
+    uri.strip_prefix(TRACK_PREFIX).unwrap_or(uri)
+}
+
+/// `spotify:track:<id>` from a bare id or a uri, also with the prefix repeated. None unless the
+/// id is 22 base62 chars: Spotify rejects anything else, and a malformed uri left in the cluster
+/// makes it reject every later player registration (fastify#24).
+pub fn track_uri(id_or_uri: &str) -> Option<String> {
+    let mut id = id_or_uri.trim();
+    while let Some(rest) = id.strip_prefix(TRACK_PREFIX) {
+        id = rest;
+    }
+    (id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| format!("{TRACK_PREFIX}{id}"))
 }
 
 #[cfg(test)]
@@ -327,8 +390,39 @@ mod tests {
         RemoteTrack { uri: format!("spotify:track:{id}"), uid: uid.into(), provider: "queue".into(), ..Default::default() }
     }
 
+    #[test]
+    fn track_uri_normalises_or_rejects() {
+        let id = "4uLU6hMCjMI75M1A2tKUQC";
+        let uri = format!("spotify:track:{id}");
+        assert_eq!(track_uri(id).as_deref(), Some(uri.as_str()));
+        assert_eq!(track_uri(&uri).as_deref(), Some(uri.as_str()));
+        assert_eq!(track_uri(&format!("spotify:track:{uri}")).as_deref(), Some(uri.as_str()));
+        assert_eq!(track_uri("spotify:track:abc"), None);
+        assert_eq!(track_uri("4uLU6hMCjMI75M1A2tKU-C"), None);
+        assert_eq!(track_uri("spotify:episode:4uLU6hMCjMI75M1A2tKUQC"), None);
+        assert_eq!(track_uri(""), None);
+    }
+
     fn strings(s: &[&str]) -> Vec<String> {
         s.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn error_skip_goes_forward_unless_reached_by_previous() {
+        assert_eq!(error_skip(false, vec![false, false]), ErrorSkip::Next);
+        assert_eq!(error_skip(false, vec![]), ErrorSkip::Next);
+    }
+
+    #[test]
+    fn error_skip_after_previous_goes_back_past_known_unplayable_tracks() {
+        assert_eq!(error_skip(true, vec![false]), ErrorSkip::Back { steps: 1 });
+        assert_eq!(error_skip(true, vec![true, true, false, false]), ErrorSkip::Back { steps: 3 });
+    }
+
+    #[test]
+    fn error_skip_after_previous_without_anything_playable_back_goes_forward() {
+        assert_eq!(error_skip(true, vec![]), ErrorSkip::Next);
+        assert_eq!(error_skip(true, vec![true, true]), ErrorSkip::Next);
     }
 
     #[test]
@@ -485,5 +579,20 @@ mod tests {
         assert_eq!(plan.remove.len(), MAX_NEXT);
         assert_eq!(plan.order, [plan.add[0].uid.clone()]);
         assert!(plan.order[0].starts_with("fy"));
+    }
+
+    #[test]
+    fn live_trim_keeps_the_absolute_position_inside_the_clip() {
+        assert_eq!(live_trim_action(60_000, 20_000, Some(90_000)), LiveTrimAction::Seek { clip_position_ms: 40_000 });
+        assert_eq!(live_trim_action(60_000, 0, None), LiveTrimAction::Seek { clip_position_ms: 60_000 });
+        assert_eq!(live_trim_action(20_000, 20_000, None), LiveTrimAction::Seek { clip_position_ms: 0 });
+    }
+
+    #[test]
+    fn live_trim_before_the_start_jumps_to_it_and_past_the_end_skips() {
+        assert_eq!(live_trim_action(10_000, 20_000, Some(90_000)), LiveTrimAction::JumpToStart);
+        assert_eq!(live_trim_action(10_000, 20_000, None), LiveTrimAction::JumpToStart);
+        assert_eq!(live_trim_action(90_000, 20_000, Some(90_000)), LiveTrimAction::SkipNext);
+        assert_eq!(live_trim_action(120_000, 20_000, Some(90_000)), LiveTrimAction::SkipNext);
     }
 }

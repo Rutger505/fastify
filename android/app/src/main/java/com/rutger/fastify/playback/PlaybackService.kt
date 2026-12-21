@@ -2,12 +2,17 @@ package com.rutger.fastify.playback
 
 import androidx.media3.exoplayer.source.ShuffleOrder
 import com.rutger.fastify.core.ErrorAction
+import com.rutger.fastify.core.ErrorSkip
+import com.rutger.fastify.core.LiveTrimAction
+import com.rutger.fastify.core.LogUploadReason
 import com.rutger.fastify.core.Origin
 import com.rutger.fastify.core.PlaybackErrorKind
 import com.rutger.fastify.core.Repeat
 import com.rutger.fastify.core.autoplayDue
 import com.rutger.fastify.core.autoplayRequest
+import com.rutger.fastify.core.errorSkip
 import com.rutger.fastify.core.historyOverflow
+import com.rutger.fastify.core.liveTrimAction
 import com.rutger.fastify.core.playbackError
 import com.rutger.fastify.core.repeatRoundOrder
 import com.rutger.fastify.core.shuffledOrder
@@ -33,6 +38,7 @@ import com.rutger.fastify.container
 import com.rutger.fastify.data.Unplayable
 import com.rutger.fastify.data.toTrack
 import com.rutger.fastify.diag.AppLog
+import com.rutger.fastify.diag.LogUpload
 import com.rutger.fastify.ui.MainActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -52,6 +58,10 @@ class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private lateinit var player: ExoPlayer
     private var skippingUnplayable = false
+    /** The current track was reached with previous: if it fails, the skip goes backwards ([errorSkip]). */
+    private var reachedByPrevious = false
+    /** The transition under way is a backwards skip from [onError], so it counts as reached by previous too. */
+    private var skippingBack = false
     /** Transient playback errors in a row, for [playbackError]; 0 once a track plays. */
     private var transientErrors = 0u
     /** Unavailable tracks skipped in a row: stops once every track in the queue failed (endless repeat rounds otherwise). */
@@ -81,6 +91,8 @@ class PlaybackService : MediaSessionService() {
     private var remotePlayer: ConnectRemotePlayer? = null
     /** Holding a [ConnectRemote.start]: the cluster is followed while the session is remote. */
     private var watchingRemote = false
+    /** [applyTrimsLive] is swapping items for their re-clipped copies: the queue itself doesn't change. */
+    private var replacingTrimmed = false
 
     override fun onCreate() {
         super.onCreate()
@@ -122,6 +134,7 @@ class PlaybackService : MediaSessionService() {
             .build()
 
         restoreQueue()
+        watchTrims()
         c.jam.startWatching()
         connect = ConnectTarget(this, player, { c.core }, ::playOrder, { contextUri }, ::setContext)
             .also { it.start() }
@@ -261,6 +274,74 @@ class PlaybackService : MediaSessionService() {
         container.prefetcher.prefetch(ids)
     }
 
+    private fun watchTrims() {
+        var last = container.trims.effective.value
+        scope.launch {
+            container.trims.effective.collect { now ->
+                val changed = (last.keys + now.keys).filterTo(HashSet()) { last[it] != now[it] }
+                last = now
+                if (changed.isNotEmpty()) applyTrimsLive(changed)
+            }
+        }
+    }
+
+    /**
+     * A trim changed (saved or previewed in the editor): items of those tracks already in the player
+     * get the new clip right away. The current one keeps its absolute position in the track
+     * ([liveTrimAction]). Same item (uid, index, play order), so history, Connect and the queue see
+     * no track change; Connect just gets the new position.
+     */
+    private fun applyTrimsLive(trackIds: Set<String>) {
+        val updates = (0 until player.mediaItemCount).mapNotNull { i ->
+            val old = player.getMediaItemAt(i)
+            if (old.mediaId !in trackIds) return@mapNotNull null
+            val new = old.withTrim(container.trims)
+            if (new.clippingConfiguration == old.clippingConfiguration) null else Triple(i, old, new)
+        }
+        if (updates.isEmpty()) {
+            AppLog.d("Trim", "trim changed for ${trackIds.joinToString()}: not in the player")
+            return
+        }
+        val cur = player.currentMediaItemIndex
+        val current = updates.find { it.first == cur }
+        val action = current?.let { (_, old, new) ->
+            liveTrimAction(old.toTrackPositionMs(player.currentPosition).toULong(), new.trimStartMs.toULong(), new.trimEndMs?.toULong())
+        }
+        // Replacing a clipped item re-adds it (ClippingMediaSource can't change its clip in place), which reshuffles it.
+        val order = player.shuffleOrder
+        replacingTrimmed = true
+        try {
+            for ((i, _, new) in updates) player.replaceMediaItem(i, new)
+            player.setShuffleOrder(order)
+        } finally {
+            replacingTrimmed = false
+        }
+        for ((i, old, new) in updates) {
+            val what = if (i == cur) "playing, ${actionLabel(action)}" else "queued at $i"
+            AppLog.i("Trim", "trim applied live track=${new.mediaId} (${old.trimLabel} -> ${new.trimLabel}), $what")
+        }
+        if (current != null && action != null) {
+            val new = current.third
+            PlaySource.with("trim") {
+                when (action) {
+                    is LiveTrimAction.Seek -> player.seekTo(cur, action.clipPositionMs.toLong())
+                    is LiveTrimAction.JumpToStart -> player.seekTo(cur, 0)
+                    is LiveTrimAction.SkipNext ->
+                        if (player.hasNextMediaItem()) player.seekToNextMediaItem()
+                        else player.seekTo(cur, new.clipDurationMs() ?: C.TIME_UNSET)
+                }
+            }
+        }
+        saveQueue()
+    }
+
+    private fun actionLabel(action: LiveTrimAction?) = when (action) {
+        is LiveTrimAction.Seek -> "continues at ${action.clipPositionMs}ms in the clip"
+        is LiveTrimAction.JumpToStart -> "was before the new start: jump to it"
+        is LiveTrimAction.SkipNext -> "was past the new end: next track"
+        null -> "-"
+    }
+
     /** Queue indices in play order (shuffle order when shuffling). */
     private fun playOrder(): List<Int> {
         val timeline = player.currentTimeline
@@ -303,6 +384,21 @@ class PlaybackService : MediaSessionService() {
     private fun startedContext(items: List<MediaItem>) = items.filter { it.origin == Origin.CONTEXT && it.round == 0 }
 
     private fun items() = (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }
+
+    /** Indexes before the current item in play order, nearest first; history doesn't wrap (repeat rounds are appended). */
+    private fun earlierIndexes(): List<Int> {
+        val timeline = player.currentTimeline
+        if (timeline.isEmpty) return emptyList()
+        return generateSequence(player.currentMediaItemIndex) { timeline.getPreviousWindowIndex(it, Player.REPEAT_MODE_OFF, player.shuffleModeEnabled) }
+            .drop(1).takeWhile { it != C.INDEX_UNSET }.toList()
+    }
+
+    private fun uidAfterCurrent(): String? {
+        val timeline = player.currentTimeline
+        if (timeline.isEmpty) return null
+        val next = timeline.getNextWindowIndex(player.currentMediaItemIndex, Player.REPEAT_MODE_OFF, player.shuffleModeEnabled)
+        return if (next == C.INDEX_UNSET) null else player.getMediaItemAt(next).uid
+    }
 
     /**
      * After every playlist change: a new queue (the current item's uid is gone) starts a fresh
@@ -454,6 +550,7 @@ class PlaybackService : MediaSessionService() {
         val item = player.currentMediaItem
         if (item == null) {
             AppLog.e("Player", "playback error ${error.errorCodeName} without a current item", error)
+            LogUpload.trigger(LogUploadReason.PLAYBACK)
             return
         }
         val id = item.mediaId
@@ -464,13 +561,16 @@ class PlaybackService : MediaSessionService() {
             unavailableRun++
         } else {
             AppLog.e("Player", "playback error ${error.errorCodeName} on $id", error)
+            LogUpload.trigger(LogUploadReason.PLAYBACK)
         }
         val decision = playbackError(if (unplayable != null) PlaybackErrorKind.UNAVAILABLE else PlaybackErrorKind.TRANSIENT, transientErrors)
         transientErrors = decision.transientInRow
         val kind = if (unplayable != null) "unplayable" else "error ${decision.transientInRow} in a row"
+        val earlier = if (reachedByPrevious) earlierIndexes() else emptyList()
+        val skip = errorSkip(reachedByPrevious, earlier.map { player.getMediaItemAt(it).mediaId in container.unplayable })
         val stop = when {
             decision.action == ErrorAction.STOP -> "too many errors in a row"
-            !player.hasNextMediaItem() -> "nothing after it"
+            skip !is ErrorSkip.Back && !player.hasNextMediaItem() -> "nothing after it"
             unavailableRun >= items().map { it.mediaId }.toSet().size -> "every track in the queue is unplayable"
             else -> null
         }
@@ -480,9 +580,17 @@ class PlaybackService : MediaSessionService() {
         }
         val title = item.mediaMetadata.title ?: id
         container.unplayable.reportSkip("Skipped $title: $reason")
-        AppLog.i("Player", "skip $id (source: $kind, $reason)")
         skippingUnplayable = true
-        player.seekToNextMediaItem()
+        if (skip is ErrorSkip.Back) {
+            val target = earlier[skip.steps.toInt() - 1]
+            AppLog.i("Player", "skip $id back ${skip.steps} to ${player.getMediaItemAt(target).mediaId} (source: $kind after previous, $reason)")
+            skippingBack = true
+            player.seekTo(target, 0)
+        } else {
+            val why = if (reachedByPrevious) "after previous, nothing playable before it" else "forward"
+            AppLog.i("Player", "skip $id to next (source: $kind, $why, $reason)")
+            player.seekToNextMediaItem()
+        }
         player.prepare()
     }
 
@@ -490,14 +598,19 @@ class PlaybackService : MediaSessionService() {
         override fun onPlayerError(error: androidx.media3.common.PlaybackException) = onError(error)
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (replacingTrimmed && mediaItem?.uid == currentUid) {
+                AppLog.d("Trim", "current item re-clipped (${mediaItem?.mediaId}): not a track change")
+                return
+            }
             if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) freshQueue = false
+            reachedByPrevious = skippingBack || (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK && currentUid != null && uidAfterCurrent() == currentUid)
+            skippingBack = false
+            if (reachedByPrevious) AppLog.d("Player", "${mediaItem?.mediaId} reached by previous: a failure skips backwards")
             currentUid = mediaItem?.uid
             // The skip notice stays for the track we skipped to, until the next change.
             if (skippingUnplayable) skippingUnplayable = false else container.unplayable.reportSkip(null)
             mediaItem?.let { item ->
-                if (item.isTrimmed) {
-                    AppLog.i("Trim", "trim applied track=${item.mediaId} start=${item.trimStartMs}ms end=${item.trimEndMs?.let { "${it}ms" } ?: "-"}")
-                }
+                if (item.isTrimmed) AppLog.i("Trim", "trim applied track=${item.mediaId} ${item.trimLabel}")
                 container.scope.launch(Dispatchers.IO) { container.history.record(item.toTrack()) }
             }
             capHistory()
@@ -508,7 +621,7 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
-            if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
+            if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED && !replacingTrimmed) {
                 onQueueChanged()
                 maybeAutoplay()
             }

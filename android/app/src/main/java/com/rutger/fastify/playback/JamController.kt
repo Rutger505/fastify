@@ -5,10 +5,12 @@ import com.rutger.fastify.core.JamInfo
 import com.rutger.fastify.core.JamJoinOutcome
 import com.rutger.fastify.core.JamJoinType
 import com.rutger.fastify.core.JamPreview
+import com.rutger.fastify.core.LogUploadReason
 import com.rutger.fastify.core.NearbyJam
 import com.rutger.fastify.core.RemoteCommand
 import com.rutger.fastify.core.UserProfile
 import com.rutger.fastify.diag.AppLog
+import com.rutger.fastify.diag.LogUpload
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
@@ -145,6 +147,7 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
                     .onFailure { e ->
                         if (e is CancellationException) throw e
                         AppLog.w(TAG, "watch failed", e, repeated = true)
+                        if (failures == 0) LogUpload.trigger(LogUploadReason.JAM)
                         delay(2_000L shl failures.coerceAtMost(4))
                         failures++
                     }
@@ -230,6 +233,7 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
             }.onFailure { e ->
                 if (e is CancellationException) throw e
                 AppLog.w(TAG, "join nearby Jam failed", e)
+                LogUpload.trigger(LogUploadReason.JAM)
                 _state.value = _state.value.copy(busy = false, error = "join Jam: ${describe(e)}")
             }
         }
@@ -337,6 +341,7 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
             runCatching { core().jamCommand(id, cmd) }.onFailure { e ->
                 if (e is CancellationException) throw e
                 AppLog.w(TAG, "command $cmd failed", e)
+                LogUpload.trigger(LogUploadReason.JAM)
                 _notices.tryEmit("Jam: ${describe(e)}")
             }
         }
@@ -386,6 +391,7 @@ class JamController(private val scope: CoroutineScope, private val core: () -> F
             }.onFailure { e ->
                 if (e is CancellationException) throw e
                 AppLog.w(TAG, "$label failed", e, repeated = quiet)
+                if (!quiet) LogUpload.trigger(LogUploadReason.JAM)
                 _state.value = _state.value.copy(busy = false, loaded = true, error = if (quiet && !_sheet.value) null else "$label: ${describe(e)}")
             }
         }

@@ -14,12 +14,14 @@ mod error;
 mod keystore;
 mod jam;
 mod library;
+mod logupload;
 mod lyrics;
 mod normalisation;
 mod pathfinder;
 pub mod playback;
 mod reconnect;
 mod shazam;
+mod sigv4;
 mod stream;
 
 use std::collections::HashMap;
@@ -854,6 +856,13 @@ impl FastifyCore {
             .await
     }
 
+    /// Artist headers (name, portrait) by id, one batched lookup, in the given order. Ids
+    /// without metadata are left out.
+    pub async fn artists(self: Arc<Self>, ids: Vec<String>) -> Result<Vec<ArtistInfo>, CoreError> {
+        self.with_session(|s| async move { catalog::artists(&s, &ids).await })
+            .await
+    }
+
     /// Follow an artist (collection2 set "artist"; also what [Self::new_releases] reads).
     pub async fn follow_artist(self: Arc<Self>, artist_id: String) -> Result<(), CoreError> {
         self.with_session(move |s| async move { edit::set_followed(&s, &artist_id, true).await })
@@ -865,6 +874,11 @@ impl FastifyCore {
             .await
     }
 
+    /// Save or unsave an album in the library (what [Self::saved_albums] lists).
+    pub async fn set_album_saved(self: Arc<Self>, album_id: String, saved: bool) -> Result<(), CoreError> {
+        self.with_session(move |s| async move { edit::set_album_saved(&s, &album_id, saved).await })
+            .await
+    }
     /// Audio cache usage and limit. Also refreshes the usage record.
     pub fn audio_cache_stats(&self) -> AudioCacheStats {
         let usage = audio_cache::scan(&self.audio_dir);
@@ -934,7 +948,9 @@ impl FastifyCore {
     /// Open a decrypted, seekable Ogg stream for a track. Blocking: call from a worker thread
     /// (ExoPlayer's loader thread). Cache hits need no session at all.
     pub fn open_track(&self, track_id: String) -> Result<Arc<TrackStream>, CoreError> {
+        let started = std::time::Instant::now();
         if let Some(stream) = self.open_cached(&track_id)? {
+            log::debug!("{track_id}: open from cache in {} ms", started.elapsed().as_millis());
             return Ok(Arc::new(stream));
         }
         let handle = self.rt.handle().clone();
@@ -944,8 +960,15 @@ impl FastifyCore {
             let file = AudioFile::open(&session, entry.file_id(), entry.bytes_per_second())
                 .await
                 .map_err(CoreError::from)?;
-            TrackStream::new(file, entry.key(), false)
+            // librespot may find it in its cache although open_cached missed (key not stored yet).
+            let cached = file.is_cached();
+            TrackStream::new(&track_id, file, entry.key(), entry.bytes_per_second(), cached)
         })?;
+        log::debug!(
+            "{track_id}: open {} in {} ms",
+            if stream.is_cached() { "from cache (librespot)" } else { "streaming, cache miss" },
+            started.elapsed().as_millis()
+        );
         Ok(Arc::new(stream))
     }
 
@@ -1060,7 +1083,7 @@ impl FastifyCore {
             log::debug!("{track_id}: key known, audio file not cached");
             return Ok(None);
         };
-        TrackStream::new(AudioFile::Cached(file), entry.key(), true).map(Some)
+        TrackStream::new(track_id, AudioFile::Cached(file), entry.key(), entry.bytes_per_second(), true).map(Some)
     }
 
     fn stats(&self, usage: audio_cache::Usage) -> AudioCacheStats {

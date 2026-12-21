@@ -8,6 +8,7 @@ exclude = ["vendor"]
 # cache limit changes at runtime. Re-check each when upgrading librespot.
 [patch.crates-io]
 librespot-core = { path = "vendor/librespot-core" }
+librespot-audio = { path = "vendor/librespot-audio" }
 
 [profile.release]
 opt-level = 3

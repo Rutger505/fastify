@@ -22,6 +22,7 @@ use librespot_core::cache::Cache;
 use serde::{Deserialize, Serialize};
 
 use crate::keystore::KeyStore;
+use crate::playback::store::write_json;
 
 /// LRU never takes the cache further below its limit than about one file, so a cache this far
 /// under the limit that lost files was cleared by someone else (Android, a crash mid-clear).
@@ -97,12 +98,7 @@ impl Record {
     }
 
     pub fn save(&self, u: Usage) {
-        let tmp = self.0.with_extension("tmp");
-        let res = serde_json::to_vec(&u)
-            .map_err(io::Error::other)
-            .and_then(|data| fs::write(&tmp, data))
-            .and_then(|_| fs::rename(&tmp, &self.0));
-        if let Err(e) = res {
+        if let Err(e) = write_json(&self.0, &u) {
             log::warn!("audio cache: could not save usage record {:?}: {e}", self.0);
         }
     }
