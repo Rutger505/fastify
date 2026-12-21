@@ -16,6 +16,7 @@ class FastifyApp : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         com.rutger.fastify.diag.AppLog.init(this)
+        com.rutger.fastify.diag.LogUpload.init(this) { container.http }
         container = AppContainer(this)
         container.warmUp()
         container.updater.start()

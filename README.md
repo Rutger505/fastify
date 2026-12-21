@@ -267,7 +267,7 @@ All-Time Top Songs, Discover Weekly, Release Radar, Daily Mixes; found by search
 
 ## Logging
 
-`diag/AppLog.kt` (Kotlin) and `applog.rs` (core, forwarded into the same file). Share logs (Home → Settings → Diagnostics) sends every retained file, oldest first, plus logcat, under a header: version + versionCode + git hash, device, Android version, debug logging on/off, time range of the files.
+`diag/AppLog.kt` (Kotlin) and `applog.rs` (core, forwarded into the same file). Share logs (Home → Settings → Diagnostics) sends every retained file, oldest first, plus logcat, under a header: version + versionCode + git hash, device, Android version, debug logging on/off, time range of the files. Automatic upload to S3: see Log upload.
 
 - **Debug logging** (Diagnostics switch, on by default; `AppLog.debug`, core `set_log_debug`): DEBUG lines of the app, our core and librespot also go to the file, so a shared log explains a bug afterwards without turning anything on first. Off: DEBUG is logcat only (librespot's not even there). Third-party crates (hyper, h2, rustls, tokio) stay at INFO either way. Never tokens, credentials or private URLs, also not at DEBUG; HTTP errors carry status + max 200 chars of body (`applog::body_snippet`).
 
@@ -279,6 +279,20 @@ open time, trim start, warm ranges, non-zero read offsets, background download f
 - Stack traces: once per kind per process, later ones one line.
 - No silent drops: every code path that ignores a Connect request or event logs why.
 - Files: `filesDir/logs/app-<start>.log`, new one per day or at 1 MB; kept max 7 days and 16 MB in total (a few days of debug logging), oldest deleted first (small files: that only loses a small chunk). Bigger files (old layout) are cut to their last 1 MB.
+
+## Log upload
+
+Logs of a bug reach S3 without Rutger sending files. Core `logupload.rs` (body, object key, limits, S3 error text) + `sigv4.rs`, app `diag/LogUpload.kt` (triggers, state, PUT); ported from workstation-connect-android's `LogUpload.kt`.
+
+- **Where**: SigV4-signed PUT (header auth, signed payload, `us-east-1`) to the private SeaweedFS bucket `wsconnect-logs` on `https://cdn.rutgerpronk.com`, shared with workstation-connect, prefix `fastify/`. Write-only key.
+- **Path**: `fastify/<Build.MODEL>/<YYYY-MM-DD>/<HHMMSS>-<reasons>.log` (UTC; model sanitised to `[A-Za-z0-9._-]`; several reasons joined by `_` in a fixed order, e.g. `crash_playback`).
+- **Content**: header (app version + versionCode + git hash + build type, device, Android version, debug logging on/off, time zone, reasons, UTC time, whether the log starts at the last upload), Diagnostics results on a manual upload, then only the AppLog lines after the marker (file name + byte offset where the last successful upload ended). No marker or its file pruned → from the oldest kept line. Newest ~1 MB at most; a line still being written waits for the next upload.
+- **Triggers**: `crash` (uncaught exception: flag in prefs, AppLog writes the trace, uploaded on the next start), `playback` (ExoPlayer error other than an unavailable track), `connect` (Connect watch/receiver failing, first failure of a run; failed command or transfer), `jam` (Jam watch failing, first failure; failed join/command/action), `manual` (Diagnostics → **Upload logs**, next to Share logs; toast with the object key or the error).
+- **Limits** (automatic only; manual has none): triggers within 5 s become one upload, then min 5 min between attempts (crash excepted), max 12 attempts per rolling 24 h; still limited when the timer fires → it waits again. Nothing new since the marker → skipped (DEBUG). Pending reasons survive a restart (prefs `log_upload`).
+- **Failure**: marker and pending reasons stay; a WorkManager job retries once there's network (backoff from 1 min, 6 attempts), the next trigger also does. Uploads run on one background thread, never on the UI thread.
+- **Logging** (tag `LogUpload`): start + success INFO, debounce/skip DEBUG, failure WARN with HTTP status + S3 `<Code>: <Message>` (never the full error body). Never the key or the `Authorization` header.
+- **Key at build time**, never in git (public repo): `android/app/build.gradle.kts` reads `~/.config/fastify-logs/env` (`FASTIFY_LOGS_ACCESS_KEY=…`, `FASTIFY_LOGS_SECRET_KEY=…`, optional `FASTIFY_LOGS_BUCKET=…`; `FASTIFY_LOGS_ENV` overrides the path), else workstation-connect's `~/.config/wsconnect-logs/env` (`WSCONNECT_LOGS_ACCESS_KEY`/`_SECRET_KEY`) into `BuildConfig.LOGS_*`. The build prints only `log upload key found (<file>)` or `MISSING`. No key → upload off: one INFO line at start, no Upload logs button. The key does end up in the APK: write-only, so worst case is junk uploads.
+- **Fetch** (MinIO client with an alias for the CDN's S3, `rcdn` on Rocky's VM): `mcli ls --recursive rcdn/wsconnect-logs/fastify/`, `mcli cp rcdn/wsconnect-logs/fastify/<model>/<date>/<file>.log .` (or `mcli cat`).
 
 ## Build
 

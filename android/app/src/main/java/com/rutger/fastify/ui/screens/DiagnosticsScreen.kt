@@ -1,5 +1,6 @@
 package com.rutger.fastify.ui.screens
 
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -39,8 +40,10 @@ import com.rutger.fastify.container
 import com.rutger.fastify.diag.AppLog
 import com.rutger.fastify.diag.Diagnostics
 import com.rutger.fastify.diag.LogShare
+import com.rutger.fastify.diag.LogUpload
 import com.rutger.fastify.diag.ProbeResult
 import com.rutger.fastify.ui.theme.Green
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
@@ -50,6 +53,8 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val results = remember { mutableStateListOf<ProbeResult>() }
     var running by remember { mutableStateOf(false) }
+    var uploading by remember { mutableStateOf(false) }
+    fun report() = results.joinToString("\n") { "${if (it.ok) "OK  " else "FAIL"} ${it.name} (${it.ms} ms): ${it.detail}" }
 
     fun run() {
         if (running) return
@@ -72,11 +77,22 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
             if (running) CircularProgressIndicator(Modifier.padding(16.dp))
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = {
+            Button(onClick = { scope.launch { LogShare.share(context, report()) } }) { Text("Share logs") }
+            if (LogUpload.enabled) OutlinedButton(onClick = {
+                uploading = true
                 scope.launch {
-                    LogShare.share(context, results.joinToString("\n") { "${if (it.ok) "OK  " else "FAIL"} ${it.name} (${it.ms} ms): ${it.detail}" })
+                    val text = try {
+                        "Uploaded " + LogUpload.uploadNow(report())
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        "Upload failed: ${e.javaClass.simpleName}: ${e.message}"
+                    } finally {
+                        uploading = false
+                    }
+                    Toast.makeText(context, text, Toast.LENGTH_LONG).show()
                 }
-            }) { Text("Share logs") }
+            }, enabled = !uploading) { Text("Upload logs") }
             OutlinedButton(onClick = ::run, enabled = !running) { Text("Run again") }
         }
         DebugLoggingRow()

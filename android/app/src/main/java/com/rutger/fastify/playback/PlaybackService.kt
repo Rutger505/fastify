@@ -4,6 +4,7 @@ import androidx.media3.exoplayer.source.ShuffleOrder
 import com.rutger.fastify.core.ErrorAction
 import com.rutger.fastify.core.ErrorSkip
 import com.rutger.fastify.core.LiveTrimAction
+import com.rutger.fastify.core.LogUploadReason
 import com.rutger.fastify.core.Origin
 import com.rutger.fastify.core.PlaybackErrorKind
 import com.rutger.fastify.core.Repeat
@@ -37,6 +38,7 @@ import com.rutger.fastify.container
 import com.rutger.fastify.data.Unplayable
 import com.rutger.fastify.data.toTrack
 import com.rutger.fastify.diag.AppLog
+import com.rutger.fastify.diag.LogUpload
 import com.rutger.fastify.ui.MainActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -548,6 +550,7 @@ class PlaybackService : MediaSessionService() {
         val item = player.currentMediaItem
         if (item == null) {
             AppLog.e("Player", "playback error ${error.errorCodeName} without a current item", error)
+            LogUpload.trigger(LogUploadReason.PLAYBACK)
             return
         }
         val id = item.mediaId
@@ -558,6 +561,7 @@ class PlaybackService : MediaSessionService() {
             unavailableRun++
         } else {
             AppLog.e("Player", "playback error ${error.errorCodeName} on $id", error)
+            LogUpload.trigger(LogUploadReason.PLAYBACK)
         }
         val decision = playbackError(if (unplayable != null) PlaybackErrorKind.UNAVAILABLE else PlaybackErrorKind.TRANSIENT, transientErrors)
         transientErrors = decision.transientInRow
