@@ -746,7 +746,7 @@ pub async fn command(session: &Session, session_id: &str, cmd: &RemoteCommand) -
         return Err(CoreError::other("volume is not a Jam command"));
     }
     let device = device(session)?;
-    let mut body = command_json(cmd);
+    let mut body = command_json(cmd)?;
     body["command"]["logging_params"]["device_identifier"] = json!(device);
     request(session, Method::POST, &format!("/social-connect/v2/sessions/{id}/commands/from/{device}"), Some(body)).await?;
     Ok(())
@@ -1081,7 +1081,7 @@ mod tests {
 
     #[test]
     fn guest_command_names_the_device() {
-        let mut body = command_json(&RemoteCommand::SkipNext);
+        let mut body = command_json(&RemoteCommand::SkipNext).unwrap();
         body["command"]["logging_params"]["device_identifier"] = json!("d");
         assert_eq!(body["command"]["endpoint"], "skip_next");
         assert_eq!(body["command"]["logging_params"]["device_identifier"], "d");

@@ -10,6 +10,7 @@ use librespot_metadata::audio::AudioFileFormat;
 use serde::{Deserialize, Serialize};
 
 use crate::CoreError;
+use crate::playback::store::write_json;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct KeyEntry {
@@ -87,9 +88,7 @@ impl KeyStore {
         let path = self
             .path(track_id)
             .ok_or_else(|| CoreError::other("bad track id"))?;
-        let tmp = path.with_extension("tmp");
-        fs::write(&tmp, serde_json::to_vec(entry).map_err(CoreError::other)?)?;
-        fs::rename(tmp, path)?;
+        write_json(&path, entry)?;
         Ok(())
     }
 
@@ -133,5 +132,29 @@ fn getrandom_fill(buf: &mut [u8]) {
         );
         let v = h.finish().to_le_bytes();
         chunk.copy_from_slice(&v[..chunk.len()]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_puts_of_one_track_all_succeed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = KeyStore::open(dir.path().to_owned()).unwrap();
+        let entry = KeyEntry::new(FileId([7; 20]), AudioKey([9; 16]), AudioFileFormat::OGG_VORBIS_320);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..200 {
+                        store.put("4uLU6hMCjMI75M1A2tKUQC", &entry).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(store.get("4uLU6hMCjMI75M1A2tKUQC").unwrap().key().0, [9; 16]);
+        let leftovers: Vec<_> = fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(leftovers, ["4uLU6hMCjMI75M1A2tKUQC.json"]);
     }
 }

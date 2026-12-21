@@ -10,6 +10,7 @@ import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import com.rutger.fastify.core.CoreException
 import com.rutger.fastify.core.TrackStream
+import com.rutger.fastify.diag.AppLog
 import java.io.IOException
 
 /** Serves decrypted Ogg Vorbis bytes from the Rust core (disk cache first, CDN otherwise). */
@@ -32,13 +33,14 @@ class SpotifyDataSource(private val pool: StreamPool) : BaseDataSource(/* isNetw
             // FileNotFoundException: ExoPlayer fails it once instead of retrying.
             throw e
         } catch (e: CoreException) {
-            com.rutger.fastify.diag.AppLog.e("Stream", "open $trackId failed", e, repeated = true)
+            AppLog.e("Stream", "open $trackId failed", e, repeated = true)
             throw IOException("Can't open track $trackId: ${e.message}", e)
         }
         val length = s.length().toLong()
         if (dataSpec.position > length) {
             throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
         }
+        if (dataSpec.position > 0) AppLog.d("Stream", "$trackId: read from byte ${dataSpec.position}/$length", repeated = true)
         uri = dataSpec.uri
         stream = s
         position = dataSpec.position

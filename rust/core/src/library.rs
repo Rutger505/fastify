@@ -80,7 +80,7 @@ pub struct AlbumInfo {
 /// A playlist or album the user played, on any device (recently-played service).
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct PlayedContext {
-    /// "playlist" or "album".
+    /// "playlist", "album", "artist" or "liked".
     pub kind: String,
     pub id: String,
     /// Unix time in ms.
@@ -583,8 +583,8 @@ pub async fn saved_albums(session: &Session) -> Result<Vec<AlbumInfo>, CoreError
 /// Contexts the recently-played service returns (its maximum).
 const RECENTLY_PLAYED_LIMIT: u32 = 50;
 
-/// Playlists and albums played on any device, most recent first. The service also lists
-/// artists, Liked Songs etc.; those are left out.
+/// Playlists, albums, artists and Liked Songs played on any device, most recent first. Other
+/// contexts the service lists (shows, stations, …) are left out.
 pub async fn recently_played(session: &Session) -> Result<Vec<PlayedContext>, CoreError> {
     let path = format!(
         "/recently-played/v3/user/{}/recently-played?format=json&offset=0&limit={RECENTLY_PLAYED_LIMIT}&filter=default",
@@ -595,7 +595,7 @@ pub async fn recently_played(session: &Session) -> Result<Vec<PlayedContext>, Co
         .request(&Method::GET, &path, None, None)
         .await?;
     let out = parse_recently_played(&body)?;
-    log::debug!("recently played: {} playlists/albums/liked", out.len());
+    log::debug!("recently played: {} playlists/albums/artists/liked", out.len());
     Ok(out)
 }
 
@@ -614,7 +614,7 @@ fn parse_recently_played(json: &[u8]) -> Result<Vec<PlayedContext>, CoreError> {
             if uri.ends_with(":collection") || uri == "spotify:collection:tracks" {
                 return Some(PlayedContext { kind: "liked".into(), id: "liked".into(), last_played_ms: at });
             }
-            ["playlist", "album"].into_iter().find_map(|kind| {
+            ["playlist", "album", "artist"].into_iter().find_map(|kind| {
                 Some(PlayedContext {
                     kind: kind.to_owned(),
                     id: id_from_uri(uri, kind)?.to_owned(),
@@ -926,18 +926,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recently_played_keeps_playlists_albums_and_liked() {
+    fn recently_played_keeps_playlists_albums_artists_and_liked() {
         let json = br#"{"playContexts":[
             {"uri":"spotify:playlist:339HFTHUHKv68zKtBfNnP9","lastPlayedTime":1793702343079,"lastPlayedTrackUri":"spotify:track:5guPyFIoUaIe5425GG2L2I"},
             {"uri":"spotify:artist:165ZgPlLkK7bf5bDoFc6Sb","lastPlayedTime":1793304153020},
             {"uri":"spotify:user:x:collection","lastPlayedTime":1793304153000},
-            {"uri":"spotify:album:6WUKgzA0gZMNkA6QzLvk0S","lastPlayedTime":1793340367070}
+            {"uri":"spotify:album:6WUKgzA0gZMNkA6QzLvk0S","lastPlayedTime":1793340367070},
+            {"uri":"spotify:show:2MAi0BvDc6GTFvKFPXnkCL","lastPlayedTime":1793300000000}
         ]}"#;
         let got = parse_recently_played(json).unwrap();
-        assert_eq!(got.len(), 3);
+        assert_eq!(got.len(), 4);
         assert_eq!(got[0], PlayedContext { kind: "playlist".into(), id: "339HFTHUHKv68zKtBfNnP9".into(), last_played_ms: 1793702343079 });
-        assert_eq!(got[1], PlayedContext { kind: "liked".into(), id: "liked".into(), last_played_ms: 1793304153000 });
-        assert_eq!(got[2].kind, "album");
+        assert_eq!(got[1], PlayedContext { kind: "artist".into(), id: "165ZgPlLkK7bf5bDoFc6Sb".into(), last_played_ms: 1793304153020 });
+        assert_eq!(got[2], PlayedContext { kind: "liked".into(), id: "liked".into(), last_played_ms: 1793304153000 });
+        assert_eq!(got[3].kind, "album");
         assert!(parse_recently_played(b"{}").is_err());
     }
 
