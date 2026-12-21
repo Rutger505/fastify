@@ -2,12 +2,14 @@ package com.rutger.fastify.playback
 
 import androidx.media3.common.Player
 import com.rutger.fastify.core.FastifyCore
+import com.rutger.fastify.core.LogUploadReason
 import com.rutger.fastify.core.RemoteCommand
 import com.rutger.fastify.core.RemoteState
 import com.rutger.fastify.core.RemoteTrack
 import com.rutger.fastify.data.Track
 import com.rutger.fastify.data.toTrack
 import com.rutger.fastify.diag.AppLog
+import com.rutger.fastify.diag.LogUpload
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -116,6 +118,7 @@ class ConnectRemote(private val core: () -> FastifyCore, private val local: () -
                     .onFailure { e ->
                         if (e is CancellationException) throw e
                         AppLog.w(TAG, "watch failed", e, repeated = true)
+                        if (failures == 0) LogUpload.trigger(LogUploadReason.CONNECT)
                         delay(2_000L shl failures.coerceAtMost(4))
                         failures++
                     }
@@ -272,6 +275,7 @@ class ConnectRemote(private val core: () -> FastifyCore, private val local: () -
                 .onSuccess { if (error != null) { error = null; render() } }
                 .onFailure { e ->
                     AppLog.w(TAG, "command ${cmd.javaClass.simpleName} failed", e)
+                    LogUpload.trigger(LogUploadReason.CONNECT)
                     error = "Connect ${cmd.javaClass.simpleName}: ${e.message}"
                     render()
                 }
@@ -417,6 +421,7 @@ class ConnectRemote(private val core: () -> FastifyCore, private val local: () -
                 }
                 .onFailure { e ->
                     AppLog.w(TAG, "transfer ${from ?: "phone"} -> ${to ?: "phone"} failed", e)
+                    LogUpload.trigger(LogUploadReason.CONNECT)
                     endSwitch()
                     error = "Connect transfer: ${e.message}"
                     render()

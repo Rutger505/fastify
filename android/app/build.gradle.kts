@@ -23,6 +23,33 @@ val releaseVersion = providers.exec {
 val releaseUpdateUrl = "https://cdn.rutgerpronk.com/artifacts/fastify/"
 val debugUpdateUrl = providers.environmentVariable("FASTIFY_UPDATE_URL").orElse("")
 
+// Write-only S3 key for the log upload (diag/LogUpload.kt, README "Log upload"). Never in git (public repo): read at
+// build time from ~/.config/fastify-logs/env (FASTIFY_LOGS_ACCESS_KEY/_SECRET_KEY/_BUCKET; FASTIFY_LOGS_ENV overrides
+// the path), else workstation-connect's ~/.config/wsconnect-logs/env (WSCONNECT_LOGS_*, same bucket). Missing key =
+// upload off. Never print the values.
+val home = System.getProperty("user.home")
+fun readEnv(path: String): Map<String, String> =
+    // fileContents: the configuration cache notices a changed or new env file.
+    providers.fileContents(layout.projectDirectory.file(path)).asText.orNull.orEmpty()
+        .lines()
+        .map { it.trim().removePrefix("export ").trim() }
+        .filter { !it.startsWith("#") && it.contains('=') }
+        .associate { it.substringBefore('=').trim() to it.substringAfter('=').trim().removeSurrounding("\"").removeSurrounding("'") }
+val logsSources = listOf(
+    providers.environmentVariable("FASTIFY_LOGS_ENV").orElse("$home/.config/fastify-logs/env").get() to "FASTIFY_LOGS_",
+    "$home/.config/wsconnect-logs/env" to "WSCONNECT_LOGS_",
+)
+data class LogsKey(val path: String, val access: String, val secret: String, val bucket: String)
+val logsKey = logsSources.firstNotNullOfOrNull { (path, prefix) ->
+    val env = readEnv(path)
+    val access = env["${prefix}ACCESS_KEY"].orEmpty()
+    val secret = env["${prefix}SECRET_KEY"].orEmpty()
+    if (access.isEmpty() || secret.isEmpty()) null
+    else LogsKey(path, access, secret, env["${prefix}BUCKET"]?.takeIf { it.isNotEmpty() } ?: "wsconnect-logs")
+}
+fun javaString(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+logger.lifecycle("fastify: log upload key " + (logsKey?.let { "found (${it.path})" } ?: "MISSING, upload off (${logsSources.joinToString { it.first }})"))
+
 android {
     namespace = "com.rutger.fastify"
     compileSdk = 37
@@ -36,6 +63,9 @@ android {
         // stays in the name so scripts/publish refuses uncommitted builds.
         versionName = "v${releaseVersion.get()}" + (if (gitDescribe.get().endsWith("-dirty")) "-dirty" else "")
         buildConfigField("String", "GIT_HASH", "\"${gitDescribe.get()}\"")
+        buildConfigField("String", "LOGS_ACCESS_KEY", javaString(logsKey?.access.orEmpty()))
+        buildConfigField("String", "LOGS_SECRET_KEY", javaString(logsKey?.secret.orEmpty()))
+        buildConfigField("String", "LOGS_BUCKET", javaString(logsKey?.bucket ?: "wsconnect-logs"))
         ndk { abiFilters += (providers.environmentVariable("FASTIFY_ABIS").orNull ?: "arm64-v8a").split(" ") }
     }
 

@@ -18,6 +18,7 @@ import com.rutger.fastify.core.ConnectRequest
 import com.rutger.fastify.core.FastifyCore
 import com.rutger.fastify.core.IncomingRequest
 import com.rutger.fastify.core.LocalPlayer
+import com.rutger.fastify.core.LogUploadReason
 import com.rutger.fastify.core.Origin
 import com.rutger.fastify.core.RemoteTrack
 import com.rutger.fastify.core.TrackInfo
@@ -28,6 +29,7 @@ import com.rutger.fastify.core.skipTarget
 import com.rutger.fastify.core.startIndex
 import com.rutger.fastify.data.toTrack
 import com.rutger.fastify.diag.AppLog
+import com.rutger.fastify.diag.LogUpload
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -99,14 +101,18 @@ class ConnectTarget(
         }
         publishNow()
         scope.launch {
+            var failing = false
             while (isActive) {
                 try {
                     handle(withContext(Dispatchers.IO) { receiver.nextRequest() })
+                    failing = false
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     // The core retries failed polls itself: this is the core not starting.
                     AppLog.w(TAG, "requests", e, repeated = true)
+                    if (!failing) LogUpload.trigger(LogUploadReason.CONNECT)
+                    failing = true
                     delay(REQUESTS_RETRY_MS)
                 }
             }
