@@ -1478,6 +1478,41 @@ async fn load_from_play(
     }, stubs))
 }
 
+/// A transfer from a Fastify core client carries only its published window (current + MAX_NEXT
+/// next, queued ones included) as a complete-looking page, so a page that fills the window may be
+/// a cut-off context. Only kinds whose full track list can be resolved by uri qualify.
+fn may_be_window(inline: &[String], queued: usize, uri: &str) -> bool {
+    let resolvable = ["playlist", "album", "artist"].iter().any(|k| library::id_from_uri(uri, k).is_some())
+        || uri.ends_with(":collection")
+        || uri == "spotify:collection:tracks";
+    resolvable && inline.len() + queued >= MAX_NEXT
+}
+
+/// Full context by uri, falling back to the inline tracks when resolving fails or the current
+/// track isn't in it. A shuffled sender's page is in its shuffle order; the receiver reshuffles.
+async fn resolve_full_context(session: &Session, uri: &str, inline: Vec<String>, start_id: Option<&str>) -> Vec<String> {
+    match library::context_track_ids(session, uri).await {
+        Ok(full) => pick_full_context(uri, inline, full, start_id),
+        Err(e) => {
+            log::warn!("transfer: resolving {uri} failed, keeping {} inline track(s): {e}", inline.len());
+            inline
+        }
+    }
+}
+
+fn pick_full_context(uri: &str, inline: Vec<String>, full: Vec<String>, start_id: Option<&str>) -> Vec<String> {
+    if full.len() <= inline.len() {
+        log::debug!("transfer: {uri} resolves to {} track(s), inline page ({}) was complete", full.len(), inline.len());
+        return inline;
+    }
+    if start_id.is_some_and(|id| !full.iter().any(|f| f == id)) {
+        log::warn!("transfer: current track not in resolved {uri} ({} tracks), keeping {} inline", full.len(), inline.len());
+        return inline;
+    }
+    log::info!("transfer: inline page of {} track(s) was a window, resolved {uri} to {}", inline.len(), full.len());
+    full
+}
+
 async fn load_from_transfer(
     session: &Session,
     t: TransferState,
@@ -1490,7 +1525,10 @@ async fn load_from_transfer(
         "transfer: context {:?}, track {:?}, {} queued, paused {}",
         ctx.uri, start_id, t.queue.tracks.len(), t.playback.is_paused()
     );
-    let ids = context_ids(session, &ctx).await;
+    let mut ids = context_ids(session, &ctx).await;
+    if let Some(uri) = context_uri_of(&ctx).filter(|u| may_be_window(&ids, t.queue.tracks.len(), u)) {
+        ids = resolve_full_context(session, &uri, ids, start_id.as_deref()).await;
+    }
     let (tracks, start_index, stubs) = hydrate_with_start(session, ids, start_id).await?;
     let queued_ids: Vec<String> = t
         .queue
@@ -1780,6 +1818,32 @@ mod tests {
     use super::*;
 
     const ME: &str = "me-id";
+
+    fn ids(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("t{i}")).collect()
+    }
+
+    #[test]
+    fn transfer_page_filling_the_window_may_be_cut_off() {
+        let pl = "spotify:playlist:abc";
+        assert!(may_be_window(&ids(80), 1, pl));
+        assert!(may_be_window(&ids(79), 1, pl));
+        assert!(!may_be_window(&ids(40), 1, pl));
+        assert!(may_be_window(&ids(80), 0, "spotify:user:u:collection"));
+        assert!(may_be_window(&ids(80), 0, "spotify:album:x"));
+        assert!(!may_be_window(&ids(80), 0, "spotify:station:playlist:abc"));
+        assert!(!may_be_window(&ids(80), 0, "spotify:track:abc"));
+    }
+
+    #[test]
+    fn full_context_replaces_window_only_when_it_has_the_current_track() {
+        let uri = "spotify:playlist:abc";
+        let inline: Vec<String> = ids(890)[500..580].to_vec();
+        assert_eq!(pick_full_context(uri, inline.clone(), ids(890), Some("t500")).len(), 890);
+        assert_eq!(pick_full_context(uri, inline.clone(), ids(890), None).len(), 890);
+        assert_eq!(pick_full_context(uri, inline.clone(), ids(890), Some("gone")), inline);
+        assert_eq!(pick_full_context(uri, inline.clone(), ids(80), Some("t500")), inline);
+    }
 
     fn hub_playing(phone_app: &str) -> Hub {
         let hub = Hub::new();
