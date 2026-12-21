@@ -61,6 +61,7 @@ import androidx.compose.material3.SheetState
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -281,8 +282,8 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
                             1 -> MenuItem(Icons.Default.Person, "Go to artist") { close { nav.openArtist(track.artistRefs[0].id) } }
                             else -> MenuItem(Icons.Default.Person, "Go to artists") { page = MenuPage.Artists }
                         }
-                        // trims is read so the item follows the store; get() normalizes the key.
-                        val trim = remember(trims, track.id) { c.trims.get(track.id) }
+                        // trims is read so the item follows the store; saved() normalizes the key.
+                        val trim = remember(trims, track.id) { c.trims.saved(track.id) }
                         MenuItem(Icons.Default.ContentCut, if (trim == null) "Trim…" else "Edit trim",
                             detail = trim?.let { "Trimmed ${formatTime(it.startMs)}–${formatTime(it.endMs ?: track.durationMs)}" }) {
                             page = MenuPage.Trim
@@ -290,7 +291,7 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
                     }
 
                     MenuPage.Trim -> {
-                        val trim = remember(trims, track.id) { c.trims.get(track.id) }
+                        val trim = remember(trims, track.id) { c.trims.saved(track.id) }
                         TrimPage(track, trim, c.trims, onDone = { page = MenuPage.Main })
                     }
 
@@ -396,7 +397,9 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
 
 /**
  * Trim editor: picks the part of [track] that plays locally. Min length [TrimStore.MIN_LENGTH_MS]
- * is enforced while dragging; an end at the track's end is stored as "no end".
+ * is enforced while dragging; an end at the track's end is stored as "no end". Releasing the
+ * slider or a ±1s tap previews the trim on the track if it's in the player
+ * ([TrimStore.preview]); leaving without Save drops it.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -419,6 +422,10 @@ private fun TrimPage(track: Track, current: Trim?, store: TrimStore, onDone: () 
     var start by remember(track.id) { mutableLongStateOf((current?.startMs ?: 0L).coerceIn(0L, duration - min)) }
     var end by remember(track.id) { mutableLongStateOf((current?.endMs ?: duration).coerceIn(start + min, duration)) }
     var error by remember { mutableStateOf<String?>(null) }
+    DisposableEffect(track.id) { onDispose { store.endPreview(track.id) } }
+
+    fun endOrNull() = if (end >= duration) null else end
+    fun preview() { store.preview(track.id, start, endOrNull()) }
 
     // Slider snaps to whole seconds (the labels show m:ss); the track's very end stays reachable.
     fun snap(v: Float): Long = if (v >= duration - 500) duration else (v / 1000f).roundToLong() * 1000
@@ -433,15 +440,16 @@ private fun TrimPage(track: Track, current: Trim?, store: TrimStore, onDone: () 
                 if (r.start != start.toFloat()) moveStart(snap(r.start))
                 if (r.endInclusive != end.toFloat()) moveEnd(snap(r.endInclusive))
             },
+            onValueChangeFinished = { preview() },
             valueRange = 0f..duration.toFloat(),
         )
         TrimTimeRow("Start", start, minusEnabled = start > 0, plusEnabled = start < end - min,
-            onMinus = { moveStart(start - 1000) }, onPlus = { moveStart(start + 1000) })
+            onMinus = { moveStart(start - 1000); preview() }, onPlus = { moveStart(start + 1000); preview() })
         TrimTimeRow("End", end, minusEnabled = end > start + min, plusEnabled = end < duration,
-            onMinus = { moveEnd(end - 1000) }, onPlus = { moveEnd(end + 1000) })
+            onMinus = { moveEnd(end - 1000); preview() }, onPlus = { moveEnd(end + 1000); preview() })
         Text("Length ${formatTime(end - start)} of ${formatTime(duration)}", style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.padding(vertical = 4.dp))
-        Text("Applies to local playback. Takes effect the next time the track starts.",
+        Text("Applies to local playback. Playing or queued, it's heard right away; kept only after Save.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         error?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
@@ -451,7 +459,7 @@ private fun TrimPage(track: Track, current: Trim?, store: TrimStore, onDone: () 
             TextButton(onClick = { store.clear(track.id); onDone() }, enabled = current != null) { Text("Reset") }
             Spacer(Modifier.weight(1f))
             Button(onClick = {
-                val endMs = if (end >= duration) null else end
+                val endMs = endOrNull()
                 if (store.set(track.id, start, endMs)) onDone()
                 else error = "Trim rejected: start ${start}ms, end ${endMs?.let { "${it}ms" } ?: "track end"}: " +
                     "start must be >= 0 and the trim at least ${min / 1000} s long"

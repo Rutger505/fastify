@@ -41,9 +41,16 @@ desktop client id, the same way librespot does.
   stream, i.e. a known length from `SpotifyDataSource`). Player positions/durations are then
   relative to the clip (seekbar 0..clip length); Connect state, Connect seeks/transfers, the
   saved queue and lyrics use the full-track position (`toTrackPositionMs`/`toClipPositionMs`).
-  Read when the item is added to the player: changing a trim doesn't touch items already queued.
+  Applied live (`PlaybackService.applyTrimsLive`, follows `TrimStore.effective`): items of that
+  track already in the player (playing or queued) are replaced by a re-clipped copy at the same
+  index, uid and play order (shuffle order restored), so history, queue and Connect see no track
+  change. The playing one keeps its absolute track position (core `live_trim_action`): before the
+  new start → jump to the start, at/past the new end → next track; seekbar and Connect position
+  follow the new clip. INFO `trim applied live` per item (old -> new clip, what the playing one did).
   Edited via track menu → Trim (`TrimPage` in `ui/screens/Sheets.kt`): RangeSlider snapping to
-  whole seconds, ±1 s buttons, end at the track end stored as no end.
+  whole seconds, ±1 s buttons, end at the track end stored as no end. Releasing the slider or a
+  ±1 s tap previews the trim live (`TrimStore.preview`, not saved); Save keeps it, leaving the
+  page without saving drops it (playback goes back to the saved trim).
 - **Kotlin** (`android/`) owns the UI (Compose) and playback
   (Media3 ExoPlayer + MediaSessionService). ExoPlayer plays the decrypted Ogg Vorbis stream
   (320 kbps) that Rust hands it through `SpotifyDataSource`.
