@@ -6,6 +6,7 @@ import com.rutger.fastify.diag.NetworkLog
 import com.rutger.fastify.auth.AuthManager
 import com.rutger.fastify.core.FastifyCore
 import com.rutger.fastify.data.AudioCacheSettings
+import com.rutger.fastify.data.CacheDirs
 import com.rutger.fastify.data.ContextHistory
 import com.rutger.fastify.data.JamSettings
 import com.rutger.fastify.data.LibraryRepository
@@ -51,7 +52,7 @@ class AppContainer(val app: Application) {
         // Core lines (Connect, session) into the log file too, before the core's first line.
         com.rutger.fastify.core.setLogSink(com.rutger.fastify.diag.AppLog.CoreSink)
         com.rutger.fastify.core.setLogDebug(com.rutger.fastify.diag.AppLog.debug.value)
-        FastifyCore(app.filesDir.absolutePath, app.cacheDir.absolutePath, audioCache.limitBytes.toULong())
+        FastifyCore(app.filesDir.absolutePath, CacheDirs.audioRoot(app).absolutePath, audioCache.limitBytes.toULong())
             // The phone's own Spotify app shows up in Connect under the phone model.
             .also { it.connectSetPhoneApp(android.os.Build.MODEL) }
     }

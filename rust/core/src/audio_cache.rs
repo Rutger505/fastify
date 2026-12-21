@@ -1,12 +1,14 @@
-//! The one audio cache: librespot's [Cache] in Android's cacheDir, bounded by a size limit
-//! (Settings, default 8 GB) and evicted least-recently-PLAYED first.
+//! The one audio cache: librespot's [Cache] in Android's noBackupFilesDir (not cacheDir: Android
+//! clears that on low storage), bounded by a size limit (Settings, default 8 GB) and evicted
+//! least-recently-PLAYED first.
 //!
 //! - librespot's limiter orders files by atime at startup (mtime only when atime is missing) and
 //!   bumps a file in memory when it's opened. Android mounts /data noatime, so on disk the order
 //!   would be "first cached". [open_played] stamps atime + mtime on every play, so the order
 //!   survives restarts.
-//! - Android may delete cacheDir files whenever storage runs low. Missing files are cache misses
-//!   (refetched); [check_shrink] logs at startup when files disappeared that LRU didn't remove.
+//! - Files can still vanish behind the cache (app data cleared, crash mid-clear). Missing files are
+//!   cache misses (refetched); [check_shrink] logs at startup when files disappeared that LRU
+//!   didn't remove.
 //! - [migrate_downloads] moves the old pinned downloads (files/downloads/<track>.ogg, same raw
 //!   encrypted bytes as cache files) into the cache once.
 
@@ -83,7 +85,7 @@ pub(crate) fn clear(dir: &Path) -> io::Result<Usage> {
     Ok(before)
 }
 
-/// Last known usage, in filesDir (survives Android clearing cacheDir).
+/// Last known usage, in filesDir (outside the audio dir, so it survives the dir being wiped).
 pub(crate) struct Record(PathBuf);
 
 impl Record {
@@ -202,7 +204,7 @@ fn remove(path: &Path, count: &mut u64) {
     }
 }
 
-/// Rename (same filesystem on Android: filesDir and cacheDir share /data), else copy to a temp
+/// Rename (same filesystem on Android: filesDir and noBackupFilesDir share /data), else copy to a temp
 /// name next to the target and rename that, so the cache never sees a half file under a real name.
 fn move_file(from: &Path, to: &Path) -> io::Result<()> {
     if let Some(parent) = to.parent() {
@@ -312,7 +314,7 @@ mod tests {
         let c = cache(&dir, 250);
         put(&c, 1, 100);
         put(&c, 2, 100);
-        // Android clears cacheDir while the app runs.
+        // The dir is wiped behind the cache while the app runs.
         fs::remove_dir_all(&dir).unwrap();
         assert!(open_played(&c, fid(1)).is_none());
         // Evicting the vanished files must not fail the save.

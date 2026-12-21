@@ -148,10 +148,10 @@ pub struct FastifyCore {
     keys: KeyStore,
     session: Mutex<Option<Session>>,
     device_id: String,
-    /// The audio dir of `cache` (cacheDir/audio).
+    /// The audio dir of `cache` (`<cache_dir>/audio`).
     audio_dir: PathBuf,
     audio_limit: AtomicU64,
-    /// Last known audio cache usage, to tell at startup whether Android cleared it.
+    /// Last known audio cache usage, to tell at startup whether files vanished behind the cache.
     audio_record: audio_cache::Record,
     connect: connect::Hub,
     reconnect: reconnect::Reconnect,
@@ -162,7 +162,8 @@ pub struct FastifyCore {
 #[uniffi::export]
 impl FastifyCore {
     /// `files_dir`: persistent storage (credentials, key index).
-    /// `cache_dir`: audio file cache (Android may clear it), bounded by `audio_cache_bytes`:
+    /// `cache_dir`: persistent root of the audio file cache (Android: noBackupFilesDir, never
+    /// cacheDir, which the OS clears), bounded by `audio_cache_bytes`:
     /// least recently played files are evicted beyond it.
     #[uniffi::constructor]
     pub fn new(

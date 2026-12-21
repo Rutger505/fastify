@@ -16,17 +16,18 @@ desktop client id, the same way librespot does.
   UniFFI (`login`, `connect`, `open_track`, `prefetch`, `playlists`, ...).
   Its key store maps track → (file id, audio key), so cached tracks need no network at all.
 - **Audio cache** (`rust/core/src/audio_cache.rs`): one cache, no downloads/pinning; playing = keeping.
-  librespot's cache in Android's `cacheDir/audio`, limit from Settings (2–32 GB, default 8 GB).
+  librespot's cache in `noBackupFilesDir/audio` (not `cacheDir`: Android clears that on low storage), limit from Settings (2–32 GB, default 8 GB).
   Beyond it the least recently *played* files go: every play stamps the file's atime/mtime
   (librespot's limiter orders by atime at startup; /data is noatime; a streamed file is stamped
   when its download completes and is saved). A streamed file is only saved complete: a stream
   closed mid-download (`StreamPool` evicts beyond 3, skip) finishes in a background thread (max 2
   at a time, then dropped; not on logout) so every started track ends up cached, trimmed or not.
   Limit changes apply live
-  (`set_audio_cache_limit`: rescan + prune, FASTIFY PATCH `Cache::set_size_limit`). Android may clear
-  `cacheDir` when storage runs low: missing files are misses and refetch; startup logs at INFO when
+  (`set_audio_cache_limit`: rescan + prune, FASTIFY PATCH `Cache::set_size_limit`). Files deleted behind
+  the cache are misses and refetch; startup logs at INFO when
   files vanished that LRU didn't remove (usage record in `files/audio-cache.json`). Old pinned
-  downloads (`files/downloads`) move into the cache at startup until the dir is gone.
+  downloads (`files/downloads`) move into the cache at startup until the dir is gone. Older installs'
+  `cacheDir/audio` and `cacheDir/images` (Coil, 256 MB) move to `noBackupFilesDir` once (`CacheDirs`).
 - **Settings** (Home → gear): volume normalisation (on/off + level), cache limit, audio cache size +
   track count, covers (Coil disk cache, 256 MB), clear per kind.
 - **Volume normalisation** (Spotify's "Normalize volume"): the 0xa7-byte Spotify header (kept in
