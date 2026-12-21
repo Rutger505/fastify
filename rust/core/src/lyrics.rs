@@ -944,12 +944,7 @@ impl Musixmatch {
     }
 
     fn save(&self, state: &MxmState) {
-        let tmp = self.path.with_extension("json.tmp");
-        let res = serde_json::to_vec(state)
-            .map_err(|e| e.to_string())
-            .and_then(|b| std::fs::write(&tmp, b).map_err(|e| e.to_string()))
-            .and_then(|_| std::fs::rename(&tmp, &self.path).map_err(|e| e.to_string()));
-        if let Err(e) = res {
+        if let Err(e) = write_json(&self.path, state) {
             log::warn!("lyrics: saving {} failed: {e}", self.path.display());
         }
     }
