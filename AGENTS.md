@@ -10,7 +10,8 @@ cargo clippy -q -p fastify-core -p fastify-probe --message-format=short --color=
 cargo test -q -p fastify-core                  # unit tests in #[cfg(test)] modules, offline (fixtures in core/testdata/)
 cargo test -q -p fastify-core playback::       # one module or name substring
 cargo run -q -p fastify-probe -- <data-dir> <cmd>   # core against the real account, see Testing
-# from android/ (Gradle runs rust/build-android.sh via cargoBuild<Variant>: .so + Kotlin bindings)
+# from android/; new worktree: echo "sdk.dir=$HOME/.local/share/android-sdk" > local.properties (gitignored, else "SDK location not found")
+# (Gradle runs rust/build-android.sh via cargoBuild<Variant>: .so + Kotlin bindings)
 ./gradlew -q assembleDebug                     # FASTIFY_ABIS="arm64-v8a x86_64" for the emulator (default arm64-v8a)
 ./gradlew -q :app:compileDebugKotlin           # Kotlin compile check (still builds the core)
 ./gradlew -q assembleRelease                   # app/build/outputs/apk/release/app-release.apk
