@@ -19,7 +19,6 @@ cargo run -q -p fastify-probe -- <data-dir> <cmd>   # core against the real acco
 ```
 
 - No `cargo fmt`: no rustfmt config and the code isn't rustfmt-formatted (it would rewrite nearly every file). No ktlint either. Format by hand like the surrounding code (long lines are fine).
-- On the rocky VM, Gradle and big cargo runs (core/probe builds) go through `buildq run -- <cmd>`.
 
 ## Map
 
