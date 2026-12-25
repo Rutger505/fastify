@@ -16,6 +16,7 @@ mod jam;
 mod library;
 pub mod logupload;
 mod lyrics;
+mod names;
 mod normalisation;
 mod pathfinder;
 pub mod playback;
@@ -157,6 +158,7 @@ pub struct FastifyCore {
     reconnect: reconnect::Reconnect,
     lyrics_store: lyrics::Store,
     lyrics_providers: lyrics::Providers,
+    names: Arc<names::DisplayNames>,
 }
 
 #[uniffi::export]
@@ -215,6 +217,7 @@ impl FastifyCore {
             reconnect: reconnect::Reconnect::new(),
             lyrics_store: lyrics::Store::new(&files),
             lyrics_providers: lyrics::Providers::new(&files),
+            names: names::DisplayNames::new(&files),
         }))
     }
 
@@ -596,7 +599,8 @@ impl FastifyCore {
 
     /// The user's playlists (rootlist, folders flattened).
     pub async fn playlists(self: Arc<Self>) -> Result<Vec<PlaylistInfo>, CoreError> {
-        self.with_session(|s| async move { library::rootlist(&s).await })
+        let names = self.names.clone();
+        self.with_session(|s| async move { library::rootlist(&s, &names).await })
             .await
     }
 
@@ -666,7 +670,8 @@ impl FastifyCore {
     /// Playlist headers (name, owner, cover, length) by id, for playlists outside the rootlist.
     /// Failed ones are logged and left out.
     pub async fn playlist_infos(self: Arc<Self>, ids: Vec<String>) -> Result<Vec<PlaylistInfo>, CoreError> {
-        self.with_session(|s| async move { Ok(library::playlist_infos(&s, &ids).await) })
+        let names = self.names.clone();
+        self.with_session(|s| async move { Ok(library::playlist_infos(&s, &ids, &names).await) })
             .await
     }
 
@@ -676,8 +681,9 @@ impl FastifyCore {
         self: Arc<Self>,
         usernames: Vec<String>,
     ) -> Result<HashMap<String, String>, CoreError> {
+        let names = self.names.clone();
         self.with_session(|s| async move {
-            Ok(library::display_names(&s, usernames.iter().map(String::as_str)).await)
+            Ok(names.resolve(&s, usernames.iter().map(String::as_str)).await)
         })
         .await
     }
