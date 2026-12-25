@@ -3,6 +3,7 @@ package com.rutger.fastify.diag
 import android.content.Context
 import android.util.Log
 import com.rutger.fastify.core.LogSink
+import com.rutger.fastify.core.LogUploadReason
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
@@ -20,6 +21,7 @@ import java.util.concurrent.TimeUnit
  * (on by default, Settings → Diagnostics) too, else logcat only. Rust logs go to logcat (tag
  * fastify-core) and, through [CoreSink], into the same file.
  *
+ * - Every written W/E line (not [LogUpload]'s own) triggers an automatic upload (README "Log upload").
  * - Stack traces: the first one per kind (tag + message + exception) per process in full, later
  *   ones as one line.
  * - repeated = true (and librespot's warnings): the first line within [REPEAT_WINDOW_MS] is
@@ -144,29 +146,35 @@ object AppLog {
 
     private fun async(level: String, tag: String, msg: String, e: Throwable?, repeated: Boolean) {
         val at = System.currentTimeMillis()
-        writer.execute { record(level, tag, msg, e, repeated, at) }
+        writer.execute {
+            val written = record(level, tag, msg, e, repeated, at)
+            // Outside record's lock. Repeats that were only counted already triggered with their first line.
+            if (written && (level == "W" || level == "E") && tag != LogUpload.TAG) LogUpload.trigger(LogUploadReason.WARN)
+        }
     }
 
+    /** False: only counted (a repeat, or offline), no line written. */
     @Synchronized
-    private fun record(level: String, tag: String, msg: String, e: Throwable?, repeated: Boolean, at: Long) {
+    private fun record(level: String, tag: String, msg: String, e: Throwable?, repeated: Boolean, at: Long): Boolean {
         sweep(at, all = false)
         if (repeated) {
             val key = signature(tag, msg, e)
             if (offlineSince != null) {
                 val label = "$level/$tag: ${msg.lineSequence().first()}"
                 offline[label] = (offline[label] ?: 0) + 1
-                return
+                return false
             }
             val r = repeats[key]
             if (r != null) {
                 if (r.count == 0) r.first = at
                 r.count++
                 r.last = at
-                return
+                return false
             }
             repeats[key] = Repeat(at, "$level/$tag: ${oneLine(msg, e)}")
         }
         write(at, "$level/$tag: $msg${trace(tag, msg, e)}")
+        return true
     }
 
     /** Full trace the first time per kind in this process, then just the exception in one line. */

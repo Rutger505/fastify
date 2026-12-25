@@ -44,7 +44,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
  * and is retried by [LogUploadWorker]; the marker only moves on success.
  */
 object LogUpload {
-    private const val TAG = "LogUpload"
+    const val TAG = "LogUpload"
     private const val PREFS = "log_upload"
     private const val KEY_PENDING = "pending"
     private const val KEY_RECENT = "recent"
@@ -85,6 +85,8 @@ object LogUpload {
         if (!enabled || !::app.isInitialized) return
         synchronized(this) {
             val p = pending()
+            // Already waiting for this reason (a burst of warnings): nothing changes, no line per trigger.
+            if (reason in p && scheduled != null) return
             if (reason !in p) savePending(p + reason)
             schedule(label(setOf(reason)))
         }
