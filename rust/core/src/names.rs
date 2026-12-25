@@ -18,6 +18,7 @@ const VERSION: u32 = 1;
 /// Older entries are fetched again; until then, and when that fails, the old name is used.
 const FRESH_MS: u64 = 7 * 24 * 3_600_000;
 const PARALLEL: usize = 4;
+const STALE_PER_CALL: usize = 4;
 const COOLDOWN: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,10 +197,13 @@ fn fresh(e: &Entry, now: u64) -> bool {
     now.saturating_sub(e.fetched_ms) < FRESH_MS
 }
 
-/// Known names (stale ones too: better than the username until the refresh) and who to fetch.
+/// Known names (stale ones too: better than the username until the refresh) and who to fetch:
+/// every missing one, but at most [STALE_PER_CALL] stale ones (oldest first), so names fetched
+/// together don't all expire and get refetched in one burst.
 fn plan(cache: &HashMap<String, Entry>, wanted: HashSet<&str>, now: u64) -> (HashMap<String, String>, Vec<String>) {
     let mut out = HashMap::new();
-    let mut fetch = Vec::new();
+    let mut missing = Vec::new();
+    let mut stale = Vec::new();
     for user in wanted {
         match cache.get(user) {
             Some(e) => {
@@ -207,14 +211,16 @@ fn plan(cache: &HashMap<String, Entry>, wanted: HashSet<&str>, now: u64) -> (Has
                     out.insert(user.to_owned(), e.name.clone());
                 }
                 if !fresh(e, now) {
-                    fetch.push(user.to_owned());
+                    stale.push((e.fetched_ms, user.to_owned()));
                 }
             }
-            None => fetch.push(user.to_owned()),
+            None => missing.push(user.to_owned()),
         }
     }
-    fetch.sort();
-    (out, fetch)
+    missing.sort();
+    stale.sort();
+    missing.extend(stale.into_iter().take(STALE_PER_CALL).map(|(_, u)| u));
+    (out, missing)
 }
 
 /// `name` from a user-profile-view response; None when missing or empty.
@@ -252,6 +258,16 @@ mod tests {
         assert_eq!(out.get("stale").map(String::as_str), Some("Stale"));
         assert!(!out.contains_key("nameless"));
         assert_eq!(fetch, vec!["new".to_string(), "stale".to_string()]);
+    }
+
+    #[test]
+    fn refreshes_few_stale_names_per_call() {
+        let cache: HashMap<String, Entry> =
+            (0..10).map(|i| (format!("u{i}"), entry("x", FRESH_MS + 1000 * (10 - i)))).collect();
+        let wanted: HashSet<String> = (0..10).map(|i| format!("u{i}")).chain(["new".to_string()]).collect();
+        let (out, fetch) = plan(&cache, wanted.iter().map(String::as_str).collect(), NOW);
+        assert_eq!(out.len(), 10);
+        assert_eq!(fetch, ["new", "u0", "u1", "u2", "u3"]);
     }
 
     #[test]
