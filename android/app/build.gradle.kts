@@ -20,7 +20,7 @@ val releaseVersion = providers.exec {
 
 // Where the in-app updater looks for version.json (android/scripts/publish). Debug builds only
 // update when FASTIFY_UPDATE_URL is set, so emulator builds never pull the arm64 release.
-val releaseUpdateUrl = "https://cdn.rutgerpronk.com/artifacts/fastify/"
+val releaseUpdateUrl = "https://github.com/Rutger505/fastify/releases/latest/download/"
 val debugUpdateUrl = providers.environmentVariable("FASTIFY_UPDATE_URL").orElse("")
 
 // Write-only S3 key for the log upload (diag/LogUpload.kt, README "Log upload"). Never in git (public repo): read at

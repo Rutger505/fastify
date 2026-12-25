@@ -1,119 +1,57 @@
 #!/usr/bin/env bash
-# Publish a release APK to the CDN for the in-app updater (app/.../update/Updater.kt).
+# Publish a release APK as GitHub release v<versionCode>, for the in-app updater (app/.../update/Updater.kt).
+# Runs in CI (.github/workflows/release.yml: GH_TOKEN, GITHUB_REPOSITORY).
 #
-#   scripts/publish [apk]     default: app/build/outputs/apk/release/app-release.apk
+#   scripts/publish <apk>
 #
-# Uploads, in this order, so version.json never points at a missing or partial file:
-#   fastify-<versionCode>.apk   what the app downloads (named by version, never overwritten)
-#   fastify.apk                 stable link for manual installs
-#   version.json                {versionCode, versionName, apk, sha256, size, notes}
-# Each upload is verified by downloading it again. Keeps the last 3 versioned APKs.
+# Assets, reachable through releases/latest/download/:
+#   fastify.apk    the app
+#   version.json   {versionCode, versionName, apk, sha256, size, notes}, apk = URL of this release's APK
 # notes come from the APK's assets/release-notes.json (scripts/release-notes, bundled by Gradle).
-#
-# Guards against parallel builds/publishes (e.g. two agent threads, one skipping buildq):
-# - one publish at a time on this machine (flock on $LOCK), a second one exits right away
-# - works on a private copy of the APK, so a build overwriting it mid-publish changes nothing
-# - the APK must be built from HEAD (commit in assets/release-notes.json), HEAD pushed to
-#   origin/main, versionCode = scripts/version-code HEAD (previous release tag + 1)
-# - claims the release by pushing tag v<versionCode> BEFORE uploading, without force: a release
-#   that already exists on origin fails there. APK upload fails → the tag is removed again.
-# - refuses dirty builds and versionCodes not newer than the published one
-# FORCE=1 skips the dirty/newer/tag-exists checks (re-publish), never the lock or commit checks.
-#
-# Updates only install over a build signed with the same key: ~/.local/share/android/debug.keystore.
+# gh uploads into a draft and publishes that last, and the tag comes with it: no tag without a release.
+# DRY_RUN=1 runs the checks and prints version.json only.
 set -euo pipefail
 
-ANDROID_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APK="${1:-$ANDROID_DIR/app/build/outputs/apk/release/app-release.apk}"
-DEST="${FASTIFY_CDN_DEST:-rcdn/artifacts/fastify}"
-URL="${FASTIFY_CDN_URL:-https://cdn.rutgerpronk.com/artifacts/fastify}"
-ANDROID_HOME="${ANDROID_HOME:-$HOME/.local/share/android-sdk}"
-AAPT2="$(ls -d "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)"
-LOCK="${FASTIFY_PUBLISH_LOCK:-/tmp/fastify-publish.lock}"
-KEEP=3
+APK="$1"
+SCRIPTS="$(cd "$(dirname "$0")" && pwd)"
+BUILD_TOOLS="$(find "${ANDROID_HOME:-$HOME/.local/share/android-sdk}/build-tools" -mindepth 1 -maxdepth 1 | sort -V | tail -1)"
+# Android refuses an update signed with another key, and Gradle silently makes a new debug key when it finds none.
+SIGNER=d61c8cf8e263b4edfd66333019ac0a39b78fb2b2f764e42100780eb8ccf557e7
 
 die() { echo "publish: $*" >&2; exit 1; }
-git() { command git -C "$ANDROID_DIR" "$@"; }
 
-exec 9>"$LOCK"
-flock -n 9 || die "another publish is running (lock $LOCK)"
-[ -f "$APK" ] || die "no APK at $APK (./gradlew assembleRelease)"
+signer="$("$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | sed -n 's/.*certificate SHA-256 digest: //p')"
+[ "$signer" = "$SIGNER" ] || die "signed with ${signer:-no key}, installed apps need $SIGNER"
 
-TMP="$(mktemp -d /tmp/fastify-publish.XXXXXX)"
-tagged=""   # set once the tag is pushed; cleared when the release is fully published
-cleanup() {
-  if [ -n "$tagged" ]; then
-    echo "publish: failed after claiming $tagged, removing the tag" >&2
-    git push -q origin ":refs/tags/$tagged" || echo "publish: could not delete remote tag $tagged" >&2
-    git tag -d "$tagged" >/dev/null || true
-  fi
-  rm -rf "$TMP"
-}
-trap cleanup EXIT
-
-# Private copy: everything below (version, commit, sha, uploads) reads this one file.
-cp "$APK" "$TMP/app.apk"
-APK="$TMP/app.apk"
-
-badging="$("$AAPT2" dump badging "$APK" | awk 'NR == 1')"  # not head: SIGPIPE + pipefail
+badging="$("$BUILD_TOOLS/aapt2" dump badging "$APK" | awk 'NR == 1')"  # not head: SIGPIPE + pipefail
 code="$(sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" <<<"$badging")"
 name="$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<<"$badging")"
 [ -n "$code" ] && [ -n "$name" ] || die "could not read version from: $badging"
-case "$name" in *dirty*) [ -n "${FORCE:-}" ] || die "$name is a dirty build: commit first (FORCE=1 overrides)";; esac
+[[ "$name" != *dirty* ]] || die "$name is a dirty build"
+tag="v$code"
+
 bundled="$(unzip -p "$APK" assets/release-notes.json)" || die "no assets/release-notes.json in the APK"
 head="$(git rev-parse HEAD)"
 built="$(jq -r '.commit // empty' <<<"$bundled")"
-[ "$built" = "$head" ] || die "APK was built from ${built:-an unknown commit}, HEAD is $head: rebuild from HEAD"
-git fetch -q origin main || die "git fetch origin main failed"
-git merge-base --is-ancestor HEAD origin/main || die "HEAD $head is not on origin/main: merge + push first"
-git fetch -q --force origin "+refs/tags/v*:refs/tags/v*" || die "git fetch tags failed"
-head_code="$("$ANDROID_DIR/scripts/version-code" HEAD)"
-[ "$head_code" = "$code" ] || die "APK is v$code but HEAD is v$head_code: rebuild (a release was tagged since?)"
-notes="$(jq -c --argjson c "$code" '[.versions[] | select(.versionCode == $c) | .notes[]]' <<<"$bundled")"
+[ "$built" = "$head" ] || die "APK was built from ${built:-an unknown commit}, HEAD is $head"
+head_code="$("$SCRIPTS/version-code")"
+[ "$head_code" = "$code" ] || die "APK is $tag but HEAD is v$head_code: something was released during the build"
+# An old commit counts on from an old tag, so its number is already taken by a newer one.
+tagged="$(git rev-parse -q --verify "refs/tags/$tag^{commit}" || true)"
+[ -z "$tagged" ] || [ "$tagged" = "$head" ] || die "$tag is already released from $tagged"
 
-published="$(curl -fsS -H 'Cache-Control: no-cache' "$URL/version.json" 2>/dev/null | sed -n 's/.*"versionCode": *\([0-9]*\).*/\1/p' || true)"
-if [ -n "$published" ] && [ "$code" -le "$published" ] && [ -z "${FORCE:-}" ]; then
-  die "versionCode $code is not newer than published $published (FORCE=1 overrides)"
-fi
-
-# Claim the release: a plain (no force) tag push fails if v$code already exists on origin.
-tag="v$code"
-if [ -n "${FORCE:-}" ]; then
-  git tag -f "$tag" HEAD >/dev/null
-  git push -q -f origin "refs/tags/$tag" || die "pushing tag $tag failed"
-else
-  git rev-parse -q --verify "refs/tags/$tag" >/dev/null && die "tag $tag already exists (FORCE=1 overrides)"
-  git tag "$tag" HEAD
-  git push -q origin "refs/tags/$tag" || { git tag -d "$tag" >/dev/null; die "pushing tag $tag failed: released elsewhere already?"; }
-  tagged="$tag"
-fi
-echo "claimed $tag"
-
-sha="$(sha256sum "$APK" | cut -d' ' -f1)"
-size="$(stat -c %s "$APK")"
-versioned="fastify-$code.apk"
-
-upload() { # local remote-name
-  mcli cp --quiet "$1" "$DEST/$2" >/dev/null
-  local got
-  got="$(curl -fsS -H 'Cache-Control: no-cache' "$URL/$2" | sha256sum | cut -d' ' -f1)"
-  [ "$got" = "$(sha256sum "$1" | cut -d' ' -f1)" ] || die "verify $URL/$2 failed: sha256 $got"
-}
-
-upload "$APK" "$versioned"
-upload "$APK" fastify.apk
-jq -n --argjson code "$code" --arg name "$name" --arg apk "$versioned" --arg sha "$sha" \
-  --argjson size "$size" --argjson notes "$notes" \
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+cp "$APK" "$TMP/fastify.apk"
+jq -n --argjson code "$code" --arg name "$name" \
+  --arg apk "https://github.com/${GITHUB_REPOSITORY:-Rutger505/fastify}/releases/download/$tag/fastify.apk" \
+  --arg sha "$(sha256sum "$APK" | cut -d' ' -f1)" --argjson size "$(stat -c %s "$APK")" \
+  --argjson notes "$(jq -c --argjson c "$code" '[.versions[] | select(.versionCode == $c) | .notes[]]' <<<"$bundled")" \
   '{versionCode: $code, versionName: $name, apk: $apk, sha256: $sha, size: $size, notes: $notes}' \
   >"$TMP/version.json"
-# From here the release may be live: keep the tag even if this upload fails (re-run with FORCE=1).
-tagged=""
-upload "$TMP/version.json" version.json
+cat "$TMP/version.json"
+if [ -n "${DRY_RUN:-}" ]; then echo "dry run: $tag not published"; exit 0; fi
 
-# Prune old versioned APKs (newest $KEEP stay, so a phone mid-download still finds its file).
-mcli ls "$DEST/" | grep -o 'fastify-[0-9]*\.apk' | sort -t- -k2 -n | head -n -"$KEEP" |
-  while read -r old; do mcli rm --quiet "$DEST/$old" >/dev/null && echo "pruned $old"; done
-
-echo "published $name ($code) sha256=$sha, tagged $tag"
-echo "notes: $notes"
-echo "$URL/fastify.apk"
+if gh release view "$tag" >/dev/null 2>&1; then echo "$tag is already released, nothing to do"; exit 0; fi
+gh release create "$tag" --target "$head" --latest --title "$tag" \
+  --notes "$(jq -r '.notes[] | "- " + .' "$TMP/version.json")" "$TMP/fastify.apk" "$TMP/version.json"
