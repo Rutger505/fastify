@@ -39,15 +39,16 @@ import okhttp3.RequestBody.Companion.toRequestBody
  * Automatic log upload to S3 (README "Log upload"). Decisions, body and signature come from the core
  * (`logupload.rs`); this keeps the state in prefs, schedules and does the PUT. Triggers add a reason
  * to [KEY_PENDING] and start one timer (debounce, min interval, daily cap: [logUploadDelay]); all
- * uploads run one at a time on [exec]. Limits count automatic attempts, not only successes, so an
- * error loop while offline doesn't retry every few seconds. A failed automatic upload stays pending
- * and is retried by [LogUploadWorker]; the marker only moves on success.
+ * uploads run one at a time on [exec]. The min interval counts every automatic attempt ([KEY_LAST_ATTEMPT]), so
+ * an error loop while offline doesn't retry every few seconds; the daily cap only successes ([KEY_RECENT]). A failed
+ * automatic upload stays pending and is retried by [LogUploadWorker]; the marker only moves on success.
  */
 object LogUpload {
-    private const val TAG = "LogUpload"
+    const val TAG = "LogUpload"
     private const val PREFS = "log_upload"
     private const val KEY_PENDING = "pending"
     private const val KEY_RECENT = "recent"
+    private const val KEY_LAST_ATTEMPT = "last_attempt"
     private const val KEY_MARKER_FILE = "marker_file"
     private const val KEY_MARKER_OFFSET = "marker_offset"
     private const val KEY_CRASHED = "crashed"
@@ -85,6 +86,8 @@ object LogUpload {
         if (!enabled || !::app.isInitialized) return
         synchronized(this) {
             val p = pending()
+            // Already waiting for this reason (a burst of warnings): nothing changes, no line per trigger.
+            if (reason in p && scheduled != null) return
             if (reason !in p) savePending(p + reason)
             schedule(label(setOf(reason)))
         }
@@ -117,7 +120,7 @@ object LogUpload {
     @Synchronized
     private fun schedule(cause: String) {
         if (scheduled != null) return AppLog.d(TAG, "$cause: joins the scheduled upload")
-        val d = logUploadDelay(recent(), pending().toList(), System.currentTimeMillis())
+        val d = logUploadDelay(recent(), lastAttempt(), pending().toList(), System.currentTimeMillis())
         AppLog.d(TAG, "$cause: upload in ${d.delayMs / 1000} s (${d.wait.name.lowercase()})")
         scheduled = exec.schedule(::flush, d.delayMs, TimeUnit.MILLISECONDS)
     }
@@ -129,7 +132,7 @@ object LogUpload {
             pending()
         }
         if (reasons.isEmpty()) return
-        val d = logUploadDelay(recent(), reasons.toList(), System.currentTimeMillis())
+        val d = logUploadDelay(recent(), lastAttempt(), reasons.toList(), System.currentTimeMillis())
         if (d.wait != LogUploadWait.DEBOUNCE) return schedule("${label(reasons)}: still limited")
         try {
             upload(reasons, null)
@@ -151,10 +154,11 @@ object LogUpload {
             finished(reasons, p.marker)
             return null
         }
-        if (!manual) prefs.edit().putString(KEY_RECENT, logUploadRecord(recent(), now).joinToString(",")).apply()
+        if (!manual) prefs.edit().putLong(KEY_LAST_ATTEMPT, now).apply()
         AppLog.i(TAG, "$what: uploading ${p.lines} lines, ${p.body.size} bytes" + if (p.sinceMarker) "" else " (from the oldest kept line)")
         val started = SystemClock.elapsedRealtime()
         put(p.key, p.body, now)
+        if (!manual) prefs.edit().putString(KEY_RECENT, logUploadRecord(recent(), now).joinToString(",")).apply()
         finished(reasons, p.marker)
         AppLog.i(TAG, "$what: uploaded ${p.key} in ${SystemClock.elapsedRealtime() - started} ms")
         return p.key
@@ -224,6 +228,8 @@ object LogUpload {
 
     private fun recent(): List<Long> =
         prefs.getString(KEY_RECENT, null).orEmpty().split(',').mapNotNull { it.toLongOrNull() }
+
+    private fun lastAttempt(): Long? = prefs.getLong(KEY_LAST_ATTEMPT, 0).takeIf { it > 0 }
 
     private fun marker(): LogMarker? =
         prefs.getString(KEY_MARKER_FILE, null)?.let { LogMarker(it, prefs.getLong(KEY_MARKER_OFFSET, 0).toULong()) }

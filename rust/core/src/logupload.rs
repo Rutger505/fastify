@@ -18,9 +18,10 @@ const REGION: &str = "us-east-1";
 const MAX_BODY: usize = 1_000_000;
 /// Triggers within this window become one upload.
 pub const DEBOUNCE_MS: i64 = 5_000;
-/// Between two automatic uploads (crash excepted).
+/// Between two automatic attempts, failed ones too (crash excepted).
 pub const MIN_INTERVAL_MS: i64 = 5 * 60_000;
-/// Automatic uploads per rolling 24 h.
+/// Successful automatic uploads per rolling 24 h. Failed attempts don't count: offline (warnings
+/// pile up) they would use up the day, and the first upload once back online would wait for hours.
 pub const DAILY_CAP: usize = 12;
 const DAY_MS: i64 = 24 * 3_600_000;
 
@@ -29,22 +30,27 @@ const DAY_MS: i64 = 24 * 3_600_000;
 pub enum LogUploadReason {
     /// Uncaught exception in the previous process, uploaded on the next start.
     Crash,
-    Playback,
-    Connect,
-    Jam,
+    /// A WARN or ERROR line was written, except the uploader's own (else a failed upload causes
+    /// the next one). Repeats the log only counts (loops, offline) don't trigger again.
+    Warn,
     /// Diagnostics → Upload logs: no debounce, no limits.
     Manual,
 }
 
 impl LogUploadReason {
+    pub const ALL: [LogUploadReason; 3] = [LogUploadReason::Crash, LogUploadReason::Warn, LogUploadReason::Manual];
+
     pub fn key(self) -> &'static str {
         match self {
             LogUploadReason::Crash => "crash",
-            LogUploadReason::Playback => "playback",
-            LogUploadReason::Connect => "connect",
-            LogUploadReason::Jam => "jam",
+            LogUploadReason::Warn => "warn",
             LogUploadReason::Manual => "manual",
         }
+    }
+
+    /// Inverse of [Self::key]; None for unknown keys (reasons stored by an older build).
+    pub fn from_key(key: &str) -> Option<LogUploadReason> {
+        Self::ALL.into_iter().find(|r| r.key() == key)
     }
 }
 
@@ -118,9 +124,10 @@ pub struct LogUploadDelay {
     pub wait: LogUploadWait,
 }
 
-/// When the next automatic upload may run. `recent`: epoch ms of earlier automatic uploads.
+/// When the next automatic upload may run. `recent`: epoch ms of earlier successful automatic
+/// uploads; `last_attempt`: epoch ms of the last automatic attempt, failed or not.
 #[uniffi::export]
-pub fn log_upload_delay(recent: Vec<i64>, reasons: Vec<LogUploadReason>, now_ms: i64) -> LogUploadDelay {
+pub fn log_upload_delay(recent: Vec<i64>, last_attempt: Option<i64>, reasons: Vec<LogUploadReason>, now_ms: i64) -> LogUploadDelay {
     let mut recent: Vec<i64> = recent.into_iter().filter(|t| now_ms - t < DAY_MS).collect();
     recent.sort_unstable();
     let mut delay = LogUploadDelay { delay_ms: DEBOUNCE_MS, wait: LogUploadWait::Debounce };
@@ -129,7 +136,7 @@ pub fn log_upload_delay(recent: Vec<i64>, reasons: Vec<LogUploadReason>, now_ms:
             delay = LogUploadDelay { delay_ms: ms, wait };
         }
     };
-    if let Some(last) = recent.last()
+    if let Some(last) = recent.last().copied().max(last_attempt)
         && !reasons.contains(&LogUploadReason::Crash)
     {
         later(last + MIN_INTERVAL_MS - now_ms, LogUploadWait::MinInterval);
@@ -141,7 +148,7 @@ pub fn log_upload_delay(recent: Vec<i64>, reasons: Vec<LogUploadReason>, now_ms:
     delay
 }
 
-/// `recent` plus an upload at `now_ms`, without entries older than the cap window.
+/// `recent` plus a successful upload at `now_ms`, without entries older than the cap window.
 #[uniffi::export]
 pub fn log_upload_record(recent: Vec<i64>, now_ms: i64) -> Vec<i64> {
     let mut out: Vec<i64> = recent.into_iter().filter(|t| now_ms - t < DAY_MS).collect();
@@ -285,7 +292,7 @@ pub fn log_upload_s3_error(body: String) -> String {
     text.chars().take(200).collect()
 }
 
-/// `crash_playback`: deduped, in [LogUploadReason] order.
+/// `crash_warn`: deduped, in [LogUploadReason] order.
 fn reasons_label(reasons: &[LogUploadReason]) -> String {
     let mut sorted = reasons.to_vec();
     sorted.sort();
@@ -453,10 +460,18 @@ mod tests {
     #[test]
     fn object_keys() {
         assert_eq!(object_key("fastify", "Pixel 9", "crash", T), "fastify/Pixel_9/2026-11-23/210409-crash.log");
-        assert_eq!(object_key("fastify", "a/b-c.d", "jam", T), "fastify/a_b-c.d/2026-11-23/210409-jam.log");
+        assert_eq!(object_key("fastify", "a/b-c.d", "warn", T), "fastify/a_b-c.d/2026-11-23/210409-warn.log");
         assert_eq!(object_key("fastify", "", "manual", T), "fastify/unknown/2026-11-23/210409-manual.log");
-        assert_eq!(reasons_label(&[Jam, Crash, Jam, Playback]), "crash_playback_jam");
+        assert_eq!(reasons_label(&[Manual, Warn, Crash, Warn]), "crash_warn_manual");
         assert_eq!(reasons_label(&[]), "unknown");
+    }
+
+    #[test]
+    fn keys_round_trip() {
+        for r in LogUploadReason::ALL {
+            assert_eq!(LogUploadReason::from_key(r.key()), Some(r));
+        }
+        assert_eq!(LogUploadReason::from_key("jam"), None);
     }
 
     #[test]
@@ -484,17 +499,22 @@ mod tests {
 
     #[test]
     fn delays() {
-        let d = |recent: Vec<i64>, reasons: Vec<LogUploadReason>| log_upload_delay(recent, reasons, T);
-        assert_eq!(d(vec![], vec![Playback]), LogUploadDelay { delay_ms: DEBOUNCE_MS, wait: LogUploadWait::Debounce });
-        assert_eq!(d(vec![T - 60_000], vec![Playback]), LogUploadDelay { delay_ms: 4 * 60_000, wait: LogUploadWait::MinInterval });
-        assert_eq!(d(vec![T - 60_000], vec![Crash, Jam]).delay_ms, DEBOUNCE_MS);
-        assert_eq!(d(vec![T - 10 * 60_000], vec![Connect]).delay_ms, DEBOUNCE_MS);
+        let d = |recent: Vec<i64>, reasons: Vec<LogUploadReason>| log_upload_delay(recent, None, reasons, T);
+        assert_eq!(d(vec![], vec![Warn]), LogUploadDelay { delay_ms: DEBOUNCE_MS, wait: LogUploadWait::Debounce });
+        assert_eq!(d(vec![T - 60_000], vec![Warn]), LogUploadDelay { delay_ms: 4 * 60_000, wait: LogUploadWait::MinInterval });
+        assert_eq!(d(vec![T - 60_000], vec![Crash, Warn]).delay_ms, DEBOUNCE_MS);
+        assert_eq!(d(vec![T - 10 * 60_000], vec![Warn]).delay_ms, DEBOUNCE_MS);
         // Full day: wait until the oldest one is 24 h old.
         let full: Vec<i64> = (0..DAILY_CAP as i64).map(|i| T - DAY_MS + 3_600_000 * (i + 1)).collect();
         assert_eq!(d(full.clone(), vec![Crash]), LogUploadDelay { delay_ms: 3_600_000, wait: LogUploadWait::DailyCap });
         // Older than a day doesn't count.
         let old: Vec<i64> = (0..DAILY_CAP as i64).map(|i| T - DAY_MS - i).collect();
-        assert_eq!(d(old, vec![Jam]).delay_ms, DEBOUNCE_MS);
+        assert_eq!(d(old, vec![Warn]).delay_ms, DEBOUNCE_MS);
+        // A failed attempt holds the next one back, but doesn't use up the day.
+        let a = |recent: Vec<i64>, last: i64| log_upload_delay(recent, Some(last), vec![Warn], T);
+        assert_eq!(a(vec![], T - 60_000), LogUploadDelay { delay_ms: 4 * 60_000, wait: LogUploadWait::MinInterval });
+        assert_eq!(a(vec![T - 4 * 60_000], T - 60 * 60_000).delay_ms, 60_000);
+        assert_eq!(a(vec![], T - 10 * 60_000).delay_ms, DEBOUNCE_MS);
     }
 
     #[test]
@@ -508,14 +528,14 @@ mod tests {
         write(dir.path(), A, "a1\na2\n");
         write(dir.path(), B, "b1\nb2 still writ");
         write(dir.path(), "other.txt", "nope\n");
-        let p = log_upload_prepare(dir.path().to_string_lossy().into(), "fastify".into(), None, info(), vec![Playback, Crash], T).unwrap();
+        let p = log_upload_prepare(dir.path().to_string_lossy().into(), "fastify".into(), None, info(), vec![Warn, Crash], T).unwrap();
         assert_eq!(body_log(&p), "a1\na2\nb1\n");
         assert_eq!(p.lines, 3);
         assert!(!p.since_marker);
         assert_eq!(p.marker, Some(LogMarker { file: B.into(), offset: 3 }));
-        assert_eq!(p.key, "fastify/Pixel_9/2026-11-23/210409-crash_playback.log");
+        assert_eq!(p.key, "fastify/Pixel_9/2026-11-23/210409-crash_warn.log");
         let body = String::from_utf8(p.body).unwrap();
-        assert!(body.starts_with("app: v42\nreason: crash, playback\ntime: 2026-11-23T21:04:09Z\nlog since: oldest"), "{body}");
+        assert!(body.starts_with("app: v42\nreason: crash, warn\ntime: 2026-11-23T21:04:09Z\nlog since: oldest"), "{body}");
     }
 
     #[test]
@@ -524,16 +544,16 @@ mod tests {
         let d = dir.path().to_string_lossy().to_string();
         write(dir.path(), A, "a1\na2\n");
         let m = Some(LogMarker { file: A.into(), offset: 3 });
-        let p = log_upload_prepare(d.clone(), "fastify".into(), m.clone(), info(), vec![Jam], T).unwrap();
+        let p = log_upload_prepare(d.clone(), "fastify".into(), m.clone(), info(), vec![Warn], T).unwrap();
         assert_eq!(body_log(&p), "a2\n");
         assert!(p.since_marker);
         assert_eq!(p.marker, Some(LogMarker { file: A.into(), offset: 6 }));
         write(dir.path(), B, "b1\n");
-        let p = log_upload_prepare(d.clone(), "fastify".into(), m, info(), vec![Jam], T).unwrap();
+        let p = log_upload_prepare(d.clone(), "fastify".into(), m, info(), vec![Warn], T).unwrap();
         assert_eq!(body_log(&p), "a2\nb1\n");
         // Nothing new: empty log, marker stays put.
         let m = p.marker.clone();
-        let p = log_upload_prepare(d, "fastify".into(), m.clone(), info(), vec![Jam], T).unwrap();
+        let p = log_upload_prepare(d, "fastify".into(), m.clone(), info(), vec![Warn], T).unwrap();
         assert_eq!(body_log(&p), "");
         assert_eq!(p.marker, m);
     }
@@ -544,15 +564,15 @@ mod tests {
         let d = dir.path().to_string_lossy().to_string();
         write(dir.path(), B, "b1\n");
         let gone = Some(LogMarker { file: A.into(), offset: 100 });
-        let p = log_upload_prepare(d.clone(), "fastify".into(), gone, info(), vec![Connect], T).unwrap();
+        let p = log_upload_prepare(d.clone(), "fastify".into(), gone, info(), vec![Warn], T).unwrap();
         assert_eq!(body_log(&p), "b1\n");
         assert!(!p.since_marker);
         let past_end = Some(LogMarker { file: B.into(), offset: 100 });
-        let p = log_upload_prepare(d.clone(), "fastify".into(), past_end, info(), vec![Connect], T).unwrap();
+        let p = log_upload_prepare(d.clone(), "fastify".into(), past_end, info(), vec![Warn], T).unwrap();
         assert_eq!(body_log(&p), "b1\n");
         assert!(!p.since_marker);
         let newer = Some(LogMarker { file: "app-20261124-000000-000.log".into(), offset: 5 });
-        let p = log_upload_prepare(d, "fastify".into(), newer.clone(), info(), vec![Connect], T).unwrap();
+        let p = log_upload_prepare(d, "fastify".into(), newer.clone(), info(), vec![Warn], T).unwrap();
         assert_eq!(body_log(&p), "");
         assert_eq!(p.marker, Some(LogMarker { file: B.into(), offset: 3 }));
     }
