@@ -5,7 +5,7 @@
 #
 #   scripts/release-notes [rev]     default: HEAD
 #
-# A release is a tag v<versionCode> (scripts/publish tags it). Its notes are the
+# A release is a tag v<versionCode>. Its notes are the
 # subjects of the merges on main (--first-parent) since the previous release tag. Commits after the
 # newest tag form the release being built: v<scripts/version-code rev>. The oldest release (or the first
 # one, before any tag exists) gets the last $BASE merges.

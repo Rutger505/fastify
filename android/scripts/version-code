@@ -3,7 +3,7 @@
 #
 #   scripts/version-code [rev]     default: HEAD
 #
-# rev carries a release tag v<N> (scripts/publish tags each release): N. Otherwise the newest
+# rev carries a release tag v<N>: N. Otherwise the newest
 # v<N> tag in its history + 1, i.e. the release being built. No tag at all: the commit count
 # (how versions were numbered before, so the first tag continued from there).
 # Used by Gradle (versionCode/versionName), scripts/release-notes and scripts/publish.
