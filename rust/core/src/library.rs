@@ -3,6 +3,7 @@
 //! touches api.spotify.com.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use http::{HeaderMap, HeaderValue, Method, header};
 use librespot_core::{Session, SpotifyId};
@@ -14,6 +15,7 @@ use librespot_protocol::playlist4_external::SelectedListContent;
 use protobuf::{EnumOrUnknown, Message};
 
 use crate::CoreError;
+use crate::names::DisplayNames;
 
 #[derive(uniffi::Record, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ArtistRef {
@@ -284,7 +286,7 @@ fn playlist_image(
         .or_else(|| image_url(attrs.picture()))
 }
 
-pub async fn rootlist(session: &Session) -> Result<Vec<PlaylistInfo>, CoreError> {
+pub async fn rootlist(session: &Session, names: &Arc<DisplayNames>) -> Result<Vec<PlaylistInfo>, CoreError> {
     let mut out = Vec::new();
     let mut from = 0;
     loop {
@@ -321,86 +323,13 @@ pub async fn rootlist(session: &Session) -> Result<Vec<PlaylistInfo>, CoreError>
     }
     log::debug!("rootlist: {} playlists", out.len());
     let owners: HashSet<&str> = out.iter().map(|p| p.owner.as_str()).collect();
-    let names = display_names(session, owners.into_iter()).await;
+    let names = names.resolve(session, owners.into_iter()).await;
     for p in &mut out {
         if let Some(name) = names.get(&p.owner) {
             p.owner_name = name.clone();
         }
     }
     Ok(out)
-}
-
-/// Display names fetched this process, by username.
-fn display_name_cache() -> &'static std::sync::Mutex<HashMap<String, String>> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, String>>> =
-        std::sync::OnceLock::new();
-    CACHE.get_or_init(Default::default)
-}
-
-/// `name` from a user-profile-view response; None when missing or empty.
-fn profile_display_name(json: &[u8]) -> Option<String> {
-    let v: serde_json::Value = serde_json::from_slice(json).ok()?;
-    let name = v.get("name")?.as_str()?.trim();
-    (!name.is_empty()).then(|| name.to_owned())
-}
-
-/// Display names (profile nickname) for usernames, fetched in parallel and cached for the
-/// process. Failures are logged and left out (callers fall back to the username), and retried
-/// on the next call.
-pub async fn display_names<'a>(
-    session: &Session,
-    usernames: impl Iterator<Item = &'a str>,
-) -> HashMap<String, String> {
-    let mut out = HashMap::new();
-    let mut set = tokio::task::JoinSet::new();
-    for user in usernames.filter(|u| !u.is_empty()) {
-        if let Some(name) = display_name_cache().lock().unwrap().get(user) {
-            out.insert(user.to_owned(), name.clone());
-            continue;
-        }
-        let (session, user) = (session.clone(), user.to_owned());
-        set.spawn(async move {
-            let r = session
-                .spclient()
-                .get_user_profile(&user, Some(0), Some(0))
-                .await;
-            (user, r)
-        });
-    }
-    let (mut fetched, mut failed) = (0, 0);
-    while let Some(joined) = set.join_next().await {
-        let (user, r) = match joined {
-            Ok(v) => v,
-            Err(e) => {
-                log::warn!("display name task: {e}");
-                failed += 1;
-                continue;
-            }
-        };
-        match r.map(|b| profile_display_name(&b)) {
-            Ok(Some(name)) => {
-                log::debug!("display name {user} -> {name}");
-                display_name_cache()
-                    .lock()
-                    .unwrap()
-                    .insert(user.clone(), name.clone());
-                out.insert(user, name);
-                fetched += 1;
-            }
-            Ok(None) => {
-                log::warn!("display name of {user}: profile has no name");
-                failed += 1;
-            }
-            Err(e) => {
-                log::warn!("display name of {user}: {e}");
-                failed += 1;
-            }
-        }
-    }
-    if fetched + failed > 0 {
-        log::info!("display names: fetched {fetched}, failed {failed}");
-    }
-    out
 }
 
 pub async fn playlist_tracks(session: &Session, id: &str) -> Result<Vec<TrackInfo>, CoreError> {
@@ -627,7 +556,7 @@ fn parse_recently_played(json: &[u8]) -> Result<Vec<PlayedContext>, CoreError> {
 
 /// Headers of playlists outside the rootlist (name, owner + display name, cover, length), fetched
 /// in parallel. Failures are logged and left out.
-pub async fn playlist_infos(session: &Session, ids: &[String]) -> Vec<PlaylistInfo> {
+pub async fn playlist_infos(session: &Session, ids: &[String], names: &Arc<DisplayNames>) -> Vec<PlaylistInfo> {
     let mut set = tokio::task::JoinSet::new();
     for (i, id) in ids.iter().enumerate() {
         let (session, id) = (session.clone(), id.clone());
@@ -644,7 +573,7 @@ pub async fn playlist_infos(session: &Session, ids: &[String]) -> Vec<PlaylistIn
     found.sort_by_key(|(i, _)| *i);
     let mut out: Vec<PlaylistInfo> = found.into_iter().map(|(_, p)| p).collect();
     let owners: HashSet<String> = out.iter().map(|p| p.owner.clone()).collect();
-    let names = display_names(session, owners.iter().map(String::as_str)).await;
+    let names = names.resolve(session, owners.iter().map(String::as_str)).await;
     for p in &mut out {
         if let Some(name) = names.get(&p.owner) {
             p.owner_name = name.clone();
@@ -941,15 +870,6 @@ mod tests {
         assert_eq!(got[2], PlayedContext { kind: "liked".into(), id: "liked".into(), last_played_ms: 1793304153000 });
         assert_eq!(got[3].kind, "album");
         assert!(parse_recently_played(b"{}").is_err());
-    }
-
-    #[test]
-    fn profile_name() {
-        let json = br#"{"uri":"spotify:user:rutger.pronk14","name":"Rutger007","followers_count":8}"#;
-        assert_eq!(profile_display_name(json).as_deref(), Some("Rutger007"));
-        assert_eq!(profile_display_name(br#"{"uri":"spotify:user:x","name":" "}"#), None);
-        assert_eq!(profile_display_name(br#"{"uri":"spotify:user:x"}"#), None);
-        assert_eq!(profile_display_name(b"not json"), None);
     }
 
     #[test]

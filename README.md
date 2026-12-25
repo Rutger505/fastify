@@ -28,6 +28,10 @@ desktop client id, the same way librespot does.
   files vanished that LRU didn't remove (usage record in `files/audio-cache.json`). Old pinned
   downloads (`files/downloads`) move into the cache at startup until the dir is gone. Older installs'
   `cacheDir/audio` and `cacheDir/images` (Coil, 256 MB) move to `noBackupFilesDir` once (`CacheDirs`).
+- **Owner names** (`rust/core/src/names.rs`): playlist owners' display names from
+  `/user-profile-view/v3/profile/<u>`, kept in `files/display-names.json` (refetched after 7 days, the old name shown
+  meanwhile; profiles without a name are remembered too). Max 4 requests at a time; a 429 pauses fetching for 60 s
+  (one WARN, usernames shown meanwhile). Fetching every owner at each start, two batches at once, got 429s.
 - **Settings** (Home → gear): volume normalisation (on/off + level), cache limit, audio cache size +
   track count, covers (Coil disk cache, 256 MB), clear per kind.
 - **Volume normalisation** (Spotify's "Normalize volume"): the 0xa7-byte Spotify header (kept in
