@@ -18,9 +18,10 @@ const REGION: &str = "us-east-1";
 const MAX_BODY: usize = 1_000_000;
 /// Triggers within this window become one upload.
 pub const DEBOUNCE_MS: i64 = 5_000;
-/// Between two automatic uploads (crash excepted).
+/// Between two automatic attempts, failed ones too (crash excepted).
 pub const MIN_INTERVAL_MS: i64 = 5 * 60_000;
-/// Automatic uploads per rolling 24 h.
+/// Successful automatic uploads per rolling 24 h. Failed attempts don't count: offline (warnings
+/// pile up) they would use up the day, and the first upload once back online would wait for hours.
 pub const DAILY_CAP: usize = 12;
 const DAY_MS: i64 = 24 * 3_600_000;
 
@@ -123,9 +124,10 @@ pub struct LogUploadDelay {
     pub wait: LogUploadWait,
 }
 
-/// When the next automatic upload may run. `recent`: epoch ms of earlier automatic uploads.
+/// When the next automatic upload may run. `recent`: epoch ms of earlier successful automatic
+/// uploads; `last_attempt`: epoch ms of the last automatic attempt, failed or not.
 #[uniffi::export]
-pub fn log_upload_delay(recent: Vec<i64>, reasons: Vec<LogUploadReason>, now_ms: i64) -> LogUploadDelay {
+pub fn log_upload_delay(recent: Vec<i64>, last_attempt: Option<i64>, reasons: Vec<LogUploadReason>, now_ms: i64) -> LogUploadDelay {
     let mut recent: Vec<i64> = recent.into_iter().filter(|t| now_ms - t < DAY_MS).collect();
     recent.sort_unstable();
     let mut delay = LogUploadDelay { delay_ms: DEBOUNCE_MS, wait: LogUploadWait::Debounce };
@@ -134,7 +136,7 @@ pub fn log_upload_delay(recent: Vec<i64>, reasons: Vec<LogUploadReason>, now_ms:
             delay = LogUploadDelay { delay_ms: ms, wait };
         }
     };
-    if let Some(last) = recent.last()
+    if let Some(last) = recent.last().copied().max(last_attempt)
         && !reasons.contains(&LogUploadReason::Crash)
     {
         later(last + MIN_INTERVAL_MS - now_ms, LogUploadWait::MinInterval);
@@ -146,7 +148,7 @@ pub fn log_upload_delay(recent: Vec<i64>, reasons: Vec<LogUploadReason>, now_ms:
     delay
 }
 
-/// `recent` plus an upload at `now_ms`, without entries older than the cap window.
+/// `recent` plus a successful upload at `now_ms`, without entries older than the cap window.
 #[uniffi::export]
 pub fn log_upload_record(recent: Vec<i64>, now_ms: i64) -> Vec<i64> {
     let mut out: Vec<i64> = recent.into_iter().filter(|t| now_ms - t < DAY_MS).collect();
@@ -497,7 +499,7 @@ mod tests {
 
     #[test]
     fn delays() {
-        let d = |recent: Vec<i64>, reasons: Vec<LogUploadReason>| log_upload_delay(recent, reasons, T);
+        let d = |recent: Vec<i64>, reasons: Vec<LogUploadReason>| log_upload_delay(recent, None, reasons, T);
         assert_eq!(d(vec![], vec![Warn]), LogUploadDelay { delay_ms: DEBOUNCE_MS, wait: LogUploadWait::Debounce });
         assert_eq!(d(vec![T - 60_000], vec![Warn]), LogUploadDelay { delay_ms: 4 * 60_000, wait: LogUploadWait::MinInterval });
         assert_eq!(d(vec![T - 60_000], vec![Crash, Warn]).delay_ms, DEBOUNCE_MS);
@@ -508,6 +510,11 @@ mod tests {
         // Older than a day doesn't count.
         let old: Vec<i64> = (0..DAILY_CAP as i64).map(|i| T - DAY_MS - i).collect();
         assert_eq!(d(old, vec![Warn]).delay_ms, DEBOUNCE_MS);
+        // A failed attempt holds the next one back, but doesn't use up the day.
+        let a = |recent: Vec<i64>, last: i64| log_upload_delay(recent, Some(last), vec![Warn], T);
+        assert_eq!(a(vec![], T - 60_000), LogUploadDelay { delay_ms: 4 * 60_000, wait: LogUploadWait::MinInterval });
+        assert_eq!(a(vec![T - 4 * 60_000], T - 60 * 60_000).delay_ms, 60_000);
+        assert_eq!(a(vec![], T - 10 * 60_000).delay_ms, DEBOUNCE_MS);
     }
 
     #[test]
