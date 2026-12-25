@@ -61,7 +61,7 @@ sealed interface UpdateStatus {
 
 /**
  * Self-update from GitHub Releases, the way app stores do it:
- * - Check: on app start, on foreground (at most every 30 min) and from [UpdateWorker] every 6 h
+ * - Check: on app start, on foreground (at most every 30 min) and from [UpdateWorker] every 2 h
  *   (WorkManager, unmetered network, battery not low), also while the app is closed.
  * - Download + verify sha256, into noBackupFilesDir (cacheDir gets evicted while a session waits).
  * - Install: when Fastify is the installer of record, commit the session with
@@ -101,7 +101,7 @@ class Updater(
             .build()
         WorkManager.getInstance(app).enqueueUniquePeriodicWork(
             UpdateWorker.NAME,
-            ExistingPeriodicWorkPolicy.KEEP,
+            ExistingPeriodicWorkPolicy.UPDATE,
             PeriodicWorkRequestBuilder<UpdateWorker>(CHECK_INTERVAL_HOURS, TimeUnit.HOURS).setConstraints(constraints).build(),
         )
     }
@@ -466,7 +466,7 @@ class Updater(
     }
 
     companion object {
-        const val CHECK_INTERVAL_HOURS = 6L
+        const val CHECK_INTERVAL_HOURS = 2L
         const val FOREGROUND_CHECK_MS = 30 * 60 * 1000L
         const val CONSTRAINT_TIMEOUT_MS = 24 * 60 * 60 * 1000L
         /** Grace on top of [CONSTRAINT_TIMEOUT_MS] for Android's own timeout result to arrive. */

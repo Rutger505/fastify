@@ -318,7 +318,7 @@ Rocky's own config, not in this repo.
 
 The app updates itself from GitHub Releases (`update/Updater.kt`), the way app stores do it:
 
-- **Check** `releases/latest/download/version.json`: at launch, on foreground (at most every 30 min) and every 6 h from a
+- **Check** `releases/latest/download/version.json`: at launch, on foreground (at most every 30 min) and every 2 h from a
   WorkManager job (unmetered network, battery not low), also while the app is closed.
 - **Download** the APK to `noBackupFilesDir/updates` (not the cache: Android evicts that) and verify its sha256.
 - **Install** with `PackageInstaller.commitSessionAfterInstallConstraintsAreMet`: Android installs it
