@@ -316,9 +316,9 @@ Rocky's own config, not in this repo.
 
 ## Updates
 
-The app updates itself from the CDN (`update/Updater.kt`), the way app stores do it:
+The app updates itself from GitHub Releases (`update/Updater.kt`), the way app stores do it:
 
-- **Check** `version.json`: at launch, on foreground (at most every 30 min) and every 6 h from a
+- **Check** `releases/latest/download/version.json`: at launch, on foreground (at most every 30 min) and every 6 h from a
   WorkManager job (unmetered network, battery not low), also while the app is closed.
 - **Download** the APK to `noBackupFilesDir/updates` (not the cache: Android evicts that) and verify its sha256.
 - **Install** with `PackageInstaller.commitSessionAfterInstallConstraintsAreMet`: Android installs it
@@ -336,16 +336,19 @@ The app updates itself from the CDN (`update/Updater.kt`), the way app stores do
   tag), so releases count up by one. Builds between releases share the next number. Before the first
   tag it was the commit count, so the tags continue from v179. The version shown everywhere is
   `v<versionCode>`; the git hash only appears in Diagnostics and logs.
-- Publish: `scripts/publish` uploads `fastify-<versionCode>.apk`, `fastify.apk` and then `version.json`,
-  and verifies each one. It refuses dirty builds and versionCodes that aren't newer. Safe against
-  parallel builds/publishes: one publish at a time (flock), works on a private APK copy, the APK must
-  carry HEAD's commit (`commit` in `assets/release-notes.json`) and HEAD must be on origin/main, and it
-  claims `v<versionCode>` by pushing the tag (no force) before uploading.
-- Updates only install over the same signing key (`~/.local/share/android/debug.keystore` on the VM).
+- Release: `gh workflow run release.yml`, by hand because every release is an update on the phone.
+  GitHub Actions (`.github/workflows/release.yml`) tests the core, builds the APK from main and runs
+  `scripts/publish`: it checks the signing key, version and commit, then creates release
+  `v<versionCode>` (and with it the tag) with `fastify.apk` and `version.json`. A failed run leaves
+  no tag or release behind.
+- Updates only install over the same signing key: repo secret `ANDROID_KEYSTORE_BASE64`, original in
+  `~/.local/share/android/debug.keystore` on the VM. Secret `FASTIFY_LOGS_ENV_FILE` holds the log upload key.
+- Manual install: <https://github.com/Rutger505/fastify/releases/latest/download/fastify.apk>.
+- v186 and older look at `https://cdn.rutgerpronk.com/artifacts/fastify/version.json`, which stays at v187.
 - Debug builds only update when built with `FASTIFY_UPDATE_URL=<base url>`.
 
 Release notes: `scripts/release-notes` turns the `Merge <branch>: <description>` subjects on main
-since the previous `v<versionCode>` tag into notes (publish tags each release). Gradle bundles all of
+since the previous `v<versionCode>` tag into notes (each release has a tag). Gradle bundles all of
 them as `assets/release-notes.json` (task `releaseNotes<Variant>`), publish copies the new version's
 into `version.json` (`notes`, optional). The app shows them on the Home update card before
 installing, in a dismissable "What's new" card after an update (every version since the last one

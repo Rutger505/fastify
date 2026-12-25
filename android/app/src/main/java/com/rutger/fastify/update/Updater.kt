@@ -29,10 +29,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
-/** CDN manifest written by android/scripts/publish next to the APK. [notes]: absent in version.json files before release notes. */
+/** version.json, written by android/scripts/publish. [apk]: URL, absolute or relative to the manifest. [notes]: absent in version.json files before release notes. */
 @Serializable
 data class Release(
     val versionCode: Int,
@@ -59,7 +60,7 @@ sealed interface UpdateStatus {
 }
 
 /**
- * Self-update from the CDN, the way app stores do it:
+ * Self-update from GitHub Releases, the way app stores do it:
  * - Check: on app start, on foreground (at most every 30 min) and from [UpdateWorker] every 6 h
  *   (WorkManager, unmetered network, battery not low), also while the app is closed.
  * - Download + verify sha256, into noBackupFilesDir (cacheDir gets evicted while a session waits).
@@ -131,7 +132,7 @@ class Updater(
                 _status.value = UpdateStatus.Failed("check: ${e.javaClass.simpleName}: ${e.message}", null)
                 return@withLock describe()
             }
-            AppLog.d("Update", "check (${if (fromWorker) "worker" else "app"}): CDN has v${release.versionCode}, running v${BuildConfig.VERSION_CODE}")
+            AppLog.d("Update", "check (${if (fromWorker) "worker" else "app"}): latest is v${release.versionCode}, running v${BuildConfig.VERSION_CODE}")
             if (release.versionCode <= BuildConfig.VERSION_CODE) {
                 dir.deleteRecursively()
                 abandonAllSessions()
@@ -308,7 +309,7 @@ class Updater(
         dir.mkdirs()
         val part = File(dir, target.name + ".part")
         val digest = MessageDigest.getInstance("SHA-256")
-        val req = Request.Builder().url("$baseUrl/${r.apk}").build()
+        val req = Request.Builder().url("$baseUrl/".toHttpUrl().resolve(r.apk) ?: error("bad apk URL ${r.apk}")).build()
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("HTTP ${resp.code} for ${r.apk}: ${runCatching { resp.peekBody(200).string() }.getOrDefault("").replace('\n', ' ')}")
             resp.body.byteStream().use { input ->
