@@ -336,7 +336,8 @@ The app updates itself from GitHub Releases (`update/Updater.kt`), the way app s
   tag), so releases count up by one. Builds between releases share the next number. Before the first
   tag it was the commit count, so the tags continue from v179. The version shown everywhere is
   `v<versionCode>`; the git hash only appears in Diagnostics and logs.
-- Release: `gh workflow run release.yml`, by hand because every release is an update on the phone.
+- Release: every push to main that changes `android/` or `rust/` (not docs, the probe or the publish
+  script); a newer push cancels a running build. By hand: `gh workflow run release.yml`.
   GitHub Actions (`.github/workflows/release.yml`) tests the core, builds the APK from main and runs
   `scripts/publish`: it checks the signing key, version and commit, then creates release
   `v<versionCode>` (and with it the tag) with `fastify.apk` and `version.json`. A failed run leaves
