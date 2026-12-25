@@ -324,18 +324,6 @@ class LibraryRepository(
         }.toHashSet()
     }
 
-    /** Remove one row: the [occurrence]-th copy of the track in the playlist as shown. */
-    suspend fun removeFromPlaylist(playlist: Collection, track: Track, occurrence: Int) = withContext(Dispatchers.IO) {
-        timed("remove ${track.id} from ${playlist.id}") {
-            core().playlistRemove(playlist.id, track.id, occurrence.toUInt())
-        }
-        cachedTracks(playlist)?.let { list ->
-            var seen = -1
-            val index = list.indexOfFirst { it.id == track.id && ++seen == occurrence }
-            if (index >= 0) updateSnapshot(playlist.cacheKey, list.toMutableList().apply { removeAt(index) })
-        }
-    }
-
     /**
      * Like or unlike, optimistic: [likedIds] changes right away and rolls back when the core call
      * fails (rethrown, the caller shows it). [source] is only for the log line.

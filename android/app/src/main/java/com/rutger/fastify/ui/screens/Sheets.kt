@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.RangeSlider
@@ -41,14 +42,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCut
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.RemoveCircleOutline
@@ -106,22 +104,20 @@ import kotlin.math.roundToLong
 /** What a track's "⋮" menu is about: the track and where it is shown. */
 data class TrackMenu(
     val track: Track,
-    /** Playlist/album/liked list the row belongs to, enables "Remove from this playlist". */
+    /** List the row belongs to: hides "Go to album" on that album's own page. */
     val context: Collection? = null,
-    /** Which copy of the track in [context] (0-based), for removing exactly that row. */
-    val occurrence: Int = 0,
     /** Opened from the now-playing screen: adds "Show lyrics". */
     val inPlayer: Boolean = false,
     /** Row in the play queue: adds "Remove from queue". */
     val queueIndex: Int? = null,
-    /** Open straight on "Add to playlist" (player add button). */
-    val addToPlaylist: Boolean = false,
+    /** Open straight on "Edit playlist" (player add button). */
+    val editPlaylist: Boolean = false,
 )
 
 /** Sheet pages; Main first: moving to a higher ordinal slides forward. */
 private const val LIKED_KEY = "liked"
 
-private enum class MenuPage { Main, AddToPlaylist, Artists, Trim }
+private enum class MenuPage { Main, EditPlaylist, Artists, Trim }
 
 fun Context.toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
@@ -177,7 +173,7 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
     val nav = LocalNavigator.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
-    var page by remember { mutableStateOf(if (menu.addToPlaylist) MenuPage.AddToPlaylist else MenuPage.Main) }
+    var page by remember { mutableStateOf(if (menu.editPlaylist) MenuPage.EditPlaylist else MenuPage.Main) }
     var creating by remember { mutableStateOf(false) }
     val likedIds by c.library.likedIds.collectAsStateWithLifecycle()
     val likedError by c.library.likedError.collectAsStateWithLifecycle()
@@ -230,34 +226,7 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
             Column(Modifier.fillMaxWidth()) {
                 when (shown) {
                     MenuPage.Main -> {
-                        val liked = trackLiked == true
-                        if (trackLiked == null) {
-                            MenuItem(Icons.Default.FavoriteBorder, "Liked Songs", enabled = false,
-                                detail = likedError?.let { "Loading failed: $it" } ?: "Loading…") {}
-                        } else MenuItem(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                            if (liked) "Remove from Liked Songs" else "Add to Liked Songs", tint = if (liked) Green else null) {
-                            c.write(context, "Like", if (liked) "Removed from Liked Songs" else "Added to Liked Songs") {
-                                c.library.setLiked(track, !liked, "track menu")
-                            }
-                            close()
-                        }
-                        MenuItem(Icons.AutoMirrored.Filled.PlaylistAdd, "Add to playlist") { page = MenuPage.AddToPlaylist }
-                        val ctx = menu.context
-                        if (ctx != null && ctx.kind == CollectionKind.PLAYLIST && (ctx.owner == null || username == null || ctx.owner == username)) {
-                            MenuItem(Icons.Default.RemoveCircleOutline, "Remove from this playlist") {
-                                c.write(context, "Remove", "Removed from ${ctx.title}") {
-                                    c.library.removeFromPlaylist(ctx, track, menu.occurrence)
-                                }
-                                close()
-                            }
-                        }
-                        if (ctx?.kind == CollectionKind.LIKED || ctx?.kind == CollectionKind.ARTIST_LIKED) {
-                            // Liked Songs is a list too: removing from it is unliking.
-                            MenuItem(Icons.Default.RemoveCircleOutline, "Remove from Liked Songs") {
-                                c.write(context, "Remove", "Removed from Liked Songs") { c.library.setLiked(track, false, "track menu") }
-                                close()
-                            }
-                        }
+                        MenuItem(Icons.Default.Edit, "Edit playlist") { page = MenuPage.EditPlaylist }
                         if (menu.queueIndex != null) {
                             MenuItem(Icons.Default.RemoveCircleOutline, "Remove from queue") {
                                 c.player.removeFromQueue(menu.queueIndex)
@@ -274,6 +243,7 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
                             MenuItem(Icons.Default.Lyrics, "Show lyrics") { close { nav.openLyrics() } }
                         }
                         val album = track.albumCollection()
+                        val ctx = menu.context
                         if (album != null && !(ctx?.kind == CollectionKind.ALBUM && ctx.id == album.id)) {
                             MenuItem(Icons.Default.Album, "Go to album") { close { nav.openCollection(album) } }
                         }
@@ -302,8 +272,8 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
                         }
                     }
 
-                    MenuPage.AddToPlaylist -> {
-                        SheetTitle("Add to playlist")
+                    MenuPage.EditPlaylist -> {
+                        SheetTitle("Edit playlist")
                         val playlists = remember(username) { c.library.editablePlaylists(username) }
                         // Which playlists already have the track: cached snapshots first, then Spotify's truth.
                         // Tapping one that has it removes it (every copy), so a track is never added twice.

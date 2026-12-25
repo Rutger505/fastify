@@ -438,7 +438,7 @@ fun PlayerScreen(onClose: () -> Unit) {
                             }
                         }
                     }
-                    menu = TrackMenu(track, inPlayer = true, addToPlaylist = true)
+                    menu = TrackMenu(track, inPlayer = true, editPlaylist = true)
                 }) {
                     Icon(if (liked == true) Icons.Default.CheckCircle else Icons.Default.AddCircleOutline,
                         when (liked) {

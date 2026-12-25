@@ -62,7 +62,7 @@ import com.rutger.fastify.data.Track
 import com.rutger.fastify.ui.LocalNavigator
 import com.rutger.fastify.ui.theme.Green
 
-/** A row as shown: the track plus which copy of it this is in the full list (for removal). */
+/** A row as shown: the track plus which copy of it this is in the full list (for a unique row key). */
 private data class ShownRow(val track: Track, val occurrence: Int)
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -240,7 +240,7 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
                     t,
                     playing = playerState.current?.id == t.id,
                     onClick = { c.player.play(shownTracks, shown.indexOf(row), contextUri = collection.contextUri(c.username.value), contextTitle = playTitle); c.contextHistory.record(collection) },
-                    onMore = { menu = TrackMenu(t, context = collection, occurrence = row.occurrence) },
+                    onMore = { menu = TrackMenu(t, context = collection) },
                     onSwipeQueue = { c.player.addToQueue(t) },
                 )
             }
