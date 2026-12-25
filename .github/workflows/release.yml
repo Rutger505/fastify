@@ -1,11 +1,15 @@
 name: Release
 
-# Every release is an update on the phone, so only by hand: gh workflow run release.yml
+# Every release is an update on the phone: only for changes that end up in the app.
 on:
+  push:
+    branches: [main]
+    paths: ["android/**", "!android/scripts/publish", "rust/**", "!rust/probe/**"]
   workflow_dispatch:
 
 concurrency:
   group: release
+  cancel-in-progress: true
 
 permissions:
   contents: read

@@ -52,6 +52,9 @@ jq -n --argjson code "$code" --arg name "$name" \
 cat "$TMP/version.json"
 if [ -n "${DRY_RUN:-}" ]; then echo "dry run: $tag not published"; exit 0; fi
 
-if gh release view "$tag" >/dev/null 2>&1; then echo "$tag is already released, nothing to do"; exit 0; fi
+case "$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null || true)" in
+  false) echo "$tag is already released, nothing to do"; exit 0;;
+  true) gh release delete "$tag" --yes;;  # left by a run that a newer push cancelled mid-upload
+esac
 gh release create "$tag" --target "$head" --latest --title "$tag" \
   --notes "$(jq -r '.notes[] | "- " + .' "$TMP/version.json")" "$TMP/fastify.apk" "$TMP/version.json"

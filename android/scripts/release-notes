@@ -11,7 +11,7 @@
 # one, before any tag exists) gets the last $BASE merges.
 #
 # Subjects are "Merge <branch>: <description>" (AGENTS.md): only the description is kept, merges
-# without one ("Merge liked-home", "Merge branch 'x'") are dropped, and so are issue refs "(closes #n)".
+# without one ("Merge liked-home", "Merge branch 'x'") or without app changes (docs) are dropped, and so are issue refs "(closes #n)".
 # Used by Gradle (bundled as assets/release-notes.json) and scripts/publish (notes in version.json).
 set -euo pipefail
 
@@ -19,7 +19,7 @@ REV="${1:-HEAD}"
 BASE=20
 
 notes() { # git-log range args…
-  git log --first-parent --merges --format=%s "$@" |
+  git log --first-parent --merges --format=%s "$@" -- :/android :/rust |
     sed -n 's/^Merge [^:]*: *\(.\)/\u\1/p' |
     sed -E 's/ *\((closes |fixes )?#[0-9]+\)//g' |
     jq -R . | jq -s .
