@@ -3,7 +3,9 @@ package com.rutger.fastify.ui.screens
 import com.rutger.fastify.ui.theme.Green
 import com.rutger.fastify.ui.fast
 import android.text.Html
+import android.icu.text.CompactDecimalFormat
 import java.text.NumberFormat
+import java.util.Locale
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -71,6 +73,9 @@ import com.rutger.fastify.ui.LocalNavigator
 private const val POPULAR_STEP = 5
 
 private val streamsFormat: NumberFormat = NumberFormat.getIntegerInstance()
+
+/** "1.7B": leaves room for the title in track rows. */
+private val playcountFormat = CompactDecimalFormat.getInstance(Locale.US, CompactDecimalFormat.CompactStyle.SHORT)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -168,7 +173,7 @@ fun ArtistScreen(artistId: String) {
                     TrackRow(
                         t, playing = playerState.current?.id == t.id, onClick = { c.player.play(top, i, contextUri = "spotify:artist:$artistId", contextTitle = artist.name) },
                         onMore = { menu = TrackMenu(t) }, onEditPlaylists = { menu = TrackMenu(t, editPlaylist = true) }, number = i + 1,
-                        trailing = artist.playcounts[t.id]?.let { streamsFormat.format(it) },
+                        trailing = artist.playcounts[t.id]?.let { playcountFormat.format(it) },
                         modifier = Modifier.animateItem(fast(), fast(), fast()),
                         onSwipeQueue = { c.player.addToQueue(t) },
                     )
