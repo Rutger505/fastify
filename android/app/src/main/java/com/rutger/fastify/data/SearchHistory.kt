@@ -32,9 +32,7 @@ class SearchHistory(private val file: File) {
     private fun save(list: List<String>) {
         _items.value = list
         runCatching {
-            val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.writeText(Json.encodeToString(serializer, list))
-            tmp.renameTo(file)
+            file.writeAtomic(Json.encodeToString(serializer, list))
         }.onFailure { com.rutger.fastify.diag.AppLog.w("SearchHistory", "save failed", it) }
     }
 

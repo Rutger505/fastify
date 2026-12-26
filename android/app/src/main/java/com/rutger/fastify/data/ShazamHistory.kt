@@ -49,9 +49,7 @@ class ShazamHistory(private val file: File, private val seenFile: File) {
     private fun save(list: List<ShazamResult>) {
         _items.value = list
         runCatching {
-            val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.writeText(json.encodeToString(serializer, list))
-            tmp.renameTo(file)
+            file.writeAtomic(json.encodeToString(serializer, list))
         }.onFailure { com.rutger.fastify.diag.AppLog.w("ShazamHistory", "save failed", it) }
     }
 
