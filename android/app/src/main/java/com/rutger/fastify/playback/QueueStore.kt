@@ -1,6 +1,7 @@
 package com.rutger.fastify.playback
 
 import com.rutger.fastify.data.Track
+import com.rutger.fastify.data.writeAtomic
 import java.io.File
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -38,9 +39,7 @@ class QueueStore(private val file: File) {
 
     @Synchronized
     fun save(queue: SavedQueue) {
-        val tmp = File(file.parentFile, file.name + ".tmp")
-        tmp.writeText(json.encodeToString(SavedQueue.serializer(), queue))
-        tmp.renameTo(file)
+        file.writeAtomic(json.encodeToString(SavedQueue.serializer(), queue))
     }
 
     fun clear() {

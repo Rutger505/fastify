@@ -84,6 +84,8 @@ desktop client id, the same way librespot does.
 1. **No login on launch.** librespot stores reusable credentials after the first OAuth login.
 2. **UI from disk.** Home and collection screens are JSON snapshots, read synchronously for the
    first frame, then refreshed in the background. Covers come from Coil's 256 MB disk cache.
+   An edit (like, follow, playlist change) goes into the snapshot at once; a refresh that was
+   already running then is fetched again, so its older answer never undoes the edit.
 3. **Hot resume.** The last queue and position are restored *paused and prepared* when the
    playback service starts. When the track's audio file and key are on disk, ExoPlayer is ready
    before you tap play, and no session is needed.

@@ -127,7 +127,10 @@ class LibraryRepository(
         }
     }
 
-    private suspend fun refreshLiked() = updateSnapshot(Collection.Liked.cacheKey, fetchTracks(Collection.Liked))
+    private suspend fun refreshLiked() {
+        store.refresh(Collection.Liked.cacheKey, TRACKS) { fetchTracks(Collection.Liked) }
+        _changes.tryEmit(Collection.Liked.cacheKey)
+    }
 
     private val _playlistArtwork = MutableStateFlow<Map<String, List<String?>>>(emptyMap())
 
@@ -213,9 +216,7 @@ class LibraryRepository(
     suspend fun loadFollowedIds() = withContext(Dispatchers.IO) {
         if (!followedIdsLoaded.compareAndSet(false, true)) return@withContext
         try {
-            val ids = timed("followed artists") { core().followedArtistIds() }.toSet()
-            _followedIds.value = ids
-            store.write(FOLLOWED_ARTISTS, IDS, ids.toList())
+            _followedIds.value = store.refresh(FOLLOWED_ARTISTS, IDS) { timed("followed artists") { core().followedArtistIds() } }.toSet()
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             followedIdsLoaded.set(false)
@@ -226,27 +227,19 @@ class LibraryRepository(
     /** Follow or unfollow; throws the core's error. Updates the followed ids and the artist snapshot. */
     suspend fun setFollowed(artistId: String, name: String, followed: Boolean) = withContext(Dispatchers.IO) {
         val what = if (followed) "follow" else "unfollow"
-        val start = System.currentTimeMillis()
-        try {
+        logged("$what artist $artistId ($name) from UI") {
             if (followed) core().followArtist(artistId) else core().unfollowArtist(artistId)
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            AppLog.w("Library", "$what artist $artistId ($name) from UI failed after ${System.currentTimeMillis() - start} ms", e)
-            throw e
         }
-        AppLog.i("Library", "$what artist $artistId ($name) from UI: ok in ${System.currentTimeMillis() - start} ms")
         recordFollowed(artistId, followed)
-        cachedArtist(artistId)?.let { store.write("artist_$artistId", ArtistPageData.serializer(), it.copy(followed = followed)) }
+        store.update("artist_$artistId", ArtistPageData.serializer()) { it.copy(followed = followed) }
     }
 
     /** Keep the followed id set in line with what an artist fetch or a follow call just told us. */
     private fun recordFollowed(artistId: String, followed: Boolean) {
-        val ids = _followedIds.value ?: return
-        if ((artistId in ids) == followed) return
-        AppLog.d("Library", "followed ids: artist $artistId followed=$followed (was ${!followed})")
-        val updated = if (followed) ids + artistId else ids - artistId
-        _followedIds.value = updated
-        store.write(FOLLOWED_ARTISTS, IDS, updated.toList())
+        val ids = _followedIds.value
+        if (ids != null && (artistId in ids) == followed) return
+        AppLog.d("Library", "followed ids: artist $artistId followed=$followed (was ${if (ids == null) "unknown" else "${!followed}"})")
+        store.update(FOLLOWED_ARTISTS, IDS) { if (followed) (it + artistId).distinct() else it - artistId }?.let { _followedIds.value = it.toSet() }
     }
 
     /** Lyrics; the core caches them per track (including "none"), so a repeat needs no session. */
@@ -293,24 +286,20 @@ class LibraryRepository(
 
     /** Adds the track unless it's already in the playlist (checked server-side). Returns whether it was added. */
     suspend fun addToPlaylist(playlist: Collection, track: Track): Boolean = withContext(Dispatchers.IO) {
-        val start = System.currentTimeMillis()
-        val added = try {
+        val added = logged("add track ${track.id} to playlist ${playlist.id}", result = { if (it) "added" else "already in it" }) {
             core().playlistAdd(playlist.id, listOf(track.id)) > 0u
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            AppLog.w("Library", "add track ${track.id} to playlist ${playlist.id} failed after ${System.currentTimeMillis() - start} ms", e)
-            throw e
         }
-        AppLog.i("Library", "add track ${track.id} to playlist ${playlist.id}: ${if (added) "added" else "already in it"} in ${System.currentTimeMillis() - start} ms")
-        cachedTracks(playlist)?.let { list -> if (list.none { it.id == track.id }) updateSnapshot(playlist.cacheKey, list + track) }
+        editTracks(playlist.cacheKey) { list -> if (list.any { it.id == track.id }) list else list + track }
         added
     }
 
     /** Removes every copy of the track. Returns how many rows were removed. */
     suspend fun removeAllFromPlaylist(playlist: Collection, track: Track): Int = withContext(Dispatchers.IO) {
-        val removed = timed("remove all ${track.id} from ${playlist.id}") { core().playlistRemoveAll(playlist.id, track.id) }
-        cachedTracks(playlist)?.let { list -> if (list.any { it.id == track.id }) updateSnapshot(playlist.cacheKey, list.filter { it.id != track.id }) }
-        removed.toInt()
+        val removed = logged("remove track ${track.id} from playlist ${playlist.id}", result = { "$it removed" }) {
+            core().playlistRemoveAll(playlist.id, track.id).toInt()
+        }
+        editTracks(playlist.cacheKey) { list -> list.filter { it.id != track.id } }
+        removed
     }
 
     /** Ids of [playlists] whose cached snapshot contains the track (instant, may be stale or missing). */
@@ -334,27 +323,23 @@ class LibraryRepository(
         likeWrites.incrementAndGet()
         likesInFlight.incrementAndGet()
         setLikedId(track.id, liked)
-        val start = System.currentTimeMillis()
         try {
             // In tap order: like then a quick unlike must reach Spotify in that order.
-            likeLock.withLock { core().setLiked(listOf(track.id), liked) }
+            likeLock.withLock { logged("$what track ${track.id} from $source") { core().setLiked(listOf(track.id), liked) } }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             setLikedId(track.id, wasLiked)
-            AppLog.w("Library", "$what track ${track.id} from $source failed after ${System.currentTimeMillis() - start} ms, rolled back to liked=$wasLiked", e)
+            AppLog.i("Library", "$what track ${track.id} rolled back to liked=$wasLiked")
             throw e
         } finally {
             likesInFlight.decrementAndGet()
         }
-        AppLog.i("Library", "$what track ${track.id} from $source: ok in ${System.currentTimeMillis() - start} ms")
-        val cached = cachedTracks(Collection.Liked)
-        if (cached == null) {
-            // A snapshot of just this track would make every other liked track look not liked.
-            AppLog.d("Library", "no Liked Songs snapshot to update after $what")
-            return@withContext
+        val updated = editTracks(Collection.Liked.cacheKey) { list ->
+            val others = list.filter { it.id != track.id }
+            if (liked) listOf(track) + others else others
         }
-        val current = cached.filter { it.id != track.id }
-        updateSnapshot(Collection.Liked.cacheKey, if (liked) listOf(track) + current else current)
+        // A snapshot of just this track would make every other liked track look not liked.
+        if (!updated) AppLog.d("Library", "no Liked Songs snapshot to update after $what")
     }
 
     private val likeWrites = java.util.concurrent.atomic.AtomicInteger()
@@ -386,15 +371,7 @@ class LibraryRepository(
      * snapshot right away, so lists show it before the next refresh. Throws the core's error.
      */
     suspend fun createPlaylist(name: String, username: String?, source: String): Collection = withContext(Dispatchers.IO) {
-        val start = System.currentTimeMillis()
-        val id = try {
-            core().playlistCreate(name)
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            AppLog.w("Library", "create playlist from $source failed after ${System.currentTimeMillis() - start} ms", e)
-            throw e
-        }
-        AppLog.i("Library", "create playlist $id from $source: ok in ${System.currentTimeMillis() - start} ms")
+        val id = logged("create playlist from $source", result = { "created $it" }) { core().playlistCreate(name) }
         // Display name from another own playlist in the snapshot (the core fetched it); the next home fetch fills it anyway.
         val ownerName = cachedHome()?.playlists?.firstOrNull { it.owner == username }?.ownerName
         val playlist = Collection(
@@ -407,15 +384,7 @@ class LibraryRepository(
 
     /** Renames a playlist; updates its title in the home snapshot. Throws the core's error. */
     suspend fun renamePlaylist(playlist: Collection, name: String) = withContext(Dispatchers.IO) {
-        val start = System.currentTimeMillis()
-        try {
-            core().playlistRename(playlist.id, name)
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            AppLog.w("Library", "rename playlist ${playlist.id} from UI failed after ${System.currentTimeMillis() - start} ms", e)
-            throw e
-        }
-        AppLog.i("Library", "rename playlist ${playlist.id} from UI: ok in ${System.currentTimeMillis() - start} ms")
+        logged("rename playlist ${playlist.id} from UI") { core().playlistRename(playlist.id, name) }
         updateHome { h ->
             h.copy(
                 playlists = h.playlists.map { if (it.id == playlist.id) it.copy(title = name) else it },
@@ -427,34 +396,19 @@ class LibraryRepository(
 
     /** Collaborative flag + members (owner first) of an own playlist. Throws the core's error. */
     suspend fun playlistCollaborators(playlistId: String): PlaylistCollab =
-        collabCall("load collaborators of playlist $playlistId", write = false) { core().playlistCollaborators(playlistId) }
+        logged("load collaborators of playlist $playlistId", write = false) { core().playlistCollaborators(playlistId) }
 
     suspend fun setPlaylistCollaborative(playlistId: String, on: Boolean) =
-        collabCall("set playlist $playlistId collaborative=$on from UI") { core().playlistSetCollaborative(playlistId, on) }
+        logged("set playlist $playlistId collaborative=$on from UI") { core().playlistSetCollaborative(playlistId, on) }
 
     /** Contributor invite link to share. */
     suspend fun playlistInviteLink(playlistId: String): String =
-        collabCall("create invite link for playlist $playlistId from UI") { core().playlistInviteLink(playlistId) }
+        logged("create invite link for playlist $playlistId from UI") { core().playlistInviteLink(playlistId) }
 
     suspend fun removePlaylistCollaborator(playlistId: String, username: String) =
-        collabCall("remove collaborator $username from playlist $playlistId from UI") {
+        logged("remove collaborator $username from playlist $playlistId from UI") {
             core().playlistRemoveCollaborator(playlistId, username)
         }
-
-    /** Runs a collaborator call on IO: writes log INFO, reads DEBUG; failures WARN and rethrow. */
-    private suspend fun <T> collabCall(what: String, write: Boolean = true, block: suspend () -> T): T = withContext(Dispatchers.IO) {
-        val start = System.currentTimeMillis()
-        val result = try {
-            block()
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            AppLog.w("Library", "$what failed after ${System.currentTimeMillis() - start} ms", e)
-            throw e
-        }
-        val msg = "$what: ok in ${System.currentTimeMillis() - start} ms"
-        if (write) AppLog.i("Library", msg) else AppLog.d("Library", msg)
-        result
-    }
 
     /** Whether the playlist is in the library (home snapshot = rootlist). */
     fun inLibrary(playlist: Collection): Boolean =
@@ -465,15 +419,9 @@ class LibraryRepository(
      * others' (same op in Spotify). Drops it from the home snapshot right away. Throws the core's error.
      */
     suspend fun removeFromLibrary(playlist: Collection, source: String) = withContext(Dispatchers.IO) {
-        val start = System.currentTimeMillis()
-        val own = try {
+        logged("remove playlist ${playlist.id} from library from $source", result = { own -> if (own) "own, deleted" else "followed, unfollowed" }) {
             core().removeFromLibrary(playlist.id)
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            AppLog.w("Library", "remove playlist ${playlist.id} from library from $source failed after ${System.currentTimeMillis() - start} ms", e)
-            throw e
         }
-        AppLog.i("Library", "remove playlist ${playlist.id} (${if (own) "own, deleted" else "followed, unfollowed"}) from library from $source: ok in ${System.currentTimeMillis() - start} ms")
         updateHome { h -> h.copy(playlists = h.playlists.filter { it.id != playlist.id }) }
     }
 
@@ -481,11 +429,9 @@ class LibraryRepository(
     fun playlistOwner(playlist: Collection): String? =
         playlist.owner ?: cachedHome()?.playlists?.firstOrNull { it.id == playlist.id }?.owner
 
-    /** Rewrites the home snapshot (if there is one) and tells the home screen. */
-    private fun updateHome(change: (HomeData) -> HomeData) {
-        val home = cachedHome() ?: return
-        store.write(HOME, HomeData.serializer(), change(home))
-        _changes.tryEmit(HOME)
+    /** Edits the home snapshot (if there is one) and tells the home screen. [edit] false: only details a refresh finds too. */
+    private fun updateHome(edit: Boolean = true, change: (HomeData) -> HomeData) {
+        if (store.update(HOME, HomeData.serializer(), overtakes = edit, change) != null) _changes.tryEmit(HOME)
     }
 
     fun clear() {
@@ -495,18 +441,19 @@ class LibraryRepository(
         likedFetchedAt = 0L
     }
 
-    private fun updateSnapshot(key: String, tracks: List<Track>) {
-        store.write(key, TRACKS, tracks)
+    /** Edits a cached track list; false: there's none. */
+    private fun editTracks(key: String, change: (List<Track>) -> List<Track>): Boolean {
+        val tracks = store.update(key, TRACKS, change = change) ?: return false
         if (key == Collection.Liked.cacheKey) _likedIds.value = tracks.mapTo(HashSet()) { it.id }
         _changes.tryEmit(key)
+        return true
     }
 
     private fun <T : Any> swr(key: String, serializer: KSerializer<T>, fetch: suspend () -> T) = flow {
         val cached = store.read(key, serializer)
         emit(Loadable(cached, refreshing = true))
         try {
-            val fresh = fetch()
-            store.write(key, serializer, fresh)
+            val fresh = store.refresh(key, serializer, fetch)
             emit(Loadable(fresh, refreshing = false))
         } catch (e: Exception) {
             if (e is CancellationException) throw e
@@ -584,7 +531,7 @@ class LibraryRepository(
         }
         val names = fetchOwnerNames(listOf(c), "playlist ${c.cacheKey}")
         if (names.isNotEmpty()) {
-            updateHome { it.withOwnerNames(names) }
+            updateHome(edit = false) { it.withOwnerNames(names) }
             contextHistory().updateOwnerNames(names)
         }
         names[owner]
@@ -638,6 +585,21 @@ class LibraryRepository(
         }
     }.map { it.toTrack() }.also { tracks ->
         if (c.kind == CollectionKind.LIKED) _likedIds.value = tracks.mapTo(HashSet()) { it.id }
+    }
+
+    /** Runs a core call on IO: writes log INFO ([result] says what came of it), reads DEBUG; failures WARN and rethrow. */
+    private suspend fun <T> logged(what: String, write: Boolean = true, result: (T) -> String = { "ok" }, block: suspend () -> T): T = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val value = try {
+            block()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            AppLog.w("Library", "$what failed after ${System.currentTimeMillis() - start} ms", e)
+            throw e
+        }
+        val msg = "$what: ${result(value)} in ${System.currentTimeMillis() - start} ms"
+        if (write) AppLog.i("Library", msg) else AppLog.d("Library", msg)
+        value
     }
 
     private suspend fun <T> timed(what: String, block: suspend () -> T): T {
