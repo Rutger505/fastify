@@ -139,6 +139,18 @@ private fun AppContainer.writeReporting(context: Context, what: String, block: s
     }
 }
 
+/** Likes [track] in the app scope. No toast when it works: the UI follows `likedIds`. */
+internal fun AppContainer.like(context: Context, track: Track, source: String) {
+    scope.launch {
+        try {
+            library.setLiked(track, true, source)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            withContext(Dispatchers.Main) { context.toast("Like failed: ${e.javaClass.simpleName}: ${e.message}") }
+        }
+    }
+}
+
 /**
  * Spotify-style action sheet: slides up from the bottom, drag it down (or tap outside) to close.
  *
@@ -226,6 +238,12 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
             Column(Modifier.fillMaxWidth()) {
                 when (shown) {
                     MenuPage.Main -> {
+                        // Saved = opens "Edit playlist" (its Liked row un-likes), like the player's add button.
+                        when (trackLiked) {
+                            false -> MenuItem(Icons.Default.AddCircleOutline, "Add to Liked Songs") { c.like(context, track, "track menu") }
+                            true -> MenuItem(Icons.Default.CheckCircle, "Saved to Liked Songs", tint = Green) { page = MenuPage.EditPlaylist }
+                            null -> MenuItem(Icons.Default.AddCircleOutline, "Liked Songs", detail = if (likedError == null) "Loading…" else "Loading failed") { page = MenuPage.EditPlaylist }
+                        }
                         MenuItem(Icons.Default.Edit, "Edit playlist") { page = MenuPage.EditPlaylist }
                         if (menu.queueIndex != null) {
                             MenuItem(Icons.Default.RemoveCircleOutline, "Remove from queue") {
