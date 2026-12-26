@@ -44,6 +44,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
@@ -104,6 +106,8 @@ fun TrackRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     onMore: (() -> Unit)? = null,
+    /** Shows the [LikeButton]; called when its check is tapped (open "Edit playlist"). */
+    onEditPlaylists: (() -> Unit)? = null,
     number: Int? = null,
     /** Second line instead of the artists. */
     subtitle: String? = null,
@@ -123,7 +127,7 @@ fun TrackRow(
     val nav = com.rutger.fastify.ui.LocalNavigator.current
     val onClick: () -> Unit = if (playing && openPlayerIfPlaying) { { nav.openPlayer() } } else onClick
     if (onSwipeQueue == null && onSwipeRemove == null) {
-        TrackRowContent(track, playing, onClick, modifier, onMore, number, subtitle, trailing, queued, addedBy)
+        TrackRowContent(track, playing, onClick, modifier, onMore, onEditPlaylists, number, subtitle, trailing, queued, addedBy)
         return
     }
     val scope = rememberCoroutineScope()
@@ -182,7 +186,7 @@ fun TrackRow(
                         }
                     },
                 ),
-            onMore, number, subtitle, trailing, queued, addedBy,
+            onMore, onEditPlaylists, number, subtitle, trailing, queued, addedBy,
         )
     }
 }
@@ -194,6 +198,7 @@ private fun TrackRowContent(
     onClick: () -> Unit,
     modifier: Modifier,
     onMore: (() -> Unit)?,
+    onEditPlaylists: (() -> Unit)?,
     number: Int?,
     subtitle: String?,
     trailing: String?,
@@ -258,11 +263,38 @@ private fun TrackRowContent(
                 modifier = Modifier.padding(start = 8.dp),
             )
         }
+        if (onEditPlaylists != null) LikeButton(track, "track row", onEditPlaylists)
         if (onMore != null) {
             IconButton(onClick = onMore) {
                 Icon(Icons.Default.MoreVert, "More options", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+    }
+}
+
+/**
+ * Outlined + adds [track] to Liked Songs; once liked it is a green check and tapping calls [onEdit].
+ * The caller owns the sheet: un-liking there can remove this row from its list. Unknown state = [onEdit] too.
+ */
+@Composable
+fun LikeButton(track: Track, source: String, onEdit: () -> Unit) {
+    val context = LocalContext.current
+    val c = context.container
+    val likedIds by c.library.likedIds.collectAsStateWithLifecycle()
+    val liked = likedIds?.contains(track.id)
+    IconButton(modifier = Modifier.size(40.dp), onClick = {
+        AppLog.d("Library", "$source like button: track=${track.id} liked=$liked")
+        if (liked == false) c.like(context, track, source) else onEdit()
+    }) {
+        Icon(
+            if (liked == true) Icons.Default.CheckCircle else Icons.Default.AddCircleOutline,
+            when (liked) {
+                true -> "In Liked Songs, edit playlists"
+                false -> "Add to Liked Songs"
+                null -> "Edit playlists"
+            },
+            tint = if (liked == true) Green else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

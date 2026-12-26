@@ -255,7 +255,7 @@ fun ShazamScreen(vm: ShazamViewModel) {
             val shown = if (showVersions) r.tracks else r.tracks.take(1)
             itemsIndexed(shown, key = { _, t -> "now" + t.id }) { i, t ->
                 TrackRow(t, playing = playerState.current?.id == t.id, onClick = { c.player.play(listOf(t), 0) },
-                    onMore = { menu = TrackMenu(t) }, onSwipeQueue = { c.player.addToQueue(t) })
+                    onMore = { menu = TrackMenu(t) }, onEditPlaylists = { menu = TrackMenu(t, editPlaylist = true) }, onSwipeQueue = { c.player.addToQueue(t) })
                 if (i == 0 && r.tracks.size > 1) {
                     Text(
                         (if (showVersions) "Hide other versions" else "Other versions (${r.tracks.size - 1})"),
@@ -282,7 +282,7 @@ fun ShazamScreen(vm: ShazamViewModel) {
                     Box(Modifier.weight(1f)) {
                         if (t != null) {
                             TrackRow(t, playing = playerState.current?.id == t.id, onClick = { c.player.play(listOf(t), 0) },
-                                onMore = { menu = TrackMenu(t) }, onSwipeQueue = { c.player.addToQueue(t) },
+                                onMore = { menu = TrackMenu(t) }, onEditPlaylists = { menu = TrackMenu(t, editPlaylist = true) }, onSwipeQueue = { c.player.addToQueue(t) },
                                 trailing = time)
                         } else {
                             Column(Modifier.padding(16.dp)) {

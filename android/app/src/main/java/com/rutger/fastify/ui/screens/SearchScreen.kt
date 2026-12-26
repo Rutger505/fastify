@@ -135,7 +135,7 @@ fun SearchScreen() {
             // Spotify's recommendations, like the Spotify app, instead of the other search results.
             val songRow: @Composable (IndexedValue<Track>) -> Unit = { (_, t) ->
                 TrackRow(t, playing = playerState.current?.id == t.id, onClick = { saveQuery(); c.player.play(listOf(t), 0) },
-                    onMore = { menu = TrackMenu(t) }, onSwipeQueue = { c.player.addToQueue(t) })
+                    onMore = { menu = TrackMenu(t) }, onEditPlaylists = { menu = TrackMenu(t, editPlaylist = true) }, onSwipeQueue = { c.player.addToQueue(t) })
             }
             val open = { col: Collection -> saveQuery(); onOpen(col) }
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {

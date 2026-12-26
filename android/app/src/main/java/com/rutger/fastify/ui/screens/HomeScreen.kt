@@ -138,7 +138,7 @@ fun HomeScreen() {
                             t,
                             playing = playerState.current?.id == t.id,
                             onClick = { c.player.play(recentTracks, i) },
-                            onMore = { menu = TrackMenu(t) },
+                            onMore = { menu = TrackMenu(t) }, onEditPlaylists = { menu = TrackMenu(t, editPlaylist = true) },
                             subtitle = "Song · ${t.artists}",
                         )
                     }

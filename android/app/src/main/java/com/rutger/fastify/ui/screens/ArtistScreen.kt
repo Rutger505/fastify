@@ -167,7 +167,7 @@ fun ArtistScreen(artistId: String) {
                 itemsIndexed(shown, key = { _, t -> "top" + t.id }) { i, t ->
                     TrackRow(
                         t, playing = playerState.current?.id == t.id, onClick = { c.player.play(top, i, contextUri = "spotify:artist:$artistId", contextTitle = artist.name) },
-                        onMore = { menu = TrackMenu(t) }, number = i + 1,
+                        onMore = { menu = TrackMenu(t) }, onEditPlaylists = { menu = TrackMenu(t, editPlaylist = true) }, number = i + 1,
                         trailing = artist.playcounts[t.id]?.let { streamsFormat.format(it) },
                         modifier = Modifier.animateItem(fast(), fast(), fast()),
                         onSwipeQueue = { c.player.addToQueue(t) },

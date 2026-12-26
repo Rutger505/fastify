@@ -240,7 +240,10 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
                     MenuPage.Main -> {
                         // Saved = opens "Edit playlist" (its Liked row un-likes), like the player's add button.
                         when (trackLiked) {
-                            false -> MenuItem(Icons.Default.AddCircleOutline, "Add to Liked Songs") { c.like(context, track, "track menu") }
+                            false -> MenuItem(Icons.Default.AddCircleOutline, "Add to Liked Songs") {
+                                c.write(context, "Like", "Added to Liked Songs") { c.library.setLiked(track, true, "track menu") }
+                                close()
+                            }
                             true -> MenuItem(Icons.Default.CheckCircle, "Saved to Liked Songs", tint = Green) { page = MenuPage.EditPlaylist }
                             null -> MenuItem(Icons.Default.AddCircleOutline, "Liked Songs", detail = if (likedError == null) "Loading…" else "Loading failed") { page = MenuPage.EditPlaylist }
                         }
