@@ -635,7 +635,7 @@ class PlaybackService : MediaSessionService() {
             // Playing here (transfer, Connect command) ends remote control, also with the app closed.
             if (isPlaying && container.remote.target.value != null) {
                 AppLog.i("Session", "phone plays: stop controlling the Connect device")
-                container.remote.detach(dismiss = false)
+                container.remote.playingHere()
             }
             if (!isPlaying) saveQueue() else prefetchUpcoming()
         }

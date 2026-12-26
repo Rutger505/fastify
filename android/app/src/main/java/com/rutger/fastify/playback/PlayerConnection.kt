@@ -190,7 +190,7 @@ class PlayerConnection(
     fun previous() = tap("previous").let { if (remoteOn) remote.previous() else withController { seekToPrevious() } }
 
     /** Always the previous track (no restart-current-track rule), for the mini player swipe. */
-    fun previousTrack() = tap("previous track").let { if (remoteOn) remote.previous() else withController { seekToPreviousMediaItem() } }
+    fun previousTrack() = tap("previous track").let { if (remoteOn) remote.previousTrack() else withController { seekToPreviousMediaItem() } }
     fun seekTo(ms: Long) = tap("seek ${_state.value.positionMs / 1000} s -> ${ms / 1000} s").let { if (remoteOn) remote.seekTo(ms) else withController { seekTo(ms) } }
     fun playQueueIndex(index: Int) = tap("queue item $index").let { if (remoteOn) remote.playQueueIndex(index) else withController { seekTo(index, 0); play() } }
     /** The player's shuffle button: the loaded queue (the service remembers it for its context). */
@@ -227,60 +227,20 @@ class PlayerConnection(
 
     fun stopAndClear() {
         tap("stop and clear")
-        if (remoteOn) { remote.pause(); remote.detach(dismiss = true) }
+        if (remoteOn) { remote.pause(); remote.choosePhone() }
         withController { setContext(null); stop(); clearMediaItems() }
     }
 
     /** Device picker "This phone": transfer playback from the active device here. */
     fun transferHere() {
         tap("device picker: this phone")
-        val active = remote.state.value?.activeDeviceId
-        if (active == null) remote.detach(dismiss = true) else remote.transfer(from = active, to = null)
+        remote.transfer(null)
     }
 
-    /**
-     * Device picker: move playback to [deviceId], from whichever device plays now (this phone
-     * included). Nothing loaded anywhere: just control that device.
-     */
-    /**
-     * Device picker / cast: move what the player UI shows to [deviceId]. The source is the device
-     * whose state the UI shows: the attached remote, else this phone when it has something loaded
-     * (also when another device is active but paused: the user sees and casts the phone's queue),
-     * else the active device.
-     */
+    /** Device picker / cast: move what the player UI shows to [deviceId] ([ConnectRemote.transfer]). */
     fun transferTo(deviceId: String) {
         tap("device picker: ${remote.state.value?.devices?.find { it.id == deviceId }?.name ?: deviceId}")
-        val cluster = remote.state.value
-        val active = cluster?.activeDeviceId
-        val attached = remote.target.value
-        val local = _state.value.current
-        fun nameOf(id: String) = cluster?.devices?.find { it.id == id }?.name ?: id
-        val toName = nameOf(deviceId)
-        AppLog.d(TAG, "transfer to $toName: decide source (active ${active?.let { nameOf(it) } ?: "none/phone"}, " +
-            "attached ${attached?.let { nameOf(it) } ?: "none"}, phone track ${local?.id ?: "none"})")
-        when {
-            active == deviceId -> {
-                AppLog.i(TAG, "transfer to $toName: already active, attach only")
-                remote.attach(deviceId)
-            }
-            attached != null && active != null -> {
-                AppLog.i(TAG, "transfer to $toName: source ${nameOf(active)} (player UI shows that device)")
-                remote.transfer(from = active, to = deviceId)
-            }
-            local != null -> {
-                AppLog.i(TAG, "transfer to $toName: source this phone (track ${local.id}" +
-                    (active?.let { ", active ${nameOf(it)} ignored" } ?: "") + ")")
-                remote.transfer(from = null, to = deviceId)
-            }
-            active != null -> {
-                AppLog.i(TAG, "transfer to $toName: source ${nameOf(active)} (phone has nothing loaded)")
-                remote.transfer(from = active, to = deviceId)
-            }
-            else -> {
-                AppLog.i(TAG, "transfer to $toName: nothing loaded anywhere, attach only")
-                remote.attach(deviceId)
-            }
-        }
+        remote.transfer(deviceId)
     }
 
     private fun MediaController.setContext(uri: String?) {
@@ -334,7 +294,7 @@ class PlayerConnection(
         sessionRemote = false
         val before = _state.value
         // Playing on the phone (notification, Bluetooth, a transfer here) ends remote control.
-        if (c.isPlaying && !before.isPlaying) remote.detach(dismiss = false)
+        if (c.isPlaying && !before.isPlaying) remote.playingHere()
         val queue = if (whole) (0 until c.mediaItemCount).map { c.getMediaItemAt(it).toTrack() } else _state.value.queue
         val autoplayFrom = if (whole) (0 until c.mediaItemCount).firstOrNull { c.getMediaItemAt(it).isAutoplay } ?: -1
         else _state.value.autoplayFrom

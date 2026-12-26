@@ -20,6 +20,8 @@
 //!   fastify-probe <data-dir> cache [clear|<limit MB>]  # audio cache stats / clear / set limit (probe starts at 512 MB)
 //!   fastify-probe <data-dir> target <name> [secs] [track id|uri]  # act as a Connect player, print commands
 //!     (PROBE_NO_ACTIVATE=1: refuse loads/resumes, never becomes the active device)
+//!   fastify-probe <data-dir> remote <device> <step>...  # the apps' RemoteControl against a second probe's `target`; refuses every other device
+//!     (steps: to|here (transfer) pause resume toggle next prev restart back:<n> seek:<ms> by:<ms> shuffle[:on|off] repeat queue:<track> play:<track,..>[:<start>] skip:<i> rm:<i> vol:<+-%>, joined with + = at once)
 //!   fastify-probe <data-dir> jam get|start|preview <invite>|join <invite> [control]|leave <id>|queueonly <id> <bool>|watch [secs]
 //!     (start registers a paused Connect device first, like target)
 //!   fastify-probe <data-dir> jam status [device] | resolve <method> <token>... | broadcast on|off [device-id name] | accept|reject <username> | rejectall | socialwatch [secs]
@@ -129,6 +131,7 @@ async fn main() {
             let track = args.get(5).map(|t| track_id(&valid_track_uri(t)).to_owned());
             target(core, name, secs, track).await
         }
+        "remote" => remote(core, args[3].clone(), &args[4..]).await,
         "run" => run(core).await,
         "jam" => jam(core, &args[3..]).await,
         "meta" => {
@@ -630,6 +633,69 @@ async fn target(core: Arc<FastifyCore>, name: String, secs: u64, track: Option<S
     watcher.abort();
     core.connect_set_player(None);
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+}
+
+async fn remote(core: Arc<FastifyCore>, device: String, steps: &[String]) {
+    use fastify_core::TrackInfo;
+    use fastify_core::playback::{remote::{LocalPlay, RemoteAction as A}, remote_control::RemoteControl};
+    let secs = |s: u64| std::time::Duration::from_secs(s);
+    let info = |id: &str| TrackInfo {
+        id: track_id(&valid_track_uri(id)).to_owned(), title: id.into(), artists: String::new(), album: String::new(),
+        image_url: None, duration_ms: 200_000, artist_refs: vec![], album_id: None,
+    };
+    // Also a player, for transfers to and from here.
+    let player = tokio::spawn(target(core.clone(), "Fastify probe remote".into(), 600, None));
+    let control = RemoteControl::limited_to(core, "this probe", device.clone());
+    control.set_local(LocalPlay { listed: true, ..Default::default() });
+    let (c, w) = (control.clone(), control.clone());
+    let sender = tokio::spawn(async move { while c.clone().run().await.is_ok() {} });
+    let watcher = tokio::spawn(async move { while w.clone().watch().await.is_ok() {} });
+    let show = |what: &str| {
+        let v = control.view();
+        let s = v.state.unwrap_or_default();
+        println!("{what}: v{} target={:?} switching={:?} error={:?} active={:?} me={} playing={} pos={} shuffle={} repeat={}/{} track={:?} prev={} next={:?}",
+            s.version, v.target, v.switching.map(|s| s.name), v.error, s.active_device_id, s.active_is_me, s.is_playing, control.position(),
+            s.shuffle, s.repeat_context, s.repeat_track, s.track.as_ref().map(|t| track_id(&t.uri)), s.prev_tracks.len(),
+            s.next_tracks.iter().take(4).map(|t| track_id(&t.uri)).collect::<Vec<_>>());
+    };
+    tokio::time::sleep(secs(6)).await;
+    show("START");
+    for step in steps {
+        for one in step.split('+') {
+            let mut p = one.split(':');
+            let (name, arg, arg2) = (p.next().unwrap_or_default(), p.next().unwrap_or_default(), p.next());
+            let action = match name {
+                "to" | "here" => {
+                    control.transfer((name == "to").then(|| device.clone()));
+                    continue;
+                }
+                "pause" => A::Pause,
+                "resume" => A::Resume,
+                "toggle" => A::PlayPause,
+                "next" => A::Next,
+                "prev" => A::Previous,
+                "restart" => A::RestartOrPrevious,
+                "back" => A::SkipBack { count: arg.parse().expect("count") },
+                "seek" => A::SeekTo { position_ms: arg.parse().expect("ms") },
+                "by" => A::SeekBy { ms: arg.parse().expect("ms") },
+                "shuffle" if arg.is_empty() => A::ToggleShuffle,
+                "shuffle" => A::SetShuffle { on: arg == "on" },
+                "repeat" => A::CycleRepeat,
+                "queue" => A::Queue { track: info(arg) },
+                "play" => A::Play { context_uri: None, tracks: arg.split(',').map(info).collect(), start: arg2.map(|i| i.parse().expect("start")), shuffle: None },
+                "skip" => A::SkipTo { index: arg.parse().expect("index") },
+                "rm" => A::Remove { index: arg.parse().expect("index") },
+                "vol" => A::VolumeBy { percent: arg.parse().expect("percent") },
+                other => { eprintln!("unknown step {other}"); std::process::exit(2) }
+            };
+            control.command(action, "probe".into());
+        }
+        show(&format!("{step} (at once)"));
+        tokio::time::sleep(secs(if step == "to" || step == "here" { 6 } else { 3 })).await;
+        show(&format!("{step} (cluster)"));
+        control.set_local(LocalPlay { listed: true, has_track: control.view().state.is_some_and(|s| s.active_is_me), playing: false });
+    }
+    for t in [player, sender, watcher] { t.abort(); }
 }
 
 async fn jam(core: Arc<FastifyCore>, args: &[String]) {
