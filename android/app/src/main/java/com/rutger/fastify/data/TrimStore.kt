@@ -119,9 +119,7 @@ class TrimStore(private val file: File, private val scope: CoroutineScope) {
 
     private fun save(map: Map<String, Trim>, what: String) {
         try {
-            val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.writeText(json.encodeToString(serializer, map))
-            tmp.renameTo(file)
+            file.writeAtomic(json.encodeToString(serializer, map))
             AppLog.d("Trim", "saved trims.json ($what, ${map.size} trims)")
         } catch (e: Exception) {
             AppLog.w("Trim", "saving trims.json ($what) failed: ${e.message}")
