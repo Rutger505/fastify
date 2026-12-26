@@ -256,7 +256,7 @@ them), UI in `JamSheet` (player bottom bar, Group icon), state in `JamController
 ## Pathfinder (web GraphQL)
 
 `rust/core/src/pathfinder.rs`, only for what spclient lacks: the artist overview
-(`queryArtistOverview`: top track play counts, "Fans also like", avatar when ARTIST_V4 has no
+(`queryArtistOverview`: top track play counts (shown short, "1.7B"), "Fans also like", avatar when ARTIST_V4 has no
 portrait, followed flag as fallback), album/playlist/artist search (`searchDesktop`; context-resolve
 search is tracks only) and Spotify's personal "Made for you" playlists
 (Home "Made for you": On Repeat, Repeat Rewind, Wrapped "Your Top Songs <year>",
