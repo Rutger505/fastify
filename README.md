@@ -269,6 +269,7 @@ All-Time Top Songs, Discover Weekly, Release Radar, Daily Mixes; found by search
 
 - Animations last at most 150 ms (`ANIM_MS` in `ui/Motion.kt`), everywhere in the app. Use `fast()` for every animationSpec instead of Compose/Material defaults. Exception until material3 1.5 is stable: Material's internal motion (bottom sheets), because `MaterialTheme(motionScheme = …)` is internal in 1.4.0.
 - Page/back transitions slide (pages horizontally, player/lyrics vertically), also for predictive back. No scaling.
+- Track menu, first item: "Add to Liked Songs" likes in place and becomes "Saved to Liked Songs" (green check); tapping that opens the "Edit playlist" page, where the Liked Songs row un-likes. The player's add button likes and opens that page at once.
 
 ## Logging
 

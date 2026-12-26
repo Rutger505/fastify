@@ -91,11 +91,8 @@ import com.rutger.fastify.playback.PlayerConnection
 import com.rutger.fastify.playback.PlayerUiState
 import com.rutger.fastify.ui.LocalNavigator
 import com.rutger.fastify.ui.theme.Green
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 @Composable
@@ -428,16 +425,7 @@ fun PlayerScreen(onClose: () -> Unit) {
                 // Unknown (null) = just the page too, its Liked row shows the state once loaded.
                 IconButton(onClick = {
                     AppLog.d("Library", "player add button: track=${track.id} liked=$liked known ids=${likedIds?.size ?: "not loaded"}")
-                    if (liked == false) {
-                        c.scope.launch {
-                            try {
-                                c.library.setLiked(track, true, "player")
-                            } catch (e: Exception) {
-                                if (e is CancellationException) throw e
-                                withContext(Dispatchers.Main) { c.app.toast("Like failed: ${e.javaClass.simpleName}: ${e.message}") }
-                            }
-                        }
-                    }
+                    if (liked == false) c.like(c.app, track, "player")
                     menu = TrackMenu(track, inPlayer = true, editPlaylist = true)
                 }) {
                     Icon(if (liked == true) Icons.Default.CheckCircle else Icons.Default.AddCircleOutline,
