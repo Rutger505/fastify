@@ -45,6 +45,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
@@ -54,6 +56,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.rutger.fastify.container
+import kotlinx.coroutines.launch
 import com.rutger.fastify.data.Collection
 import com.rutger.fastify.ui.screens.ArtistScreen
 import com.rutger.fastify.ui.screens.CollectionScreen
@@ -187,6 +190,8 @@ fun FastifyNavHost() {
     val jamSheet by c.jam.sheet.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { c.jam.notices.collect { ctx.toast(it) } }
     LaunchedEffect(Unit) { c.nearbyJams.notices.collect { ctx.toast(it) } }
+    // The like buttons on track rows show this; picks up likes from other devices.
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { c.scope.launch { c.library.loadLiked("app start") } }
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route.orEmpty()
     val showChrome = route !in fullScreen

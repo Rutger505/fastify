@@ -53,7 +53,7 @@ fun HistoryScreen() {
                 t,
                 playing = playerState.current?.id == t.id,
                 onClick = { c.player.play(tracks, i) },
-                onMore = { menu = TrackMenu(t) },
+                onMore = { menu = TrackMenu(t) }, onEditPlaylists = { menu = TrackMenu(t, editPlaylist = true) },
                 subtitle = "Song · ${t.artists}",
                 onSwipeQueue = { c.player.addToQueue(t) },
             )

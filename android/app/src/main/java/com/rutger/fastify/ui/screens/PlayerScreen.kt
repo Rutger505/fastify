@@ -99,6 +99,7 @@ import kotlin.math.abs
 fun MiniPlayer(state: PlayerUiState, player: PlayerConnection, onOpen: () -> Unit) {
     val track = state.current ?: return
     val waited = waitingSeconds(state.waitingSinceMs)
+    var menu by remember { mutableStateOf<TrackMenu?>(null) }
     // Spotify-style: swipe the track info left for next, right for previous; play/pause on the far right.
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
         Row(
@@ -116,6 +117,7 @@ fun MiniPlayer(state: PlayerUiState, player: PlayerConnection, onOpen: () -> Uni
                     }
                 }
             }
+            LikeButton(track, "mini player") { menu = TrackMenu(track, editPlaylist = true) }
             IconButton(onClick = player::togglePlay) {
                 PlayPauseIcon(state, waited != null, 24.dp, 36.dp)
             }
@@ -135,6 +137,7 @@ fun MiniPlayer(state: PlayerUiState, player: PlayerConnection, onOpen: () -> Uni
             gapSize = 0.dp,
         )
     }
+    menu?.let { TrackMenuSheet(it, onDismiss = { menu = null }) }
 }
 
 /** Green "Playing on <device>" line, like Spotify's Connect bar. */

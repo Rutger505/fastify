@@ -241,6 +241,7 @@ fun CollectionScreen(collection: Collection, focusTrackId: String? = null, onFoc
                     playing = playerState.current?.id == t.id,
                     onClick = { c.player.play(shownTracks, shown.indexOf(row), contextUri = collection.contextUri(c.username.value), contextTitle = playTitle); c.contextHistory.record(collection) },
                     onMore = { menu = TrackMenu(t, context = collection) },
+                    onEditPlaylists = { menu = TrackMenu(t, context = collection, editPlaylist = true) },
                     onSwipeQueue = { c.player.addToQueue(t) },
                 )
             }
