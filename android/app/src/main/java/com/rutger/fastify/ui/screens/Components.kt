@@ -47,6 +47,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Person
@@ -123,11 +124,13 @@ fun TrackRow(
     openPlayerIfPlaying: Boolean = true,
     /** Who queued it in a Jam (queue sheet), shown as a third line. */
     addedBy: com.rutger.fastify.playback.QueueAdder? = null,
+    /** Shows a drag handle; takes its gesture ([DragReorder.handle]). */
+    dragHandle: Modifier? = null,
 ) {
     val nav = com.rutger.fastify.ui.LocalNavigator.current
     val onClick: () -> Unit = if (playing && openPlayerIfPlaying) { { nav.openPlayer() } } else onClick
     if (onSwipeQueue == null && onSwipeRemove == null) {
-        TrackRowContent(track, playing, onClick, modifier, onMore, onEditPlaylists, number, subtitle, trailing, queued, addedBy)
+        TrackRowContent(track, playing, onClick, modifier, onMore, onEditPlaylists, number, subtitle, trailing, queued, addedBy, dragHandle)
         return
     }
     val scope = rememberCoroutineScope()
@@ -186,7 +189,7 @@ fun TrackRow(
                         }
                     },
                 ),
-            onMore, onEditPlaylists, number, subtitle, trailing, queued, addedBy,
+            onMore, onEditPlaylists, number, subtitle, trailing, queued, addedBy, dragHandle,
         )
     }
 }
@@ -203,7 +206,8 @@ private fun TrackRowContent(
     subtitle: String?,
     trailing: String?,
     queued: Boolean,
-    addedBy: com.rutger.fastify.playback.QueueAdder? = null,
+    addedBy: com.rutger.fastify.playback.QueueAdder?,
+    dragHandle: Modifier?,
 ) {
     Row(
         modifier.fillMaxWidth().clickable(onClick = onClick)
@@ -267,6 +271,11 @@ private fun TrackRowContent(
         if (onMore != null) {
             IconButton(onClick = onMore) {
                 Icon(Icons.Default.MoreVert, "More options", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        if (dragHandle != null) {
+            Box(dragHandle.size(width = 44.dp, height = 48.dp), contentAlignment = Alignment.CenterStart) {
+                Icon(Icons.Default.DragHandle, "Reorder", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

@@ -12,6 +12,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import com.rutger.fastify.core.Origin
 import com.rutger.fastify.core.RemoteCommand
 import com.rutger.fastify.core.queuedToCarry
 import com.rutger.fastify.core.startIndex
@@ -31,6 +32,15 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+/** [uids] with repeated or missing ones (other Connect clients) made unique. */
+fun uniqueUids(uids: List<String>): List<String> {
+    val seen = HashMap<String, Int>()
+    return uids.map { uid ->
+        val n = seen.merge(uid, 1, Int::plus)!!
+        if (n == 1 && uid.isNotEmpty()) uid else "$uid#$n"
+    }
+}
+
 data class PlayerUiState(
     val connected: Boolean = false,
     val current: Track? = null,
@@ -47,8 +57,10 @@ data class PlayerUiState(
     /** Queue indices in play order: shuffled order when shuffle is on. */
     val order: List<Int> = emptyList(),
     val index: Int = 0,
-    /** Queue index where autoplay recommendations start, -1 when there are none. */
-    val autoplayFrom: Int = -1,
+    /** Stable id per queue item, unique in the queue. */
+    val uids: List<String> = emptyList(),
+    /** Queue indices of autoplay recommendations. */
+    val autoplay: Set<Int> = emptySet(),
     /** Queue indices added by hand. */
     val queued: Set<Int> = emptySet(),
     /** Queued items' adder (Jam): Spotify username/id or [ADDED_BY_YOU]; unknown ones missing. */
@@ -264,6 +276,21 @@ class PlayerConnection(
         else AppLog.d(TAG, "remove queue item $index ignored (current, played or out of range, $mediaItemCount items)")
     } }
 
+    /** Upcoming queue item [index] to the place of upcoming item [target], into [section]. */
+    fun moveInQueue(index: Int, target: Int, section: Origin) = tap("move queue item $index to $target ($section)").let { if (remoteOn) remote.moveInQueue(index, target, section) else withController {
+        if (index !in 0 until mediaItemCount || target !in 0 until mediaItemCount) {
+            return@withController AppLog.i(TAG, "move queue item $index to $target ignored: $mediaItemCount items")
+        }
+        sendCustomCommand(
+            SessionCommand(CMD_MOVE_UPCOMING, Bundle.EMPTY),
+            Bundle().apply {
+                putString(ARG_UID, getMediaItemAt(index).uid)
+                putString(ARG_TARGET_UID, getMediaItemAt(target).uid)
+                putString(ARG_SECTION, section.name)
+            },
+        )
+    } }
+
     /**
      * Live position in the full track, for lyrics sync (the state ticker only updates twice a
      * second). Unlike [PlayerUiState.positionMs], which is relative to a trimmed track's clip.
@@ -296,8 +323,6 @@ class PlayerConnection(
         // Playing on the phone (notification, Bluetooth, a transfer here) ends remote control.
         if (c.isPlaying && !before.isPlaying) remote.playingHere()
         val queue = if (whole) (0 until c.mediaItemCount).map { c.getMediaItemAt(it).toTrack() } else _state.value.queue
-        val autoplayFrom = if (whole) (0 until c.mediaItemCount).firstOrNull { c.getMediaItemAt(it).isAutoplay } ?: -1
-        else _state.value.autoplayFrom
         _state.value = PlayerUiState(
             connected = true,
             current = c.currentMediaItem?.toTrack(),
@@ -315,7 +340,8 @@ class PlayerConnection(
             queue = queue,
             order = if (whole) playOrder(c) else _state.value.order,
             index = c.currentMediaItemIndex,
-            autoplayFrom = autoplayFrom,
+            uids = if (whole) uniqueUids((0 until c.mediaItemCount).map { c.getMediaItemAt(it).uid }) else _state.value.uids,
+            autoplay = if (whole) (0 until c.mediaItemCount).filter { c.getMediaItemAt(it).isAutoplay }.toSet() else _state.value.autoplay,
             queued = if (whole) (0 until c.mediaItemCount).filter { c.getMediaItemAt(it).isQueued }.toSet() else _state.value.queued,
             addedBy = if (whole) {
                 (0 until c.mediaItemCount).mapNotNull { i ->

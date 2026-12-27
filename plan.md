@@ -8,7 +8,7 @@ Gaps vs the Spotify app. No separate Library tab: Home stays the library.
 - **Home sorting/filter**: sort playlists (recent, A–Z), followed artists list, folders.
 - **Artist page**: monthly listeners, artist radio, "see all" discography.
 - **Search**: top result, filter chips (Songs/Artists/Albums/Playlists), browse genres/categories.
-- **Queue**: drag to reorder, clear queue.
+- **Queue**: clear queue.
 - **Track menu**: song radio, share link, credits, hide song.
 - **Volume normalization**: not there (ExoPlayer plays raw, no gain applied). Spotify files carry normalisation data (librespot `NormalisationData`, track/album gain); apply it as ExoPlayer volume.
 - **Settings**: audio quality (fixed 320 kbps now), autoplay toggle, offline mode.

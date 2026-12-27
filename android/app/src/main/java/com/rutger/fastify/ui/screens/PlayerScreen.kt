@@ -21,17 +21,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Devices
@@ -60,7 +55,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -343,7 +337,6 @@ fun PlayerScreen(onClose: () -> Unit) {
     val state by player.state.collectAsStateWithLifecycle()
     val jam = c.jam
     val jamState by jam.state.collectAsStateWithLifecycle()
-    val adderProfiles by jam.profiles.collectAsStateWithLifecycle()
     val likedIds by c.library.likedIds.collectAsStateWithLifecycle()
     var showQueue by remember { mutableStateOf(false) }
     var showArtists by remember { mutableStateOf(false) }
@@ -519,60 +512,7 @@ fun PlayerScreen(onClose: () -> Unit) {
         }
     }
 
-    if (showQueue) {
-        FastifySheet(onDismiss = { showQueue = false }) {
-            val listState = rememberLazyListState()
-            // Show the queue in play order (shuffled when shuffle is on), like Spotify.
-            // One snapshot: the item lambdas run later, when `state` may already be a shorter queue
-            // (swipe-remove crashed with IndexOutOfBounds when they read `state` directly).
-            val queue = state.queue
-            val order = state.order.takeIf { it.size == queue.size } ?: queue.indices.toList()
-            // Played tracks only on request: the sheet opens at the current track.
-            var showHistory by remember { mutableStateOf(false) }
-            val played = order.indexOf(state.index).coerceAtLeast(0)
-            val visible = if (showHistory) order else order.drop(played)
-            // Expanding keeps the current track in view with the latest played tracks just above it.
-            LaunchedEffect(showHistory) { if (showHistory) listState.scrollToItem((played - 2).coerceAtLeast(0)) }
-            SheetTitle("Queue")
-            LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().fillMaxHeight(0.85f)) {
-                if (played > 0) item(key = "history") {
-                    TextButton(onClick = { showHistory = !showHistory }, modifier = Modifier.padding(start = 8.dp)) {
-                        Text(if (showHistory) "Hide history" else "Show history ($played)")
-                    }
-                }
-                items(visible, key = { i -> "$i-${queue[i].id}" }) { i ->
-                    val t = queue[i]
-                    // Sections after the current track: hand-queued, then the playlist, then recommendations.
-                    val pos = order.indexOf(i)
-                    val cur = order.indexOf(state.index)
-                    val prev = order.getOrNull(pos - 1)
-                    fun kind(x: Int) = when { x in state.queued -> 0; state.autoplayFrom in 0..x -> 2; else -> 1 }
-                    val header = if (pos <= cur) null else if (prev == state.index || prev == null || kind(prev) != kind(i)) {
-                        listOf("Next in queue", "Next up", "Recommended")[kind(i)]
-                    } else null
-                    if (header != null) {
-                        Text(
-                            header,
-                            style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
-                        )
-                    }
-                    // Jam: who queued it (members from the session, else their public profile).
-                    val rawAdder = state.addedBy[i]?.takeIf { i in state.queued }
-                    val jamInfo = jamState.jam
-                    val adder = if (rawAdder != null && jamInfo != null) jam.adder(rawAdder, jamInfo, adderProfiles) else null
-                    if (rawAdder != null && jamInfo != null && adder == null) LaunchedEffect(rawAdder) { jam.lookupProfile(rawAdder) }
-                    TrackRow(t, playing = i == state.index, onClick = { player.playQueueIndex(i) },
-                        // Played tracks stay as history: only upcoming ones can be removed.
-                        onMore = { menu = TrackMenu(t, queueIndex = i.takeIf { pos > cur }) }, queued = i in state.queued,
-                        addedBy = adder,
-                        onSwipeQueue = { player.addToQueue(t) },
-                        onSwipeRemove = if (pos > cur) { { player.removeFromQueue(i) } } else null,
-                        openPlayerIfPlaying = false)
-                }
-            }
-        }
-    }
+    if (showQueue) QueueSheet(state, onMenu = { menu = it }, onDismiss = { showQueue = false })
 
     if (showArtists && track != null) {
         FastifySheet(onDismiss = { showArtists = false }) {

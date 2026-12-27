@@ -39,6 +39,15 @@ pub enum Origin {
 }
 
 impl Origin {
+    /// Order of the sections in the upcoming list.
+    fn section(self) -> u8 {
+        match self {
+            Origin::Queued => 0,
+            Origin::Context => 1,
+            Origin::Autoplay => 2,
+        }
+    }
+
     /// [RemoteTrack] provider.
     pub fn provider(self) -> &'static str {
         match self {
@@ -46,6 +55,11 @@ impl Origin {
             Origin::Queued => "queue",
             Origin::Autoplay => "autoplay",
         }
+    }
+
+    /// Anything unknown counts as context.
+    pub fn of_provider(provider: &str) -> Self {
+        [Origin::Queued, Origin::Autoplay].into_iter().find(|o| o.provider() == provider).unwrap_or(Origin::Context)
     }
 }
 
@@ -340,6 +354,26 @@ pub fn plan_set_queue(upcoming_uids: Vec<String>, next: Vec<RemoteTrack>, added_
     SetQueuePlan { add, remove, order }
 }
 
+/// The upcoming entry `from` moves to `to` (its index afterwards), into the section `wanted`: the
+/// origin it gets there. Sections stay in order (hand-queued, context, autoplay), so a `wanted`
+/// that doesn't fit between its new neighbours becomes the nearest that does. None: no such entry.
+#[uniffi::export]
+pub fn moved_origin(upcoming: Vec<Origin>, from: u32, to: u32, wanted: Origin) -> Option<Origin> {
+    let (from, to) = (from as usize, to as usize);
+    if from >= upcoming.len() || to >= upcoming.len() {
+        return None;
+    }
+    let mut rest = upcoming;
+    rest.remove(from);
+    let before = to.checked_sub(1).map(|i| rest[i]);
+    let after = rest.get(to).copied();
+    Some(match (before, after) {
+        (Some(b), _) if wanted.section() < b.section() => b,
+        (_, Some(a)) if wanted.section() > a.section() => a,
+        _ => wanted,
+    })
+}
+
 /// What the playing track does when its trim changes under it ([`live_trim_action`]).
 #[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LiveTrimAction {
@@ -561,6 +595,20 @@ mod tests {
         assert_eq!(skip_target(up.clone(), remote("b", "gone")), Some(0));
         assert_eq!(skip_target(up.clone(), remote("b", "")), Some(0));
         assert_eq!(skip_target(up, remote("z", "9")), None);
+    }
+
+    #[test]
+    fn moved_tracks_take_the_section_they_land_in() {
+        let up = || vec![Q, Q, C, C, A];
+        assert_eq!(moved_origin(up(), 3, 0, C), Some(Q), "above hand-queued ones");
+        assert_eq!(moved_origin(up(), 3, 2, C), Some(C));
+        assert_eq!(moved_origin(up(), 3, 2, Q), Some(Q), "end of the queue or top of the context: as asked");
+        assert_eq!(moved_origin(up(), 0, 3, Q), Some(C));
+        assert_eq!(moved_origin(up(), 0, 4, C), Some(A));
+        assert_eq!(moved_origin(up(), 4, 0, A), Some(Q));
+        assert_eq!(moved_origin(vec![C], 0, 0, C), Some(C));
+        assert_eq!(moved_origin(up(), 5, 0, C), None);
+        assert_eq!(moved_origin(up(), 0, 5, C), None);
     }
 
     #[test]

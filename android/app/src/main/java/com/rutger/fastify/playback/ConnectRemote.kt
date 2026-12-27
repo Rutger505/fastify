@@ -3,6 +3,7 @@ package com.rutger.fastify.playback
 import androidx.media3.common.Player
 import com.rutger.fastify.core.FastifyCore
 import com.rutger.fastify.core.LocalPlay
+import com.rutger.fastify.core.Origin
 import com.rutger.fastify.core.RemoteAction
 import com.rutger.fastify.core.RemoteCommand
 import com.rutger.fastify.core.RemoteControl
@@ -208,7 +209,8 @@ class ConnectRemote(private val core: () -> FastifyCore, private val local: () -
             queue = all.map(::trackOf),
             order = all.indices.toList(),
             index = index.coerceAtLeast(0),
-            autoplayFrom = all.indices.firstOrNull { it > index && all[it].provider == "autoplay" } ?: -1,
+            uids = uniqueUids(all.map { it.uid.ifEmpty { it.uri } }),
+            autoplay = all.indices.filter { all[it].provider == "autoplay" }.toSet(),
             queued = all.indices.filter { all[it].provider == "queue" }.toSet(),
             addedBy = all.indices.filter { all[it].provider == "queue" && all[it].addedBy.isNotEmpty() }.associateWith { all[it].addedBy },
             error = error ?: volumeError ?: s.error,
@@ -266,6 +268,11 @@ class ConnectRemote(private val core: () -> FastifyCore, private val local: () -
     fun removeFromQueue(index: Int) {
         val cur = currentIndex() ?: return
         if (index > cur) send(RemoteAction.Remove((index - cur - 1).toUInt()))
+    }
+
+    fun moveInQueue(index: Int, target: Int, section: Origin) {
+        val cur = currentIndex() ?: return
+        if (index > cur && target > cur) send(RemoteAction.Move((index - cur - 1).toUInt(), (target - cur - 1).toUInt(), section))
     }
 
     private fun currentIndex(): Int? = _state.value?.prevTracks?.count(::playable)

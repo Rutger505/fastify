@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use log::{debug, info, warn};
 
+use super::rules::{self, Origin};
 use crate::{JamInfo, RemoteCommand, RemoteDevice, RemoteState, RemoteTrack, TrackInfo};
 
 /// Upcoming remote tracks whose metadata is fetched (titles, covers).
@@ -87,6 +88,9 @@ pub enum RemoteAction {
     SkipBack { count: u32 },
     /// Index into [`Remote::queue`]'s upcoming list.
     Remove { index: u32 },
+    /// Indices into [`Remote::queue`]'s upcoming list, `to` after the move; `origin`: the section
+    /// it goes to ([`rules::moved_origin`]).
+    Move { from: u32, to: u32, origin: Origin },
     /// `start: None` = the whole context: first track, or a random one when the device shuffles.
     /// `shuffle: None` keeps the device's.
     Play { context_uri: Option<String>, tracks: Vec<TrackInfo>, start: Option<u32>, shuffle: Option<bool> },
@@ -771,6 +775,23 @@ impl Remote {
                 let cmd = RemoteCommand::SetQueue { next: s.next_tracks.clone(), prev: s.prev_tracks.clone(), revision: s.queue_revision.clone() };
                 (vec![cmd], format!("remove upcoming track {i}"))
             }
+            RemoteAction::Move { from, to: at, origin } => {
+                let s = s.ok_or("nothing playing there")?;
+                let origins = s.next_tracks.iter().filter(|t| playable(t)).map(|t| Origin::of_provider(&t.provider)).collect();
+                let origin = rules::moved_origin(origins, from, at, origin).ok_or("not in the queue anymore")?;
+                let nth = |tracks: &[RemoteTrack], n: u32| tracks.iter().enumerate().filter(|(_, t)| playable(t)).nth(n as usize).map(|(j, _)| j);
+                let mut t = s.next_tracks.remove(nth(&s.next_tracks, from).ok_or("not in the queue anymore")?);
+                // Next to the track it was dropped on, so it stays on that side of a delimiter.
+                let idx = if at > from { nth(&s.next_tracks, at - 1).map(|j| j + 1) } else { nth(&s.next_tracks, at) };
+                if Origin::of_provider(&t.provider) != origin {
+                    t.provider = origin.provider().into();
+                    t.added_by.clear();
+                    t.metadata.clear();
+                }
+                s.next_tracks.insert(idx.unwrap_or(s.next_tracks.len()), t);
+                let cmd = RemoteCommand::SetQueue { next: s.next_tracks.clone(), prev: s.prev_tracks.clone(), revision: s.queue_revision.clone() };
+                (vec![cmd], format!("move upcoming track {from} to {at} ({})", origin.provider()))
+            }
             RemoteAction::Play { context_uri, tracks, start, shuffle } => {
                 let shuffling = shuffle.unwrap_or_else(|| s.as_ref().is_some_and(|s| s.shuffle));
                 let start = play_start(start.map(|i| i as usize), shuffling, tracks.len());
@@ -1114,6 +1135,32 @@ mod tests {
         assert_eq!(r.current_track().unwrap().id, "n2");
         assert!(r.queue().1.is_empty());
         assert!(r.command(RemoteAction::SkipTo { index: 5 }, 0).is_err());
+    }
+
+    #[test]
+    fn queue_move_sends_the_new_order_and_section() {
+        let sent = |from, to, origin| {
+            let mut r = Remote::new("this client", None);
+            r.on_state(state(1, Some("phone"), true), IDLE);
+            let out = r.command(RemoteAction::Move { from, to, origin }, 0).unwrap();
+            match &out.cmds[..] {
+                [RemoteCommand::SetQueue { next, prev, revision }] => {
+                    assert_eq!((prev.len(), revision.as_str()), (2, "rev1"));
+                    assert_eq!(r.queue().1.len(), 3);
+                    next.iter().map(|t| format!("{} {}", t.uri.rsplit(':').next().unwrap(), t.provider)).collect::<Vec<_>>()
+                }
+                c => panic!("{c:?}"),
+            }
+        };
+        assert_eq!(sent(1, 0, Origin::Context), ["n1 queue", "q1 queue", "delimiter ", "n2 autoplay"]);
+        assert_eq!(sent(0, 1, Origin::Context), ["delimiter ", "n1 context", "q1 context", "n2 autoplay"]);
+        assert_eq!(sent(1, 2, Origin::Autoplay), ["q1 queue", "delimiter ", "n2 autoplay", "n1 autoplay"]);
+        assert_eq!(sent(1, 1, Origin::Context), ["q1 queue", "delimiter ", "n1 context", "n2 autoplay"]);
+
+        let mut r = Remote::new("this client", None);
+        r.on_state(state(1, Some("phone"), true), IDLE);
+        assert!(r.command(RemoteAction::Move { from: 3, to: 0, origin: Origin::Queued }, 0).is_err());
+        assert_eq!(r.queue().1.len(), 3);
     }
 
     #[test]

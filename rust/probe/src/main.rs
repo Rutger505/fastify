@@ -21,7 +21,7 @@
 //!   fastify-probe <data-dir> target <name> [secs] [track id|uri]  # act as a Connect player, print commands
 //!     (PROBE_NO_ACTIVATE=1: refuse loads/resumes, never becomes the active device)
 //!   fastify-probe <data-dir> remote <device> <step>...  # the apps' RemoteControl against a second probe's `target`; refuses every other device
-//!     (steps: to|here (transfer) pause resume toggle next prev restart back:<n> seek:<ms> by:<ms> shuffle[:on|off] repeat queue:<track> play:<track,..>[:<start>] skip:<i> rm:<i> vol:<+-%>, joined with + = at once)
+//!     (steps: to|here (transfer) pause resume toggle next prev restart back:<n> seek:<ms> by:<ms> shuffle[:on|off] repeat queue:<track> play:<track,..>[:<start>] skip:<i> rm:<i> mv:<from>:<to>[:queue|context|autoplay] vol:<+-%>, joined with + = at once)
 //!   fastify-probe <data-dir> jam get|start|preview <invite>|join <invite> [control]|leave <id>|queueonly <id> <bool>|watch [secs]
 //!     (start registers a paused Connect device first, like target)
 //!   fastify-probe <data-dir> jam status [device] | resolve <method> <token>... | broadcast on|off [device-id name] | accept|reject <username> | rejectall | socialwatch [secs]
@@ -685,6 +685,10 @@ async fn remote(core: Arc<FastifyCore>, device: String, steps: &[String]) {
                 "play" => A::Play { context_uri: None, tracks: arg.split(',').map(info).collect(), start: arg2.map(|i| i.parse().expect("start")), shuffle: None },
                 "skip" => A::SkipTo { index: arg.parse().expect("index") },
                 "rm" => A::Remove { index: arg.parse().expect("index") },
+                "mv" => {
+                    let (to, section) = arg2.expect("mv:<from>:<to>[:<section>]").parse().map(|to| (to, p.next().unwrap_or("context"))).expect("to");
+                    A::Move { from: arg.parse().expect("from"), to, origin: fastify_core::playback::rules::Origin::of_provider(section) }
+                }
                 "vol" => A::VolumeBy { percent: arg.parse().expect("percent") },
                 other => { eprintln!("unknown step {other}"); std::process::exit(2) }
             };

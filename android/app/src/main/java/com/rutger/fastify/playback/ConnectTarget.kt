@@ -19,6 +19,7 @@ import com.rutger.fastify.core.FastifyCore
 import com.rutger.fastify.core.IncomingRequest
 import com.rutger.fastify.core.LocalPlayer
 import com.rutger.fastify.core.Origin
+import com.rutger.fastify.core.RemoteCommand
 import com.rutger.fastify.core.RemoteTrack
 import com.rutger.fastify.core.TrackInfo
 import com.rutger.fastify.core.UpcomingEntry
@@ -58,6 +59,8 @@ class ConnectTarget(
     /** What the queue was started from (spotify:playlist:...), and setting it for a new queue. */
     private val contextUri: () -> String?,
     private val setContext: (String?) -> Unit,
+    /** Puts upcoming items (uids) in this order and these sections; the others stay behind them. */
+    private val arrangeUpcoming: (List<String>, Map<String, Origin>) -> Unit,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val audio = context.getSystemService(AudioManager::class.java)
@@ -180,10 +183,7 @@ class ConnectTarget(
 
     private fun upcoming(): List<Int> = playOrder().let { it.drop(it.indexOf(player.currentMediaItemIndex) + 1) }
 
-    /**
-     * Another device's edit of the upcoming list ([planSetQueue]; Jam guests queue this way). Its
-     * order isn't followed while shuffling: that's the shuffle order, not the item order.
-     */
+    /** Another device's edit of the upcoming list ([planSetQueue]; Jam guests queue this way). */
     private fun setQueue(next: List<RemoteTrack>, added: List<TrackInfo>) {
         val plan = planSetQueue(upcoming().map(::uid), next, added.map { it.id })
         for (a in plan.add) {
@@ -197,13 +197,20 @@ class ConnectTarget(
         }
         val remove = plan.remove.toSet()
         upcoming().filter { uid(it) in remove }.sortedDescending().forEach(player::removeMediaItem)
-        if (player.shuffleModeEnabled) return
-        var target = player.currentMediaItemIndex + 1
-        for (u in plan.order) {
-            val from = (target until player.mediaItemCount).firstOrNull { uid(it) == u } ?: continue
-            if (from != target) player.moveMediaItem(from, target)
-            target++
+        val sections = next.mapNotNull { t -> Origin.entries.find { it.provider == t.provider }?.let { t.uid to it } }.toMap()
+        arrangeUpcoming(plan.order, sections)
+    }
+
+    /** The upcoming list with [order] (uids) and [sections] applied, as a command for a Jam. */
+    fun setQueueCommand(order: List<String>, sections: Map<String, Origin>, revision: String): RemoteCommand {
+        val byUid = upcoming().associateBy(::uid)
+        val next = order.take(MAX_NEXT).mapNotNull { byUid[it] }.map { i ->
+            val t = remoteTrack(i)
+            val section = sections[t.uid]?.provider ?: t.provider
+            if (section == t.provider) t else t.copy(provider = section, addedBy = "", metadata = emptyMap())
         }
+        val played = playOrder().takeWhile { it != player.currentMediaItemIndex }
+        return RemoteCommand.SetQueue(next, played.takeLast(MAX_PREV).map(::remoteTrack), revision)
     }
 
     private fun isStub(index: Int) = player.getMediaItemAt(index).mediaMetadata.title.isNullOrEmpty()
