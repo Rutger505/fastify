@@ -12,6 +12,7 @@ import com.rutger.fastify.core.autoplayRequest
 import com.rutger.fastify.core.errorSkip
 import com.rutger.fastify.core.historyOverflow
 import com.rutger.fastify.core.liveTrimAction
+import com.rutger.fastify.core.movedOrigin
 import com.rutger.fastify.core.playbackError
 import com.rutger.fastify.core.repeatRoundOrder
 import com.rutger.fastify.core.shuffledOrder
@@ -50,6 +51,12 @@ import kotlinx.coroutines.withContext
 /** Controller -> service: the queue being set was started from this context ([ARG_CONTEXT_URI], may be absent). */
 const val CMD_SET_CONTEXT = "fastify.setContext"
 const val ARG_CONTEXT_URI = "uri"
+
+/** Controller -> service: move upcoming item [ARG_UID] to the place of [ARG_TARGET_UID], into section [ARG_SECTION] ([Origin] name). */
+const val CMD_MOVE_UPCOMING = "fastify.moveUpcoming"
+const val ARG_UID = "uid"
+const val ARG_TARGET_UID = "targetUid"
+const val ARG_SECTION = "section"
 
 @UnstableApi
 class PlaybackService : MediaSessionService() {
@@ -91,6 +98,8 @@ class PlaybackService : MediaSessionService() {
     private var watchingRemote = false
     /** [applyTrimsLive] is swapping items for their re-clipped copies: the queue itself doesn't change. */
     private var replacingTrimmed = false
+    /** [arrangeUpcoming] is halfway: the queue is only looked at once it's done. */
+    private var arranging = false
 
     override fun onCreate() {
         super.onCreate()
@@ -134,7 +143,7 @@ class PlaybackService : MediaSessionService() {
         restoreQueue()
         watchTrims()
         c.jam.startWatching()
-        connect = ConnectTarget(this, player, { c.core }, ::playOrder, { contextUri }, ::setContext)
+        connect = ConnectTarget(this, player, { c.core }, ::playOrder, { contextUri }, ::setContext, ::arrangeUpcoming)
             .also { it.start() }
         remotePlayer = ConnectRemotePlayer(c.remote, ::caller)
         scope.launch { c.remote.target.collect(::route) }
@@ -441,6 +450,104 @@ class PlaybackService : MediaSessionService() {
         if (pos < 0) emptyList() else order.drop(pos + 1)
     }
 
+    /** Queue row dragged to another place. By uid: the queue may have moved on since the drag started. */
+    private fun moveUpcoming(uid: String?, targetUid: String?, wanted: Origin) {
+        val upcoming = upcoming().map(player::getMediaItemAt)
+        val from = upcoming.indexOfFirst { it.uid == uid }
+        val to = upcoming.indexOfFirst { it.uid == targetUid }
+        val section = if (from < 0 || to < 0) null else movedOrigin(upcoming.map { it.origin }, from.toUInt(), to.toUInt(), wanted)
+        if (section == null) {
+            AppLog.i("Queue", "move of $uid to the place of $targetUid ignored: not upcoming anymore")
+            return
+        }
+        val item = upcoming[from]
+        val order = upcoming.map { it.uid }.toMutableList().apply { add(to, removeAt(from)) }
+        val sections = mapOf(item.uid to section)
+        // Jam guest listening here: the Jam's queue changes and comes back as a Connect command.
+        val toJam = container.jam.guestSessionId != null && connect?.let {
+            container.jam.redirect(it.setQueueCommand(order, sections, container.remote.state.value?.queueRevision.orEmpty()))
+        } == true
+        AppLog.i("Queue", "moved ${item.mediaId} from upcoming $from to $to (${item.origin} -> $section)" + if (toJam) " (sent to the Jam)" else "")
+        if (!toJam) arrangeUpcoming(order, sections)
+    }
+
+    /**
+     * Upcoming items in this [order] (uids) and in these [sections]; ones not in [order] stay
+     * behind them. Not shuffling, the item order is the play order. Shuffling, the item order is
+     * what plays once shuffle goes off, so the context keeps its own there: only hand-queued items
+     * move, to right after the current one ([shuffledOrder] goes by it), and items that went to or
+     * came from the recommendations, which are last.
+     */
+    private fun arrangeUpcoming(order: List<String>, sections: Map<String, Origin>) {
+        val all = items().map { it.uid }
+        if (all.isEmpty()) return
+        if (all.toSet().size != all.size) {
+            AppLog.w("Queue", "upcoming tracks not rearranged: uids repeat")
+            return
+        }
+        val upcoming = upcoming().map { all[it] }
+        val known = upcoming.toSet()
+        val played = playOrder().map { all[it] }.dropLast(upcoming.size)
+        val listed = order.filter { it in known }.distinct()
+        val wanted = listed + (upcoming - listed.toSet())
+        arranging = true
+        try {
+            val recommended = ArrayList<String>()
+            val adopted = ArrayList<String>()
+            for ((i, uid) in all.withIndex()) {
+                val section = sections[uid]?.takeIf { uid in known } ?: continue
+                val item = player.getMediaItemAt(i)
+                if (item.origin == section) continue
+                player.replaceMediaItem(i, item.withOrigin(section))
+                if (section == Origin.AUTOPLAY) recommended += uid
+                else if (section == Origin.CONTEXT && item.isAutoplay) adopted += uid
+            }
+            if (player.shuffleModeEnabled) {
+                val (queued, rest) = wanted.partition { uid -> player.getMediaItemAt(all.indexOf(uid)).isQueued }
+                val now = all.toMutableList()
+                fun move(from: Int, to: Int) {
+                    if (from == to) return
+                    player.moveMediaItem(from, to)
+                    now.add(to, now.removeAt(from))
+                }
+                var last = player.currentMediaItemIndex
+                for (uid in queued) {
+                    val from = now.indexOf(uid)
+                    // Coming from before `last`, taking it out shifts `last` down one.
+                    val to = if (from < last) last else last + 1
+                    move(from, to)
+                    last = to
+                }
+                for (uid in recommended) move(now.indexOf(uid), now.lastIndex)
+                for (uid in adopted) {
+                    val from = now.indexOf(uid)
+                    val first = (last + 1 until from).firstOrNull { player.getMediaItemAt(it).isAutoplay } ?: continue
+                    move(from, first)
+                }
+                val index = now.withIndex().associate { (i, uid) -> uid to i }
+                setPlayOrder((played + queued + rest).map(index::getValue))
+            } else {
+                val now = upcoming.toMutableList()
+                val first = player.currentMediaItemIndex + 1
+                for (i in wanted.indices) {
+                    if (now[i] == wanted[i]) continue
+                    // One track dragged down is one move, not one for every track it passed.
+                    val down = now[i + 1] == wanted[i]
+                    val from = if (down) i else now.indexOf(wanted[i])
+                    val to = if (down) wanted.indexOf(now[i]) else i
+                    player.moveMediaItem(first + from, first + to)
+                    now.add(to, now.removeAt(from))
+                }
+            }
+        } finally {
+            arranging = false
+        }
+        onQueueChanged()
+        maybeAutoplay()
+        prefetchUpcoming()
+        saveQueue()
+    }
+
     /** At most 100 played items stay ([historyOverflow]); older ones leave the timeline. */
     private fun capHistory() {
         val order = playOrder()
@@ -617,7 +724,7 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
-            if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED && !replacingTrimmed) {
+            if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED && !replacingTrimmed && !arranging) {
                 onQueueChanged()
                 maybeAutoplay()
             }
@@ -671,6 +778,7 @@ class PlaybackService : MediaSessionService() {
                 .setAvailableSessionCommands(
                     MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
                         .add(SessionCommand(CMD_SET_CONTEXT, Bundle.EMPTY))
+                        .add(SessionCommand(CMD_MOVE_UPCOMING, Bundle.EMPTY))
                         .build(),
                 )
                 .build()
@@ -683,6 +791,10 @@ class PlaybackService : MediaSessionService() {
         ): ListenableFuture<SessionResult> {
             if (customCommand.customAction == CMD_SET_CONTEXT) {
                 setContext(args.getString(ARG_CONTEXT_URI))
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            if (customCommand.customAction == CMD_MOVE_UPCOMING) {
+                moveUpcoming(args.getString(ARG_UID), args.getString(ARG_TARGET_UID), Origin.valueOf(args.getString(ARG_SECTION) ?: Origin.CONTEXT.name))
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
             return super.onCustomCommand(session, controller, customCommand, args)

@@ -5,6 +5,7 @@ import android.os.Bundle
 import androidx.core.net.toUri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import com.rutger.fastify.core.Origin
 import com.rutger.fastify.data.ArtistRef
 import com.rutger.fastify.data.Track
 
@@ -73,6 +74,26 @@ fun Track.toMediaItem(
             .build(),
     )
     .build()
+
+/** The same item (uid, clip) in another section of the queue. */
+fun MediaItem.withOrigin(origin: Origin): MediaItem {
+    val extras = Bundle(mediaMetadata.extras ?: Bundle.EMPTY).apply {
+        listOf(EXTRA_AUTOPLAY, EXTRA_QUEUED, EXTRA_ADDED_BY, EXTRA_QUEUE_META).forEach(::remove)
+        when (origin) {
+            Origin.QUEUED -> {
+                putBoolean(EXTRA_QUEUED, true)
+                putString(EXTRA_ADDED_BY, ADDED_BY_YOU)
+                // No longer part of a repeat round: turning repeat off must not drop it.
+                remove(EXTRA_ROUND)
+            }
+            Origin.AUTOPLAY -> putBoolean(EXTRA_AUTOPLAY, true)
+            Origin.CONTEXT -> {}
+        }
+    }
+    // MediaMetadata.equals ignores the extras' content: without another difference the player and
+    // controllers see an equal timeline and don't report the change.
+    return buildUpon().setMediaMetadata(mediaMetadata.buildUpon().setExtras(extras).setCompilation(origin.name).build()).build()
+}
 
 fun MediaItem.toTrack(): Track {
     val extras = mediaMetadata.extras

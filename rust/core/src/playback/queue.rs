@@ -424,7 +424,8 @@ impl Queue {
     }
 
     /// Another device edited the upcoming list (see [`rules::plan_set_queue`]); entries new to us
-    /// are hand-queued. Returns how many were added and removed.
+    /// are hand-queued, and so are context tracks it moved into the queue (provider "queue").
+    /// Returns how many were added and removed.
     pub fn set_queue(&mut self, next: &[RemoteTrack], added: &[Track]) -> (usize, usize) {
         let uids = self.upcoming_entries().iter().map(|e| uid_str(e.uid)).collect();
         let plan = rules::plan_set_queue(uids, next.to_vec(), added.iter().map(|t| t.id.clone()).collect());
@@ -436,6 +437,12 @@ impl Queue {
         let from = self.next_from();
         let mut upcoming = self.entries.split_off(from);
         upcoming.retain(|e| !remove.contains(&e.uid));
+        let queued: HashSet<Uid> = next.iter().filter(|t| t.provider == Origin::Queued.provider()).filter_map(|t| parse_uid(&t.uid)).collect();
+        for e in upcoming.iter_mut().filter(|e| queued.contains(&e.uid)) {
+            if let Some(i) = e.track_index() {
+                e.source = Source::Queued(self.tracks[i].clone());
+            }
+        }
 
         // Hand-queued stay before the context; entries not in the list stay behind those that are.
         let rank: HashMap<Uid, usize> = order.iter().enumerate().map(|(i, &u)| (u, i)).collect();
@@ -1234,6 +1241,20 @@ mod tests {
         assert_eq!(q.set_queue(&next, &[t("y")]), (1, 1));
         assert_eq!(upcoming_ids(&q), ["x", "y", "d", "b"]);
         assert_eq!(q.user_queue().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["x", "y"]);
+    }
+
+    #[test]
+    fn set_queue_moves_context_tracks_into_the_queue() {
+        let mut q = Queue::new();
+        q.set_context(album(), tracks(&["a", "b", "c"]), Some(0), false);
+        q.add_to_queue(t("x"));
+        let (_, n) = q.published();
+        let c = RemoteTrack { provider: "queue".into(), ..n[2].clone() };
+        assert_eq!(q.set_queue(&[c, n[0].clone(), n[1].clone()], &[]), (0, 0));
+        assert_eq!(upcoming_ids(&q), ["c", "x", "b"]);
+        assert_eq!(q.user_queue().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["c", "x"]);
+        assert_eq!(q.published().1[0].uid, n[2].uid);
+        q.validate().unwrap();
     }
 
     #[test]
