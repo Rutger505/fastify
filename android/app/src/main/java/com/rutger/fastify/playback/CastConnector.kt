@@ -168,7 +168,7 @@ class CastConnector(
         private const val APPEAR_TIMEOUT_MS = 15_000L
         private const val WATCH_MS = 120_000L
 
-        /** Placeholder [ConnectRemote.Switch.to] while the Chromecast launches Spotify. */
+        /** Placeholder [ConnectRemote.switching] target while the Chromecast launches Spotify. */
         fun switchKey(castId: String) = "cast:$castId"
     }
 }

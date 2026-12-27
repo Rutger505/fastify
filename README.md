@@ -71,7 +71,7 @@ desktop client id, the same way librespot does.
 - **Shared playback behaviour** (`rust/core/src/playback/`), also used by
   [fastui](https://github.com/Rutger505/fastui): play order when shuffling, autoplay, where queued
   tracks go, edits of the queue from other devices, play history, shuffle per context, the Connect
-  receiver loop. On Android ExoPlayer holds the queue (gapless playback and the media session need it
+  receiver loop, controlling other devices. On Android ExoPlayer holds the queue (gapless playback and the media session need it
   there) and asks `rules.rs` what to do; next/previous/repeat are ExoPlayer's own. fastui uses the
   complete model in `queue.rs`.
 - **Failed tracks** (`playback_error`, `error_skip`): unplayable ones are always skipped, transient
@@ -131,10 +131,13 @@ can move playback anywhere, both ways.
   ends the dealer for good (Connect silently dead while the session lives).
 - Transfers: `connect_transfer(from, to)`; from this phone the core PUTs the state as active
   first, the server builds the transfer from it.
-- `ConnectRemote` attaches the player UI to another device when it plays and the phone doesn't;
-  `PlayerConnection` then routes mini player, player and queue there. Device picker = transfers.
-  Re-decided on cluster and local changes; after a transfer, stale clusters naming the old
-  device are ignored for 8 s.
+- Controlling other devices is the core's `RemoteControl` (`playback/remote.rs` decides,
+  `remote_control.rs` sends), shared with fastui; `ConnectRemote` turns it into flows. It attaches
+  the player UI to another device when that plays and the phone doesn't; `PlayerConnection` then
+  routes mini player, player and queue there. Starting playback on the phone ends that; it isn't
+  attached to the same device again until another one was active.
+- Commands go out one at a time in the order they were tapped and show right away; a failed one
+  goes back to the cluster's state and shows its error.
 - Pitfalls: server 403s commands the target rejects (pause while paused). Paused state must be
   `is_playing + is_paused + is_buffering` (like spirc), else the desktop greys out play. Never
   leave `context_uri` empty (falls back to the current track).
@@ -150,6 +153,7 @@ can move playback anywhere, both ways.
   sends one, `target <name> [secs] [track id|uri]` acts as a simulated player (with a track it becomes
   active; `PROBE_NO_ACTIVATE=1` refuses loads so it never takes playback from a device in use). Test with two probe dirs (copy `credentials/`, own `keys/device_id`), not the PC:
   PC playback is Rutger's, don't start/stop it without asking.
+  `remote <device> <step>...` runs the apps' own `RemoteControl` against such a `target`.
 - Not reachable when the service is gone (app closed and not playing).
 - Remote session: while `ConnectRemote.target` is set, `PlaybackService` swaps the session player
   to `ConnectRemotePlayer` (`PLAYBACK_TYPE_REMOTE`, max volume = the device's `volume_steps`):
@@ -160,7 +164,8 @@ can move playback anywhere, both ways.
 - Phone volume changes (volume keys, other apps) are published right away (settings observer in
   `ConnectTarget`), not on the next player event.
 - Device switch: `ConnectRemote.switching` is set on tap (picker spinner, "Switching to …" in the
-  player) and cleared once the cluster names the target, on failure, or after 8 s.
+  player) and cleared once the cluster names the target, playback starts here, on failure, or after
+  8 s. Until then the controls stay where they were and commands to devices are refused.
 - Shuffle is per context (`ShuffleStore`): playing a playlist/album/artist starts in the mode it
   was last left in; page shuffle buttons only change that context.
 - Chromecast (`rust/core/src/cast.rs`, `cast_connect`): Cast devices aren't Connect devices
@@ -178,9 +183,9 @@ can move playback anywhere, both ways.
   `castConnect`, wait max 15 s for the device in the cluster, then `PlayerConnection.transferTo`.
   For 2 min after that its Connect presence/active state is logged; leaving Connect also logs its
   receiver's running apps (`cast_status`). The core logs every device joining/leaving the cluster.
-- `PlayerConnection.transferTo` source = what the player UI shows: the attached remote, else this
+- Transfer source (`Remote::transfer`) = what the player UI shows: the attached remote, else this
   phone when it has a track loaded (even if another device is active but paused), else the active
-  device.
+  device. Nothing plays anywhere: only the controls move.
 
 ## Jam
 

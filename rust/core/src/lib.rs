@@ -1194,7 +1194,7 @@ impl FastifyCore {
 
     /// Runs `f` on the core runtime; dropping the returned future (Kotlin cancelled the call)
     /// aborts it, so long waits don't pile up.
-    async fn spawn_abortable<T: Send + 'static>(
+    pub(crate) async fn spawn_abortable<T: Send + 'static>(
         &self,
         f: impl std::future::Future<Output = Result<T, CoreError>> + Send + 'static,
     ) -> Result<T, CoreError> {
