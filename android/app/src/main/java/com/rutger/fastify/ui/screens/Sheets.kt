@@ -305,10 +305,20 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
                         // Tapping one that has it removes it (every copy), so a track is never added twice.
                         var containing by remember { mutableStateOf<Set<String>>(emptySet()) }
                         var checkError by remember { mutableStateOf<String?>(null) }
+                        // Optimistic: [shown] overrides the known state right away, reverted when the write fails.
+                        val shown = remember(track.id) { mutableStateMapOf<String, Boolean>() }
+                        // Playlists that have the track come first. Never re-sorted after a tap: rows would jump under the finger.
+                        var ordered by remember(track.id, playlists) { mutableStateOf(playlists) }
+                        fun known(ids: Set<String>, source: String) {
+                            containing = ids
+                            val sort = shown.isEmpty()
+                            if (sort) ordered = playlists.sortedByDescending { it.id in ids }
+                            AppLog.d("Edit", "track ${track.id} is in ${ids.size} of ${playlists.size} playlists ($source), sorted=$sort")
+                        }
                         LaunchedEffect(track.id, playlists) {
-                            containing = withContext(Dispatchers.IO) { c.library.cachedPlaylistsContaining(playlists, track) }
+                            known(withContext(Dispatchers.IO) { c.library.cachedPlaylistsContaining(playlists, track) }, "cached")
                             try {
-                                containing = c.library.playlistsContaining(playlists, track)
+                                known(c.library.playlistsContaining(playlists, track), "Spotify")
                             } catch (e: Exception) {
                                 if (e is CancellationException) throw e
                                 AppLog.w("Edit", "playlist membership check failed", e)
@@ -316,9 +326,7 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
                             }
                         }
                         // Rows toggle in place and the sheet stays open (closes by swipe/back/outside).
-                        // Optimistic: [shown] overrides the known state right away, reverted when the write fails.
                         // Writes per row are chained so quick taps reach Spotify in tap order.
-                        val shown = remember(track.id) { mutableStateMapOf<String, Boolean>() }
                         val lastWrite = remember(track.id) { HashMap<String, Job>() }
                         fun toggle(key: String, on: Boolean, what: String, block: suspend () -> Unit) {
                             shown[key] = on
@@ -358,7 +366,7 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
                                     if (liked != null) toggle(LIKED_KEY, !liked, if (liked) "Unlike" else "Like") { c.library.setLiked(track, !liked, "add sheet") }
                                 }
                             }
-                            items(playlists, key = { it.id }) { p ->
+                            items(ordered, key = { it.id }) { p ->
                                 val inIt = shown[p.id] ?: (p.id in containing)
                                 CollectionRow(p, mosaic = true, trailing = {
                                     if (inIt) Icon(Icons.Default.CheckCircle, "In playlist, tap to remove", tint = Green)
