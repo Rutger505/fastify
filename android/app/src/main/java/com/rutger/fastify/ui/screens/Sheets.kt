@@ -104,7 +104,7 @@ import kotlin.math.roundToLong
 /** What a track's "⋮" menu is about: the track and where it is shown. */
 data class TrackMenu(
     val track: Track,
-    /** List the row belongs to: hides "Go to album" on that album's own page. */
+    /** List the row belongs to: hides "Go to album" on that album's own page, names "Edit playlist" "Remove from playlist" in an own playlist. */
     val context: Collection? = null,
     /** Opened from the now-playing screen: adds "Show lyrics". */
     val inPlayer: Boolean = false,
@@ -202,9 +202,13 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
         }
     }
 
+    val inOwnPlaylist = remember(menu.context, username) {
+        menu.context?.kind == CollectionKind.PLAYLIST && c.library.editablePlaylists(username).any { it.id == menu.context.id }
+    }
+
     val trackLiked = likedIds?.contains(track.id)
     LaunchedEffect(track.id, trackLiked) {
-        AppLog.d("Library", "track menu: track=${track.id} liked=$trackLiked known ids=${likedIds?.size ?: "not loaded"}")
+        AppLog.d("Library", "track menu: track=${track.id} liked=$trackLiked context=${menu.context?.cacheKey} own playlist=$inOwnPlaylist known ids=${likedIds?.size ?: "not loaded"}")
     }
 
     fun close(then: () -> Unit = {}) {
@@ -247,7 +251,8 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
                             true -> MenuItem(Icons.Default.CheckCircle, "Saved to Liked Songs", tint = Green) { page = MenuPage.EditPlaylist }
                             null -> MenuItem(Icons.Default.AddCircleOutline, "Liked Songs", detail = if (likedError == null) "Loading…" else "Loading failed") { page = MenuPage.EditPlaylist }
                         }
-                        MenuItem(Icons.Default.Edit, "Edit playlist") { page = MenuPage.EditPlaylist }
+                        if (inOwnPlaylist) MenuItem(Icons.Default.RemoveCircleOutline, "Remove from playlist") { page = MenuPage.EditPlaylist }
+                        else MenuItem(Icons.Default.Edit, "Edit playlist") { page = MenuPage.EditPlaylist }
                         if (menu.queueIndex != null) {
                             MenuItem(Icons.Default.RemoveCircleOutline, "Remove from queue") {
                                 c.player.removeFromQueue(menu.queueIndex)
