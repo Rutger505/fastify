@@ -47,7 +47,9 @@ logger.lifecycle("fastify: log upload key " + (if (logsKey != null) "found ($log
 
 android {
     namespace = "com.rutger.fastify"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         applicationId = "com.rutger.fastify"

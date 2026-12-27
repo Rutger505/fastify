@@ -829,7 +829,8 @@ where
                             if !current_element.is_empty() {
                                 let _ = user_attributes.insert(
                                     current_element.clone(),
-                                    value.xml_content()?.to_string(),
+                                    // FASTIFY PATCH: quick-xml 0.41 (RUSTSEC-2026-0194, -0195) wants the version.
+                                    value.xml_content(quick_xml::XmlVersion::Implicit1_0)?.to_string(),
                                 );
                             }
                         }
