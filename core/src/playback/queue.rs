@@ -452,6 +452,63 @@ impl Queue {
         (plan.add.len(), remove.len())
     }
 
+    /// Position of `up` in [`Self::upcoming_items`].
+    pub fn upcoming_index(&self, up: Upcoming) -> Option<usize> {
+        let p = match up {
+            Upcoming::Queued(n) => self.upcoming_position(true, n)?,
+            Upcoming::Context(n) => self.upcoming_position(false, n)?,
+        };
+        Some(p - self.next_from())
+    }
+
+    /// Move an upcoming entry one step ([`rules::move_step`]). Returns its new position in
+    /// [`Self::upcoming_items`]; None: nowhere to go.
+    pub fn move_step(&mut self, from: usize, down: bool) -> Option<usize> {
+        let origins: Vec<Origin> = self.upcoming_entries().iter().map(|e| self.origin_of_entry(e)).collect();
+        let (to, wanted) = rules::move_step(&origins, from, down)?;
+        self.move_upcoming(from, to, wanted).map(|_| to)
+    }
+
+    /// Move the upcoming entry `from` to `to` (its position afterwards) into the section `wanted`
+    /// ([`rules::moved_origin`]). Returns the origin it got; None: no such entry.
+    pub fn move_upcoming(&mut self, from: usize, to: usize, wanted: Origin) -> Option<Origin> {
+        let origins: Vec<Origin> = self.upcoming_entries().iter().map(|e| self.origin_of_entry(e)).collect();
+        let old = *origins.get(from)?;
+        let origin = rules::moved_origin(origins, from as u32, to as u32, wanted)?;
+        let first = self.next_from();
+        let mut e = self.entries.remove(first + from);
+        let at = first + to;
+        if origin != old {
+            let track = self.track_of(&e).clone();
+            e.source = match origin {
+                Origin::Queued => Source::Queued(track),
+                _ => Source::Track(self.insert_track(track, origin, at)),
+            };
+        }
+        self.entries.insert(at, e);
+        Some(origin)
+    }
+
+    /// A track that joins the context or autoplay: into `tracks`, next to the one it plays after
+    /// (`entries` index `at`), so it also has a place in the unshuffled order and repeat rounds.
+    fn insert_track(&mut self, track: Track, origin: Origin, at: usize) -> usize {
+        let same = |e: &Entry| e.track_index().filter(|&i| self.origin_of(i) == origin);
+        let before = at.checked_sub(1).and_then(|p| same(&self.entries[p])).map(|i| i + 1);
+        let i = before.or_else(|| self.entries.get(at).and_then(same)).unwrap_or(self.autoplay_from);
+        self.tracks.insert(i, track);
+        if origin == Origin::Context {
+            self.autoplay_from += 1;
+        }
+        for e in &mut self.entries {
+            if let Source::Track(j) = &mut e.source
+                && *j >= i
+            {
+                *j += 1;
+            }
+        }
+        i
+    }
+
     /// Fill stub entries (id only, empty title) with their metadata. Returns how many.
     pub fn fill_stubs(&mut self, by_id: &HashMap<String, Track>) -> usize {
         let queued = self.entries.iter_mut().filter_map(|e| match &mut e.source {
@@ -1254,6 +1311,55 @@ mod tests {
         assert_eq!(upcoming_ids(&q), ["c", "x", "b"]);
         assert_eq!(q.user_queue().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["c", "x"]);
         assert_eq!(q.published().1[0].uid, n[2].uid);
+        q.validate().unwrap();
+    }
+
+    #[test]
+    fn upcoming_tracks_move_within_and_between_sections() {
+        let mut q = Queue::new();
+        q.set_context(album(), tracks(&["a", "b", "c", "d"]), Some(0), false);
+        q.add_to_queue(t("x"));
+        let key = q.autoplay_key().unwrap();
+        assert!(q.append_autoplay(&key, tracks(&["r", "s"])));
+        assert_eq!(upcoming_ids(&q), ["x", "b", "c", "d", "r", "s"]);
+
+        assert_eq!(q.move_upcoming(3, 1, Origin::Context), Some(Origin::Context));
+        assert_eq!(upcoming_ids(&q), ["x", "d", "b", "c", "r", "s"]);
+        // Out of the queue: a context track from now on.
+        assert_eq!(q.move_upcoming(0, 1, Origin::Context), Some(Origin::Context));
+        assert_eq!(upcoming_ids(&q), ["d", "x", "b", "c", "r", "s"]);
+        assert_eq!(q.user_queue().count(), 0);
+        assert_eq!(q.upcoming_items(9).iter().map(|i| i.origin).filter(|&o| o == Origin::Autoplay).count(), 2);
+        // Into the queue, uid unchanged.
+        let uid = q.upcoming_items(9)[4].uid;
+        assert_eq!(q.move_upcoming(4, 0, Origin::Queued), Some(Origin::Queued));
+        assert_eq!(q.upcoming_items(9)[0].uid, uid);
+        assert_eq!(q.user_queue().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["r"]);
+        // Behind autoplay: autoplay.
+        assert_eq!(q.move_upcoming(0, 5, Origin::Queued), Some(Origin::Autoplay));
+        assert_eq!(upcoming_ids(&q), ["d", "x", "b", "c", "s", "r"]);
+        q.validate().unwrap();
+        assert_eq!(q.move_upcoming(6, 0, Origin::Queued), None);
+        assert_eq!(id(q.current().cloned()).as_deref(), Some("a"));
+        for want in ["d", "x", "b", "c", "s", "r"] {
+            assert_eq!(id(q.advance(Advance::EndOfTrack)).as_deref(), Some(want));
+        }
+    }
+
+    #[test]
+    fn move_step_walks_a_track_through_the_queue() {
+        let mut q = Queue::new();
+        q.set_context(album(), tracks(&["a", "b", "c"]), Some(0), false);
+        q.add_to_queue(t("x"));
+        let at = q.upcoming_index(Upcoming::Context(1)).unwrap();
+        assert_eq!(at, 2);
+        assert_eq!(q.move_step(at, false), Some(1));
+        assert_eq!(upcoming_ids(&q), ["x", "c", "b"]);
+        assert_eq!(q.move_step(1, false), Some(1));
+        assert_eq!(q.upcoming_index(Upcoming::Queued(1)), Some(1));
+        assert_eq!(q.move_step(1, false), Some(0));
+        assert_eq!(upcoming_ids(&q), ["c", "x", "b"]);
+        assert_eq!(q.move_step(0, false), None);
         q.validate().unwrap();
     }
 

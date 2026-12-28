@@ -287,6 +287,15 @@ impl Controller {
         }
     }
 
+    /// One step up or down. Returns its new position in the upcoming list; None: nowhere to go.
+    pub fn move_item(&mut self, item: Upcoming, down: bool) -> Option<usize> {
+        let from = self.queue.upcoming_index(item)?;
+        let to = self.queue.move_step(from, down)?;
+        info!("moved upcoming track {from} {} to {to}", if down { "down" } else { "up" });
+        self.after_change();
+        Some(to)
+    }
+
     pub fn add_to_queue(&mut self, track: Track) {
         info!("add to queue {}", track.id);
         self.queue.add_to_queue(track);

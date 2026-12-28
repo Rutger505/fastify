@@ -76,6 +76,8 @@ typing in the search box; Escape is never needed for that): plain `h`/`l` never 
 - Playback: `Space` play/pause, `n` next, `p` previous, `<`/`,` and `>`/`.` seek 5 s,
   `+`/`=` and `-`/`_` volume, `s` shuffle, `r` repeat off/all/one
 - `a`: add the selected track to the queue
+- `J`/`K` (Queue tab): play the selected upcoming track later/sooner. Moving across the "Next in queue"
+  header takes it into or out of the queue; also works on a remote device and in a Jam
 - `d`: remove: a queued track (Queue tab), the selected track from an own or collaborative
   playlist (its page), or the selected playlist from the library (Playlists tab or the Library
   pane: deletes your own, unfollows others'; asks y/n first)
@@ -110,7 +112,7 @@ and bar/OSD widgets see and control it.
 ## Remote control (Connect, Jam)
 
 The TUI follows the account's Connect cluster (its own receiver, see "Spotify Connect", is left
-out). The playback keys (Space, `n`/`p`, seek, `s`, `r`, volume, `a`, `d` in the Queue, Enter/`P` on
+out). The playback keys (Space, `n`/`p`, seek, `s`, `r`, volume, `a`, `d`/`J`/`K` in the Queue, Enter/`P` on
 tracks and contexts) go to one target:
 
 - **Local** (default): the TUI's own player.

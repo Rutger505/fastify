@@ -374,6 +374,20 @@ pub fn moved_origin(upcoming: Vec<Origin>, from: u32, to: u32, wanted: Origin) -
     })
 }
 
+/// One step up or down for keyboard reordering: where the upcoming entry `from` goes, as `to` and
+/// `wanted` for [`moved_origin`]. Past its neighbour, or only across the queue's header when that
+/// is what's in between. None: nowhere to go.
+pub fn move_step(upcoming: &[Origin], from: usize, down: bool) -> Option<(usize, Origin)> {
+    let me = *upcoming.get(from)?;
+    let to = if down { Some(from + 1) } else { from.checked_sub(1) };
+    match to.and_then(|to| Some((to, *upcoming.get(to)?))) {
+        Some((_, next)) if (next == Origin::Queued) != (me == Origin::Queued) => Some((from, next)),
+        Some(step) => Some(step),
+        None if down || me == Origin::Queued => None,
+        None => Some((from, Origin::Queued)),
+    }
+}
+
 /// What the playing track does when its trim changes under it ([`live_trim_action`]).
 #[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LiveTrimAction {
@@ -609,6 +623,22 @@ mod tests {
         assert_eq!(moved_origin(vec![C], 0, 0, C), Some(C));
         assert_eq!(moved_origin(up(), 5, 0, C), None);
         assert_eq!(moved_origin(up(), 0, 5, C), None);
+    }
+
+    #[test]
+    fn steps_cross_the_queue_header_before_the_next_track() {
+        let up = [Q, Q, C, C, A];
+        assert_eq!(move_step(&up, 0, true), Some((1, Q)));
+        assert_eq!(move_step(&up, 1, true), Some((1, C)), "out of the queue, same place");
+        assert_eq!(move_step(&up, 2, false), Some((2, Q)), "into the queue, same place");
+        assert_eq!(move_step(&up, 3, false), Some((2, C)));
+        assert_eq!(move_step(&up, 3, true), Some((4, A)));
+        assert_eq!(move_step(&up, 4, false), Some((3, C)));
+        assert_eq!(move_step(&up, 0, false), None);
+        assert_eq!(move_step(&up, 4, true), None);
+        assert_eq!(move_step(&[C, C], 0, false), Some((0, Q)), "above everything = next in the queue");
+        assert_eq!(move_step(&[Q], 0, true), None);
+        assert_eq!(move_step(&[], 0, true), None);
     }
 
     #[test]

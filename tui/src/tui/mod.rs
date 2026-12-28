@@ -1111,4 +1111,31 @@ mod tests {
         assert!(jobs.try_recv().is_err());
         assert!(app.prompt.is_none());
     }
+
+    #[tokio::test]
+    async fn shift_j_and_k_move_a_queue_track_and_the_selection_follows() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut images, _rx, _jobs) = edit_app(dir.path());
+        let (commander, mut sent) = crate::remote::Commander::capture();
+        app.commander = Some(commander);
+        app.on_msg(Msg::Remote(crate::remote::RemoteMsg::State(Box::new(remote_state()))), &mut images);
+        app.on_key(key('J'));
+        assert!(app.notice.as_ref().unwrap().text.contains("Queue tab"));
+        app.on_key(key('8'));
+        app.on_key(key('j'));
+        app.on_key(key('K'));
+        assert!(app.notice.as_ref().unwrap().text.contains("already first") && sent.try_recv().is_err());
+
+        // Out of the queue first, then past the next track.
+        let order = |app: &App| app.remote.queue().1.iter().map(|e| format!("{} {}", e.track.id, e.provider)).collect::<Vec<_>>();
+        let before = order(&app);
+        assert_eq!(before[..2], ["q1 queue", "n1 context"]);
+        app.on_key(key('J'));
+        assert!(matches!(command(sent.try_recv().unwrap()).cmds[..], [fastify_core::RemoteCommand::SetQueue { .. }]));
+        assert_eq!(order(&app)[..2], ["q1 context", "n1 context"]);
+        assert_eq!(app.top().selected_key().as_deref(), Some("t:q1"));
+        app.on_key(key('J'));
+        assert_eq!(order(&app)[..2], ["n1 context", "q1 context"]);
+        assert_eq!(app.top().selected_key().as_deref(), Some("t:q1"));
+    }
 }
