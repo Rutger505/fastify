@@ -167,7 +167,7 @@ manifest, so nothing updates here.
   --build-commit`); any difference updates, so a local dev build in the cargo root gets replaced.
   When: at start (failed checks retry after 5 s, doubling up to 5 min, until one succeeds: boot
   without DNS; later failures retry after 5 min), on every published release (GitHub webhook →
-  ntfy.sh topic `rutger505-fastify-e62425a0940f322f`, message `{{.action}} {{.release.tag_name}}`;
+  ntfy.rutgerpronk.com topic `rutger505-fastify-e62425a0940f322f`, message `{{.action}} {{.release.tag_name}}`;
   other actions ignored), on every (re)connect of that stream, and every 30 min as fallback.
   Outdated: `fastify update` as transient unit `fastify-update-run` (`systemd-run --user --wait`)
   when the listener runs under systemd, else as a child process. Success: the listener re-execs the
