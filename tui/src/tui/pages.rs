@@ -283,6 +283,14 @@ impl Page {
         }
     }
 
+    /// Select the `n`th upcoming track of the Queue tab.
+    pub fn select_upcoming(&mut self, n: usize) {
+        let upcoming = |i: &usize| matches!(self.items[*i], Item::Track { role: TrackRole::Queued(_) | TrackRole::Upcoming(_) | TrackRole::RemoteNext(_), .. });
+        if let Some((s, _)) = self.view.iter().enumerate().filter(|(_, i)| upcoming(i)).nth(n) {
+            self.sel = s;
+        }
+    }
+
     pub fn refilter(&mut self) {
         let needle = self.filter.as_deref().map(str::to_lowercase).filter(|f| !f.is_empty());
         self.view = match needle {

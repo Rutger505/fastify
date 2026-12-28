@@ -23,9 +23,10 @@ use crate::logupload;
 use crate::models::{Album, Artist, ContextInfo, ContextRef, Lyrics, Playlist, Track};
 use crate::mpris;
 use crate::player::{PlayState, PlayerEvent, Status};
-use crate::queue::Repeat;
+use crate::queue::{Repeat, Upcoming};
 use crate::remote::{self, Commander, LocalPlay, Pick, Remote, RemoteMsg, Target};
 use crate::resume::{self, SavedQueue};
+use crate::rules::{Origin, move_step};
 use crate::state;
 use crate::spotify::Spotify;
 
@@ -78,6 +79,8 @@ pub enum Control {
     /// Enter on a Queue page row.
     PlayItem(TrackRole),
     RemoveItem(TrackRole),
+    /// One step in the Queue tab.
+    MoveItem { item: TrackRole, down: bool },
 }
 
 /// What the now playing bar shows, local or remote.
@@ -1365,6 +1368,8 @@ impl App {
             Shuffle => self.control(Control::Shuffle),
             Repeat => self.control(Control::Repeat),
             AddToQueue => self.add_selected_to_queue(),
+            MoveTrackDown => self.move_selected(true),
+            MoveTrackUp => self.move_selected(false),
             Remove => self.remove_selected(),
             AddToPlaylist => self.open_playlist_picker(),
             NewPlaylist => {
@@ -1626,7 +1631,12 @@ impl App {
             Control::PlayItem(TrackRole::Queued(i)) => ctl.play_queued(i, source),
             Control::PlayItem(TrackRole::Upcoming(i)) => ctl.skip_to_context(i, source),
             Control::RemoveItem(TrackRole::Queued(i)) => ctl.remove_queued(i),
-            Control::PlayItem(role) | Control::RemoveItem(role) => {
+            Control::MoveItem { item: role @ (TrackRole::Queued(i) | TrackRole::Upcoming(i)), down } => {
+                let item = if matches!(role, TrackRole::Queued(_)) { Upcoming::Queued(i) } else { Upcoming::Context(i) };
+                let to = ctl.move_item(item, down);
+                self.moved(to, down);
+            }
+            Control::PlayItem(role) | Control::RemoveItem(role) | Control::MoveItem { item: role, .. } => {
                 debug!("{role:?} isn't a local queue row (the page changed), ignored");
                 self.notify("the queue changed meanwhile, try again".into(), false);
             }
@@ -1635,6 +1645,7 @@ impl App {
 
     fn control_remote(&mut self, c: Control, source: &'static str) {
         use remote::RemoteAction as A;
+        let mut moved_to = None;
         let a = match c {
             Control::PlayPause => A::PlayPause,
             Control::Next => A::Next,
@@ -1651,13 +1662,20 @@ impl App {
             Control::PlayItem(TrackRole::Current) => A::SeekTo { position_ms: 0 },
             Control::PlayItem(TrackRole::RemoteNext(i)) => A::SkipTo { index: i as u32 },
             Control::RemoveItem(TrackRole::RemoteNext(i)) => A::Remove { index: i as u32 },
-            Control::PlayItem(role) | Control::RemoveItem(role) => {
+            Control::MoveItem { item: TrackRole::RemoteNext(i), down } => {
+                let origins: Vec<Origin> = self.remote.queue().1.iter().map(|e| Origin::of_provider(&e.provider)).collect();
+                let step = move_step(&origins, i, down);
+                let Some((to, origin)) = step else { return self.moved(None, down) };
+                moved_to = Some((to, down));
+                A::Move { from: i as u32, to: to as u32, origin }
+            }
+            Control::PlayItem(role) | Control::RemoveItem(role) | Control::MoveItem { item: role, .. } => {
                 debug!("{role:?} isn't a remote queue row (the page changed), ignored");
                 self.notify("the queue changed meanwhile, try again".into(), false);
                 return;
             }
         };
-        let quiet = matches!(a, A::PlayPause | A::Next | A::Previous | A::SeekBy { .. } | A::SeekTo { .. } | A::SkipTo { .. });
+        let quiet = matches!(a, A::PlayPause | A::Next | A::Previous | A::SeekBy { .. } | A::SeekTo { .. } | A::SkipTo { .. } | A::Move { .. });
         match self.remote.command(a, remote::now_ms()) {
             Ok(out) => {
                 if !quiet {
@@ -1669,6 +1687,9 @@ impl App {
                         warn!("remote {} not sent: no command worker (not connected)", out.label);
                         self.remote.command_done(Err("not connected".into()), &out.label);
                     }
+                }
+                if let Some((to, down)) = moved_to {
+                    self.moved(Some(to), down);
                 }
             }
             Err(e) => {
@@ -2091,6 +2112,31 @@ impl App {
             Some(t) => self.control(Control::Queue(t)),
             None => self.notify("select a track to queue".into(), false),
         }
+    }
+
+    /// `J`/`K`: moves the selected upcoming track of the Queue tab.
+    fn move_selected(&mut self, down: bool) {
+        let p = self.top();
+        let role = match p.selected() {
+            Some(Item::Track { role: role @ (TrackRole::Queued(_) | TrackRole::Upcoming(_) | TrackRole::RemoteNext(_)), .. }) if self.focus == Pane::Main => *role,
+            _ => return self.notify("select an upcoming track in the Queue tab to move it".into(), false),
+        };
+        if p.filter.as_deref().is_some_and(|f| !f.is_empty()) {
+            return self.notify("clear the search first: other tracks are hidden".into(), false);
+        }
+        self.control(Control::MoveItem { item: role, down });
+    }
+
+    /// The selection follows a moved track to its new place in the upcoming list.
+    fn moved(&mut self, to: Option<usize>, down: bool) {
+        let Some(to) = to else {
+            return self.notify(format!("already {}", if down { "last" } else { "first" }), false);
+        };
+        self.refresh_queue_page();
+        if let Some(p) = self.stack.iter_mut().find(|p| p.kind == PageKind::Tab(Tab::Queue)) {
+            p.select_upcoming(to);
+        }
+        self.dirty = true;
     }
 
     /// `d`: what it removes depends on the page (`edit::removal`).

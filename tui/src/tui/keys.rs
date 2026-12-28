@@ -291,6 +291,8 @@ actions! {
         Shuffle "shuffle" "Toggle shuffle" ["s"];
         Repeat "repeat" "Cycle repeat off/context/track" ["r"];
         AddToQueue "add_to_queue" "Add the selected track to the queue" ["a"];
+        MoveTrackDown "move_track_down" "Queue tab: play the selected track later" ["J"];
+        MoveTrackUp "move_track_up" "Queue tab: play the selected track sooner" ["K"];
         Devices "devices" "Devices: move playback to another device or here, control a Jam" ["c"];
     }
     "Library" {
