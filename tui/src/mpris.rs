@@ -1,4 +1,4 @@
-//! MPRIS on the session bus as `org.mpris.MediaPlayer2.fastui`: media keys, `playerctl`, bars.
+//! MPRIS on the session bus as `org.mpris.MediaPlayer2.fastify`: media keys, `playerctl`, bars.
 //!
 //! - Calls → [`Command`] → `Msg::Mpris` → `App::on_mpris` → [`controls`] → `App::control_from`
 //!   with source `"mpris"`, the same path as the playback keys (local or remote target).
@@ -20,9 +20,9 @@ use crate::player::PlayState;
 use crate::queue::Repeat;
 use crate::tui::app::Control;
 
-pub const BUS_NAME_SUFFIX: &str = "fastui";
+pub const BUS_NAME_SUFFIX: &str = "fastify";
 pub const SOURCE: &str = "mpris";
-const TRACK_PATH: &str = "/org/mpris/MediaPlayer2/fastui/track/";
+const TRACK_PATH: &str = "/org/mpris/MediaPlayer2/fastify/track/";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Position off by more than this from where playback would be: a seek, not drift/jitter.
 const SEEK_JUMP_MS: u64 = 1_500;
@@ -198,7 +198,7 @@ pub fn controls(cmd: &Command, state: &State, position_ms: u64) -> Vec<Control> 
     match cmd {
         Command::PlayPause => vec![Control::PlayPause],
         Command::Play if !playing => vec![Control::PlayPause],
-        // fastui has no stopped-with-a-queue state: Stop pauses, keeping queue and position.
+        // fastify has no stopped-with-a-queue state: Stop pauses, keeping queue and position.
         Command::Pause | Command::Stop if playing => vec![Control::PlayPause],
         Command::Play | Command::Pause | Command::Stop => vec![],
         Command::Next => vec![Control::Next],
@@ -294,7 +294,7 @@ async fn run(imp: Imp, mut rx: mpsc::UnboundedReceiver<Emit>) {
     }
 }
 
-/// `fastui`, or per the MPRIS spec `fastui.instance<pid>` when another fastui holds the name.
+/// `fastify`, or per the MPRIS spec `fastify.instance<pid>` when another fastify holds the name.
 async fn serve(imp: Imp) -> Option<Server<Imp>> {
     let mut last_err = None;
     for name in [BUS_NAME_SUFFIX.to_owned(), format!("{BUS_NAME_SUFFIX}.instance{}", std::process::id())] {
@@ -310,7 +310,7 @@ async fn serve(imp: Imp) -> Option<Server<Imp>> {
             }
         }
     }
-    warn!("mpris: not available (media keys/playerctl won't see fastui): {}", last_err.unwrap_or_default());
+    warn!("mpris: not available (media keys/playerctl won't see fastify): {}", last_err.unwrap_or_default());
     None
 }
 
@@ -330,7 +330,7 @@ impl Imp {
     }
 
     fn send(&self, c: Command) -> fdo::Result<()> {
-        if (self.on_command)(c) { Ok(()) } else { Err(fdo::Error::Failed("fastui is shutting down".into())) }
+        if (self.on_command)(c) { Ok(()) } else { Err(fdo::Error::Failed("fastify is shutting down".into())) }
     }
 }
 
@@ -368,11 +368,11 @@ impl RootInterface for Imp {
     }
 
     async fn identity(&self) -> fdo::Result<String> {
-        Ok("fastui".into())
+        Ok("Fastify".into())
     }
 
     async fn desktop_entry(&self) -> fdo::Result<String> {
-        Ok("fastui".into())
+        Ok("fastify".into())
     }
 
     async fn supported_uri_schemes(&self) -> fdo::Result<Vec<String>> {
@@ -536,7 +536,7 @@ mod tests {
     #[test]
     fn metadata_has_the_mpris_and_xesam_fields() {
         let m = metadata(&playing("6dGnYIeXmHdcikdzNNDMm2"));
-        assert_eq!(m.trackid().unwrap().as_str(), "/org/mpris/MediaPlayer2/fastui/track/6dGnYIeXmHdcikdzNNDMm2");
+        assert_eq!(m.trackid().unwrap().as_str(), "/org/mpris/MediaPlayer2/fastify/track/6dGnYIeXmHdcikdzNNDMm2");
         assert_eq!(m.title(), Some("Change"));
         assert_eq!(m.album(), Some("White Pony"));
         assert_eq!(m.artist(), Some(vec!["Deftones".to_owned(), "Someone".to_owned()]));
@@ -547,7 +547,7 @@ mod tests {
 
     #[test]
     fn track_paths_are_valid_object_paths() {
-        assert_eq!(track_path("a:b-c"), "/org/mpris/MediaPlayer2/fastui/track/a_b_c");
+        assert_eq!(track_path("a:b-c"), "/org/mpris/MediaPlayer2/fastify/track/a_b_c");
         assert!(TrackId::try_from(track_path("")).is_ok());
     }
 

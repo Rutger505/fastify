@@ -1,4 +1,4 @@
-//! `~/.config/fastui/config.toml`. Every key is optional; a missing file = defaults.
+//! `~/.config/fastify/config.toml`. Every key is optional; a missing file = defaults.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -9,7 +9,7 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    /// tracing filter: a bare level ("debug": fastui + fastify core at that level) or EnvFilter
+    /// tracing filter: a bare level ("debug": the TUI + core at that level) or EnvFilter
     /// syntax. RUST_LOG wins.
     pub log_level: Option<String>,
     /// Audio cache limit in MB; least recently played tracks are evicted beyond it.
@@ -33,7 +33,7 @@ pub struct Config {
 pub struct ConnectConfig {
     /// Listed as a Connect device (computer) other clients can play on while the TUI runs.
     pub enabled: bool,
-    /// Name in other devices' pickers; default "fastui (<hostname>)".
+    /// Name in other devices' pickers; default "Fastify (<hostname>)".
     pub name: String,
 }
 
@@ -47,7 +47,7 @@ fn read_hostname() -> Option<String> {
     match std::fs::read_to_string("/proc/sys/kernel/hostname") {
         Ok(h) => Some(h),
         Err(e) => {
-            tracing::warn!("reading hostname for the Connect device name failed, using \"fastui\": {e:#}");
+            tracing::warn!("reading hostname for the Connect device name failed, using \"Fastify\": {e:#}");
             None
         }
     }
@@ -55,8 +55,8 @@ fn read_hostname() -> Option<String> {
 
 fn default_device_name(hostname: Option<&str>) -> String {
     match hostname.map(str::trim).filter(|h| !h.is_empty()) {
-        Some(h) => format!("fastui ({h})"),
-        None => "fastui".into(),
+        Some(h) => format!("Fastify ({h})"),
+        None => "Fastify".into(),
     }
 }
 
@@ -116,14 +116,14 @@ mod tests {
         assert_eq!(c.volume, 100);
         assert!(c.connect.enabled);
         assert_eq!(c.connect.name, ConnectConfig::default().name);
-        assert!(c.connect.name.starts_with("fastui"));
+        assert!(c.connect.name.starts_with("Fastify"));
     }
 
     #[test]
     fn default_device_name_has_hostname() {
-        assert_eq!(default_device_name(Some("laptop\n")), "fastui (laptop)");
-        assert_eq!(default_device_name(Some("  ")), "fastui");
-        assert_eq!(default_device_name(None), "fastui");
+        assert_eq!(default_device_name(Some("laptop\n")), "Fastify (laptop)");
+        assert_eq!(default_device_name(Some("  ")), "Fastify");
+        assert_eq!(default_device_name(None), "Fastify");
     }
 
     #[test]

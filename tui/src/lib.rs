@@ -1,9 +1,10 @@
-//! fastui library: everything the binary (headless commands and the TUI) uses.
+//! fastify library: everything the binary (headless commands and the TUI) uses.
 
 pub mod config;
 pub mod connect;
 pub mod controller;
 pub mod covers;
+pub mod legacy;
 pub mod logging;
 pub mod logupload;
 pub mod models;

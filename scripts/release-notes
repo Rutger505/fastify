@@ -3,7 +3,7 @@
 #   {"commit": "<full sha of rev>", "versions": [{"versionCode": N, "notes": ["…"]}, …]}
 # commit lets scripts/publish check the APK was built from the commit it tags.
 #
-#   scripts/release-notes [rev]     default: HEAD
+#   scripts/release-notes [rev] [app…]     default: HEAD mobile
 #
 # A release is a tag v<versionCode>. Its notes are the
 # subjects of the merges on main (--first-parent) since the previous release tag. Commits after the
@@ -11,15 +11,22 @@
 # one, before any tag exists) gets the last $BASE merges.
 #
 # Subjects are "Merge <branch>: <description>" (AGENTS.md): only the description is kept, merges
-# without one ("Merge liked-home", "Merge branch 'x'") or without app changes (docs) are dropped, and so are issue refs "(closes #n)".
+# without one ("Merge liked-home", "Merge branch 'x'") or without changes to the given apps or the core are dropped,
+# and so are issue refs "(closes #n)" and older releases left without notes (e.g. TUI only).
 # Used by Gradle (bundled as assets/release-notes.json) and scripts/publish (notes in version.json).
 set -euo pipefail
 
 REV="${1:-HEAD}"
+APPS=("${@:2}")
+[ "${#APPS[@]}" -gt 0 ] || APPS=(mobile)
 BASE=20
 
+# android/ and rust/: where the app and the core lived before v202.
+paths=(:/core ':(top,exclude)core/probe' :/android :/rust)
+for app in "${APPS[@]}"; do paths+=(":/$app"); done
+
 notes() { # git-log range args…
-  git log --first-parent --merges --format=%s "$@" -- :/android :/rust |
+  git log --first-parent --merges --format=%s "$@" -- "${paths[@]}" |
     sed -n 's/^Merge [^:]*: *\(.\)/\u\1/p' |
     sed -E 's/ *\((closes |fixes )?#[0-9]+\)//g' |
     jq -R . | jq -s .
@@ -45,4 +52,4 @@ for t in "${tags[@]}"; do points+=("${t#v} $t"); done
     fi
     jq -n --argjson code "$code" --argjson notes "$n" '{versionCode: $code, notes: $notes}'
   done
-} | jq -s --arg commit "$(git rev-parse --verify "$REV^{commit}")" '{commit: $commit, versions: .}'
+} | jq -s --arg commit "$(git rev-parse --verify "$REV^{commit}")" '{commit: $commit, versions: (.[:1] + (.[1:] | map(select(.notes != []))))}'

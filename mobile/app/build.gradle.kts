@@ -7,6 +7,8 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+val repoRoot = rootProject.layout.projectDirectory.dir("..")
+
 val gitDescribe = providers.exec {
     commandLine("git", "describe", "--always", "--dirty")
     isIgnoreExitValue = true
@@ -15,10 +17,10 @@ val gitDescribe = providers.exec {
 // Each release is the previous release tag + 1 (scripts/version-code), so the in-app updater sees every
 // published build as newer and versions count releases, not commits.
 val releaseVersion = providers.exec {
-    commandLine("bash", rootProject.layout.projectDirectory.file("scripts/version-code").asFile.absolutePath)
+    commandLine("bash", repoRoot.file("scripts/version-code").asFile.absolutePath)
 }.standardOutput.asText.map { it.trim().toInt() }
 
-// Where the in-app updater looks for version.json (android/scripts/publish). Debug builds only
+// Where the in-app updater looks for version.json (scripts/publish). Debug builds only
 // update when FASTIFY_UPDATE_URL is set, so emulator builds never pull the arm64 release.
 val releaseUpdateUrl = "https://github.com/Rutger505/fastify/releases/latest/download/"
 val debugUpdateUrl = providers.environmentVariable("FASTIFY_UPDATE_URL").orElse("")
@@ -104,7 +106,7 @@ abstract class CargoBuildTask : DefaultTask() {
             workingDir = rustDir.get().asFile
             environment("FASTIFY_ABIS", abis.get())
             commandLine(
-                "bash", "build-android.sh",
+                "bash", "core/build-android.sh",
                 jniLibsDir.get().asFile.absolutePath,
                 kotlinDir.get().asFile.absolutePath,
             )
@@ -139,8 +141,6 @@ abstract class ReleaseNotesTask : DefaultTask() {
     }
 }
 
-val rustRoot = rootProject.layout.projectDirectory.dir("../rust")
-
 val releaseGitState = providers.exec { commandLine("git", "rev-parse", "HEAD") }.standardOutput.asText
     .zip(providers.exec { commandLine("git", "tag", "-l", "v*") }.standardOutput.asText) { head, tags -> head + tags }
 
@@ -148,13 +148,11 @@ androidComponents {
     onVariants { variant: ApplicationVariant ->
         val name = variant.name.replaceFirstChar { it.uppercase() }
         val cargo = tasks.register<CargoBuildTask>("cargoBuild$name") {
-            rustDir.set(rustRoot)
+            rustDir.set(repoRoot)
             rustSources.from(
-                rustRoot.file("Cargo.toml"),
-                rustRoot.file("Cargo.lock"),
-                rustRoot.file("build-android.sh"),
-                rustRoot.dir("core"),
-                rustRoot.dir("bindgen"),
+                repoRoot.file("Cargo.toml"),
+                repoRoot.file("Cargo.lock"),
+                repoRoot.dir("core"),
             )
             abis.set(providers.environmentVariable("FASTIFY_ABIS").orElse("arm64-v8a"))
         }
@@ -162,7 +160,7 @@ androidComponents {
         variant.sources.kotlin?.addGeneratedSourceDirectory(cargo, CargoBuildTask::kotlinDir)
         // One task per variant: addGeneratedSourceDirectory points its outputDir at a variant dir.
         val notes = tasks.register<ReleaseNotesTask>("releaseNotes$name") {
-            script.set(rootProject.layout.projectDirectory.file("scripts/release-notes"))
+            script.set(repoRoot.file("scripts/release-notes"))
             repoDir.set(rootProject.layout.projectDirectory)
             gitState.set(releaseGitState)
         }

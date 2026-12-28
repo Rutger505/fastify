@@ -1,5 +1,5 @@
 //! Service layer over the core for the TUI: cache-first library reads (memory + JSON snapshots
-//! in `~/.cache/fastui/library`, so startup renders instantly; refresh in the background),
+//! in `~/.cache/fastify/library`, so startup renders instantly; refresh in the background),
 //! search, likes, lyrics, autoplay, covers. Never the Web API (api.spotify.com always 429s).
 //!
 //! Pattern: `cached_x()` returns the last snapshot without I/O beyond one file read (None/empty
@@ -27,7 +27,7 @@ use crate::paths::Paths;
 use crate::queue::AutoplayRequest;
 use crate::store;
 
-/// Spotify desktop client id (login5/client-token work with it; see fastify's AGENTS.md).
+/// Spotify desktop client id (login5/client-token work with it; see the root AGENTS.md).
 pub const CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
 /// The desktop client id accepts loopback redirects; same port as fastify-probe.
 pub const REDIRECT: &str = "http://127.0.0.1:8898/login";
@@ -70,7 +70,7 @@ pub struct Spotify {
     pub covers: Covers,
 }
 
-/// Create the core with fastui's dirs: credentials + key store in the data dir, audio in
+/// Create the core with the TUI's dirs: credentials + key store in the data dir, audio in
 /// `<cache>/audio`.
 pub fn open_core(paths: &Paths, audio_cache_mb: u64) -> Result<Arc<FastifyCore>> {
     let core = FastifyCore::new(
@@ -87,7 +87,7 @@ pub fn open_core(paths: &Paths, audio_cache_mb: u64) -> Result<Arc<FastifyCore>>
 pub async fn login(core: &Arc<FastifyCore>) -> Result<String> {
     let client = OAuthClientBuilder::new(CLIENT_ID, REDIRECT, vec!["streaming"])
         .open_in_browser()
-        .with_custom_message("<h1>fastui is logged in</h1><p>You can close this tab.</p>")
+        .with_custom_message("<h1>Fastify is logged in</h1><p>You can close this tab.</p>")
         .build()
         .context("building the OAuth client")?;
     info!("login: waiting for the browser OAuth redirect on {REDIRECT}");

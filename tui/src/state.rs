@@ -1,5 +1,5 @@
 //! App-written settings that survive restarts, apart from the user-edited `config.toml` (which
-//! fastui never rewrites): `<state>/state.json` ([`AppState`]).
+//! fastify never rewrites): `<state>/state.json` ([`AppState`]).
 //!
 //! - Volume: the last local player volume; on start it wins over the config's `volume`.
 //!   [`VolumeSaver`] writes it once the volume stayed unchanged for [`DEBOUNCE`] (holding `+`

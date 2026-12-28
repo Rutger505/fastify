@@ -1,10 +1,10 @@
-//! `fastui update-listen`: long-running update checker for the systemd user unit (setup.rs).
+//! `fastify update-listen`: long-running update checker for the systemd user unit (setup.rs).
 //! Check = commit of the latest release vs the commit of the INSTALLED binary (`--build-commit`, not
 //! this process's own: after an update this process is the old build until it re-execs). Any
 //! differing commit updates.
 //! Wakes: start, ntfy push/(re)connect (push.rs), every POLL. Failed checks before the first
 //! success (boot without DNS): STARTUP_RETRY doubling to RETRY; later ones: RETRY.
-//! Outdated: `fastui update` as transient unit `fastui-update-run` when running under systemd,
+//! Outdated: `fastify update` as transient unit `fastify-update-run` when running under systemd,
 //! else as a child. Success: returns the installed binary for main to re-exec (same pid).
 
 use std::path::{Path, PathBuf};
@@ -20,8 +20,8 @@ use tracing::{debug, error, info, warn};
 use super::{COMMIT, FAILED_BACKOFF, Failed, Target, push, short};
 use crate::paths::Paths;
 
-/// Transient unit of an update started by the listener (`journalctl --user -u fastui-update-run`).
-pub const UPDATE_UNIT: &str = "fastui-update-run";
+/// Transient unit of an update started by the listener (`journalctl --user -u fastify-update-run`).
+pub const UPDATE_UNIT: &str = "fastify-update-run";
 const POLL: Duration = Duration::from_secs(30 * 60);
 const RETRY: Duration = Duration::from_secs(5 * 60);
 const STARTUP_RETRY: Duration = Duration::from_secs(5);
@@ -35,10 +35,10 @@ const PASS_ENV: [&str; 9] = [
     "CARGO_INSTALL_ROOT",
     "RUST_LOG",
     super::URL_ENV,
-    "FASTUI_CONFIG_DIR",
-    "FASTUI_DATA_DIR",
-    "FASTUI_CACHE_DIR",
-    "FASTUI_STATE_DIR",
+    "FASTIFY_TUI_CONFIG_DIR",
+    "FASTIFY_TUI_DATA_DIR",
+    "FASTIFY_TUI_CACHE_DIR",
+    "FASTIFY_TUI_STATE_DIR",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,7 +146,7 @@ async fn check(target: &Target, paths: &Paths, url: &str) -> (Outcome, Option<Du
         if target.from_exe && COMMIT != latest.commit {
             return (Outcome::Updated, None, format!("{} was installed by hand", latest.label()));
         }
-        return (Outcome::UpToDate, None, format!("fastui up to date ({})", latest.label()));
+        return (Outcome::UpToDate, None, format!("fastify up to date ({})", latest.label()));
     }
     let from = installed.as_deref().map_or("unknown", short).to_string();
     let now = SystemTime::now();
@@ -181,7 +181,7 @@ async fn check(target: &Target, paths: &Paths, url: &str) -> (Outcome, Option<Du
     }
 }
 
-/// Runs `<fastui> update` and waits for it. Under systemd (INVOCATION_ID set): transient unit,
+/// Runs `<fastify> update` and waits for it. Under systemd (INVOCATION_ID set): transient unit,
 /// so it has its own journal + cgroup; otherwise a child process.
 async fn run_update(target: &Target) -> Result<()> {
     // The installed binary has the newest updater; not installed yet: this one.
@@ -189,7 +189,7 @@ async fn run_update(target: &Target) -> Result<()> {
     let via_unit = std::env::var_os("INVOCATION_ID").is_some();
     let mut cmd = if via_unit {
         let mut c = Command::new("systemd-run");
-        c.args(["--user", "--unit", UPDATE_UNIT, "--collect", "--wait", "--quiet", "--description=fastui auto-update"]);
+        c.args(["--user", "--unit", UPDATE_UNIT, "--collect", "--wait", "--quiet", "--description=fastify auto-update"]);
         for var in PASS_ENV.iter().filter(|v| std::env::var_os(v).is_some()) {
             c.arg(format!("--setenv={var}"));
         }

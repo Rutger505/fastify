@@ -1,5 +1,5 @@
-//! XDG paths. Env overrides (tests, a second account): FASTUI_DATA_DIR, FASTUI_CACHE_DIR,
-//! FASTUI_CONFIG_DIR, FASTUI_STATE_DIR.
+//! XDG paths. Env overrides (tests, a second account): FASTIFY_TUI_DATA_DIR, FASTIFY_TUI_CACHE_DIR,
+//! FASTIFY_TUI_CONFIG_DIR, FASTIFY_TUI_STATE_DIR.
 
 use std::path::PathBuf;
 
@@ -8,29 +8,29 @@ use directories::ProjectDirs;
 
 #[derive(Debug, Clone)]
 pub struct Paths {
-    /// `~/.config/fastui`: config.toml.
+    /// `~/.config/fastify`: config.toml.
     pub config_dir: PathBuf,
-    /// `~/.local/share/fastui`: credentials, key store, history, played contexts, last queue.
+    /// `~/.local/share/fastify`: credentials, key store, history, played contexts, last queue.
     pub data_dir: PathBuf,
-    /// `~/.cache/fastui`: audio cache (`audio/`), covers (`covers/`), library snapshots.
+    /// `~/.cache/fastify`: audio cache (`audio/`), covers (`covers/`), library snapshots.
     pub cache_dir: PathBuf,
-    /// `~/.local/state/fastui`: fastui.log, state.json, log_upload.json.
+    /// `~/.local/state/fastify`: fastify.log, state.json, log_upload.json.
     pub state_dir: PathBuf,
 }
 
 impl Paths {
     pub fn from_env() -> Result<Self> {
-        let dirs = ProjectDirs::from("", "", "fastui").context("no home directory")?;
+        let dirs = ProjectDirs::from("", "", "fastify").context("no home directory")?;
         let pick = |var: &str, default: PathBuf| {
             std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or(default)
         };
         // state_dir is None on non-Linux; fall back to the data dir there.
         let state = dirs.state_dir().map(PathBuf::from).unwrap_or_else(|| dirs.data_local_dir().to_path_buf());
         Ok(Self {
-            config_dir: pick("FASTUI_CONFIG_DIR", dirs.config_dir().to_path_buf()),
-            data_dir: pick("FASTUI_DATA_DIR", dirs.data_dir().to_path_buf()),
-            cache_dir: pick("FASTUI_CACHE_DIR", dirs.cache_dir().to_path_buf()),
-            state_dir: pick("FASTUI_STATE_DIR", state),
+            config_dir: pick("FASTIFY_TUI_CONFIG_DIR", dirs.config_dir().to_path_buf()),
+            data_dir: pick("FASTIFY_TUI_DATA_DIR", dirs.data_dir().to_path_buf()),
+            cache_dir: pick("FASTIFY_TUI_CACHE_DIR", dirs.cache_dir().to_path_buf()),
+            state_dir: pick("FASTIFY_TUI_STATE_DIR", state),
         })
     }
 
@@ -39,7 +39,7 @@ impl Paths {
     }
 
     pub fn log_file(&self) -> PathBuf {
-        self.state_dir.join("fastui.log")
+        self.state_dir.join("fastify.log")
     }
 
     pub fn history_file(&self) -> PathBuf {

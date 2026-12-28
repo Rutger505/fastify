@@ -1,4 +1,4 @@
-//! Glue between queue, player, prefetcher and the service: what the TUI (and `fastui play`)
+//! Glue between queue, player, prefetcher and the service: what the TUI (and `fastify play`)
 //! drive. One owner (a single task) calls the methods and `recv()` in its loop.
 //!
 //! - Every track start: history entry, preload of the next track (gapless), prefetch of the

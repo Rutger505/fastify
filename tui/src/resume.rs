@@ -1,15 +1,15 @@
-//! The last local queue across restarts, like Fastify's `queue.json`: on startup the TUI shows
+//! The last local queue across restarts, like the phone app's `queue.json`: on startup the TUI shows
 //! the last track paused at its position with the whole queue (context, hand-queued, autoplay,
-//! shuffle, repeat), so play resumes where fastui left off.
+//! shuffle, repeat), so play resumes where fastify left off.
 //!
 //! - File: `<data>/queue.json` ([`SavedQueue`], atomic write). Wrong version, corrupt or
-//!   inconsistent → logged, fastui starts empty.
+//!   inconsistent → logged, fastify starts empty.
 //! - Saved by [`Saver`] from the event loop: on every queue change/track start (controller dirty
-//!   flag), on pause and seeks while paused, every [`SAVE_EVERY`] while playing (fastui can be
+//!   flag), on pause and seeks while paused, every [`SAVE_EVERY`] while playing (fastify can be
 //!   killed), and on quit.
 //! - What's saved is always the LOCAL player's queue ([`Persist`] from the controller). While keys
 //!   control another device or a Jam, the local queue doesn't change, so nothing is written; a
-//!   Connect transfer to fastui makes it the local queue again.
+//!   Connect transfer to fastify makes it the local queue again.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};

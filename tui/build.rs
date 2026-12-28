@@ -1,6 +1,6 @@
-//! Embeds the build's git commit as FASTUI_COMMIT / FASTUI_COMMIT_SHORT (`fastui --version`, the
+//! Embeds the build's git commit as FASTIFY_TUI_COMMIT / FASTIFY_TUI_COMMIT_SHORT (`fastify --version`, the
 //! later update check). `cargo install --git` builds in a real git checkout, so this works there
-//! too. No git or no commit: "unknown". Override with env FASTUI_COMMIT.
+//! too. No git or no commit: "unknown". Override with env FASTIFY_TUI_COMMIT.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -13,7 +13,7 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-env-changed=FASTUI_COMMIT");
+    println!("cargo:rerun-if-env-changed=FASTIFY_TUI_COMMIT");
     let dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("set by cargo"));
 
     // Rebuild when HEAD moves: HEAD itself, the branch it points at, packed refs.
@@ -32,13 +32,13 @@ fn main() {
         }
     }
 
-    let commit = std::env::var("FASTUI_COMMIT")
+    let commit = std::env::var("FASTIFY_TUI_COMMIT")
         .ok()
         .or_else(|| git(&dir, &["rev-parse", "HEAD"]))
         .filter(|c| c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit()))
         .map(|c| c.to_ascii_lowercase())
         .unwrap_or_else(|| "unknown".into());
     let short = if commit == "unknown" { commit.clone() } else { commit[..7].to_string() };
-    println!("cargo:rustc-env=FASTUI_COMMIT={commit}");
-    println!("cargo:rustc-env=FASTUI_COMMIT_SHORT={short}");
+    println!("cargo:rustc-env=FASTIFY_TUI_COMMIT={commit}");
+    println!("cargo:rustc-env=FASTIFY_TUI_COMMIT_SHORT={short}");
 }

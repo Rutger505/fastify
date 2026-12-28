@@ -1,6 +1,6 @@
 //! Automatic log upload (README "Log upload"), ported from workstation-connect's `LogUploadLogic`:
 //! the pure parts. Kotlin's `diag/LogUpload` flushes the log, schedules (WorkManager), does the
-//! HTTP PUT and keeps the state (pending reasons, marker, recent uploads) in prefs. fastui uses
+//! HTTP PUT and keeps the state (pending reasons, marker, recent uploads) in prefs. the TUI uses
 //! the same functions from Rust ([log_upload_prepare_files], own prefix and bucket).
 //!
 //! Marker = log file name + byte offset after the last uploaded line: AppLog only appends, files
@@ -88,7 +88,7 @@ pub struct PreparedLogUpload {
     pub since_marker: bool,
 }
 
-/// Write-only key (Fastify: BuildConfig; fastui: `~/.config/fastui-logs/env`). Not Debug: never log it.
+/// Write-only key (Fastify: BuildConfig; TUI: `~/.config/fastui-logs/env`). Not Debug: never log it.
 #[derive(uniffi::Record, Clone)]
 pub struct LogUploadCredentials {
     pub access_key: String,

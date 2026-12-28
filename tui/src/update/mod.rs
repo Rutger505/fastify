@@ -1,10 +1,10 @@
 //! Auto-update from the latest GitHub release, modelled on workstation-connect's (README "Updates").
-//! - `fastui update` ([`install`]): downloads the release binary, verifies it (sha256, runs here,
+//! - `fastify update` ([`install`]): downloads the release binary, verifies it (sha256, runs here,
 //!   `--build-commit`) and renames it over the installed one ([`release`]).
-//! - `fastui update-listen` ([`listen`]): checks on start, on published releases ([`push`], ntfy) and
-//!   every 30 min; runs `fastui update` when the release differs from the installed build.
-//! - `fastui setup` ([`setup`]): the systemd user unit running the listener.
-//! - `fastui update-status` ([`status`]).
+//! - `fastify update-listen` ([`listen`]): checks on start, on published releases ([`push`], ntfy) and
+//!   every 30 min; runs `fastify update` when the release differs from the installed build.
+//! - `fastify setup` ([`setup`]): the systemd user unit running the listener.
+//! - `fastify update-status` ([`status`]).
 //! - Running TUI ([`watch`]): status line asks for a restart once a new build is installed.
 
 pub mod listen;
@@ -24,10 +24,10 @@ use tracing::{debug, info, warn};
 use crate::paths::Paths;
 
 /// This binary's commit (build.rs): 40 hex chars or "unknown".
-pub const COMMIT: &str = env!("FASTUI_COMMIT");
-pub const DEFAULT_URL: &str = "https://github.com/Rutger505/fastui/releases/latest/download/update.json";
+pub const COMMIT: &str = env!("FASTIFY_TUI_COMMIT");
+pub const DEFAULT_URL: &str = "https://github.com/Rutger505/fastify/releases/latest/download/update.json";
 /// Release manifest override (tests: a local HTTP server).
-pub const URL_ENV: &str = "FASTUI_UPDATE_URL";
+pub const URL_ENV: &str = "FASTIFY_TUI_UPDATE_URL";
 /// A failed update of the same commit is retried after this; a newer commit at once.
 pub const FAILED_BACKOFF: Duration = Duration::from_secs(30 * 60);
 const COMMIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -46,7 +46,7 @@ pub fn short(sha: &str) -> &str {
 
 /// The running binary. After an update replaced it, /proc reports "<path> (deleted)".
 pub fn current_exe() -> Result<PathBuf> {
-    let exe = std::env::current_exe().context("path of the running fastui")?;
+    let exe = std::env::current_exe().context("path of the running fastify")?;
     Ok(match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
         Some(s) => PathBuf::from(s),
         None => exe,
@@ -89,11 +89,11 @@ impl Target {
                 let env = |k: &str| std::env::var(k).ok();
                 let r = default_root(env("CARGO_INSTALL_ROOT").as_deref(), env("CARGO_HOME").as_deref(), env("HOME").as_deref())
                     .context("no cargo install root: set HOME or CARGO_INSTALL_ROOT")?;
-                debug!(exe = %exe.display(), root = %r.display(), "running fastui isn't in a cargo install root: default root");
+                debug!(exe = %exe.display(), root = %r.display(), "running fastify isn't in a cargo install root: default root");
                 (r, false)
             }
         };
-        let bin = root.join("bin").join("fastui");
+        let bin = root.join("bin").join("fastify");
         Ok(Self { root, bin, from_exe })
     }
 }
@@ -199,8 +199,8 @@ fn lock(cache: &Path) -> Result<std::fs::File> {
         .with_context(|| format!("open {}", path.display()))?;
     // SAFETY: plain flock on an fd we own; released when the file closes.
     if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        info!(lock = %path.display(), "another fastui update is running: waiting for it");
-        println!("Another fastui update is running, waiting for it...");
+        info!(lock = %path.display(), "another fastify update is running: waiting for it");
+        println!("Another fastify update is running, waiting for it...");
         // SAFETY: as above, blocking.
         if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
             bail!("lock {}: {}", path.display(), std::io::Error::last_os_error());
@@ -221,7 +221,7 @@ fn remove_build_leftovers(cache: &Path) {
     }
 }
 
-/// `fastui update`.
+/// `fastify update`.
 pub async fn install(paths: &Paths) -> Result<()> {
     let t = Instant::now();
     let url = manifest_url();
@@ -238,21 +238,21 @@ pub async fn install(paths: &Paths) -> Result<()> {
     };
     if before.as_deref() == Some(release.commit.as_str()) {
         info!(release = %release.label(), "update: already up to date");
-        println!("fastui is up to date ({}, {})", release.label(), target.bin.display());
+        println!("fastify is up to date ({}, {})", release.label(), target.bin.display());
         remove_build_leftovers(&paths.cache_dir);
         return Ok(());
     }
     let from = before.as_deref().map_or("unknown", short).to_string();
     info!(from = %from, to = %release.label(), "update: downloading");
-    println!("Updating fastui {from} -> {} in {}", release.label(), target.root.display());
+    println!("Updating fastify {from} -> {} in {}", release.label(), target.root.display());
     release::install(&release, &target.bin).await?;
     remove_build_leftovers(&paths.cache_dir);
     info!(from = %from, to = %release.label(), elapsed_secs = t.elapsed().as_secs(), "update done");
-    println!("fastui updated to {}. A running TUI keeps the old version until restarted.", release.label());
+    println!("fastify updated to {}. A running TUI keeps the old version until restarted.", release.label());
     Ok(())
 }
 
-/// `fastui update-status`: installed vs latest release, failed state, listener unit.
+/// `fastify update-status`: installed vs latest release, failed state, listener unit.
 pub async fn status(paths: &Paths) -> Result<()> {
     let target = Target::detect()?;
     let installed = installed_commit(&target.bin).await;
@@ -317,11 +317,11 @@ mod tests {
         assert_eq!(default_root(None, None, Some("/h")), Some("/h/.cargo".into()));
         assert_eq!(default_root(None, None, None), None);
         let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join("bin/fastui");
+        let exe = dir.path().join("bin/fastify");
         assert_eq!(cargo_root_of(&exe), None);
         std::fs::write(dir.path().join(".crates2.json"), "{}").unwrap();
         assert_eq!(cargo_root_of(&exe), Some(dir.path().to_path_buf()));
-        assert_eq!(cargo_root_of(&dir.path().join("target/debug/fastui")), None);
+        assert_eq!(cargo_root_of(&dir.path().join("target/debug/fastify")), None);
     }
 
     #[test]

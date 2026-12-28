@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Build the Rust core for Android and generate Kotlin bindings.
+# Build the core for Android and generate Kotlin bindings.
 # Usage: build-android.sh <jniLibs out dir> <kotlin out dir>
 # Env: FASTIFY_ABIS (default "arm64-v8a"), ANDROID_HOME / ANDROID_NDK_HOME.
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 
 JNI_OUT="$1"
 KOTLIN_OUT="$2"

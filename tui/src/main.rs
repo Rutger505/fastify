@@ -1,4 +1,4 @@
-//! fastui: fast vim-style Spotify TUI on Fastify's librespot core.
+//! Fast vim-style Spotify TUI on Fastify's librespot core.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -7,24 +7,25 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use tracing::{error, info};
 
-use fastui::config::Config;
-use fastui::covers::CoverSize;
-use fastui::controller::Controller;
-use fastui::history::ShuffleStore;
-use fastui::models::{ContextInfo, ContextRef, Track};
-use fastui::paths::Paths;
-use fastui::player::{Player, PlayerEvent, PlayerOptions, SinkKind};
-use fastui::spotify::{self, Spotify};
-use fastui::logging;
-use fastui::logupload;
-use fastui::tui;
-use fastui::update;
+use fastify_tui::config::Config;
+use fastify_tui::covers::CoverSize;
+use fastify_tui::controller::Controller;
+use fastify_tui::history::ShuffleStore;
+use fastify_tui::models::{ContextInfo, ContextRef, Track};
+use fastify_tui::paths::Paths;
+use fastify_tui::player::{Player, PlayerEvent, PlayerOptions, SinkKind};
+use fastify_tui::spotify::{self, Spotify};
+use fastify_tui::legacy;
+use fastify_tui::logging;
+use fastify_tui::logupload;
+use fastify_tui::tui;
+use fastify_tui::update;
 
-const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("FASTUI_COMMIT_SHORT"), ")");
-const LONG_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\ncommit ", env!("FASTUI_COMMIT"));
+const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("FASTIFY_TUI_COMMIT_SHORT"), ")");
+const LONG_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\ncommit ", env!("FASTIFY_TUI_COMMIT"));
 
 #[derive(Parser)]
-#[command(name = "fastui", version = VERSION, long_version = LONG_VERSION, about)]
+#[command(name = "fastify", version = VERSION, long_version = LONG_VERSION, about)]
 struct Cli {
     /// Print the embedded git commit and exit (the updater's check of an installed binary).
     #[arg(long, hide = true)]
@@ -37,7 +38,7 @@ struct Cli {
 enum Cmd {
     /// Log in with Spotify in the browser; credentials are stored in the data dir.
     Login,
-    /// Print recently played playlists/albums (Spotify's list merged with fastui's own).
+    /// Print recently played playlists/albums (Spotify's list merged with this player's own).
     Recent {
         /// Also download their small covers into the cover cache.
         #[arg(long)]
@@ -57,15 +58,15 @@ enum Cmd {
         #[arg(long, default_value_t = 0)]
         seek_ms: u64,
     },
-    /// Install the latest GitHub main (cargo install from a kept clone + build cache).
+    /// Install the latest GitHub release.
     Update,
-    /// Long-running update checker for the systemd user unit (see `fastui setup`).
+    /// Long-running update checker for the systemd user unit (see `fastify setup`).
     UpdateListen,
     /// Installed vs latest commit, failed-update state, listener unit state.
     UpdateStatus,
     /// Upload the log now (lines since the last upload) to the log bucket; prints the object key.
     UploadLogs,
-    /// Write and enable the systemd user unit `fastui-update` (auto-update listener).
+    /// Write and enable the systemd user unit `fastify-update` (auto-update listener).
     Setup {
         /// Also (re)start it now.
         #[arg(long)]
@@ -84,26 +85,33 @@ fn main() {
     let started = Instant::now();
     let cli = Cli::parse();
     if cli.build_commit {
-        println!("{}", env!("FASTUI_COMMIT"));
+        println!("{}", env!("FASTIFY_TUI_COMMIT"));
         return;
     }
     if let Err(e) = run(cli, started) {
-        eprintln!("fastui: {e:#}");
+        eprintln!("fastify: {e:#}");
         std::process::exit(1);
     }
 }
 
 fn run(cli: Cli, started: Instant) -> Result<()> {
     let paths = Paths::from_env()?;
+    let moved = legacy::move_dirs(&paths);
     paths.create_all()?;
     let config = Config::load(&paths.config_file())?;
     // Headless commands may log to stderr too; the TUI never (it owns the terminal).
     let headless = cli.cmd.is_some();
     let update = cli.cmd.as_ref().is_some_and(Cmd::is_update);
-    let stderr = update || (headless && std::env::var_os("FASTUI_STDERR_LOG").is_some());
+    let stderr = update || (headless && std::env::var_os("FASTIFY_TUI_STDERR_LOG").is_some());
     let logs = logging::init(&paths.log_file(), config.log_level.as_deref(), stderr)?;
     let log_guard = logs.guard;
-    info!("fastui {VERSION} starting, data {}", paths.data_dir.display());
+    info!("fastify {VERSION} starting, data {}", paths.data_dir.display());
+    for line in moved {
+        match line {
+            Ok(l) => info!("{l}"),
+            Err(e) => error!("moving fastui's directories: {e:#}"),
+        }
+    }
     if logs.rotated {
         logupload::on_rotated(&paths.log_upload_file());
     }
@@ -141,7 +149,12 @@ fn run_update_cmd(cmd: &Cmd, paths: &Paths) -> Result<Option<std::path::PathBuf>
     rt.block_on(async {
         match cmd {
             Cmd::Update => update::install(paths).await.map(|()| None),
-            Cmd::UpdateListen => update::listen::run(paths).await.map(Some),
+            Cmd::UpdateListen => {
+                if legacy::hand_over()? {
+                    return Ok(None);
+                }
+                update::listen::run(paths).await.map(Some)
+            }
             Cmd::UpdateStatus => update::status(paths).await.map(|()| None),
             _ => unreachable!("not an update command"),
         }
@@ -155,12 +168,12 @@ fn run_cmd(cmd: Option<Cmd>, paths: Paths, config: Config, started: Instant, log
     }
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .thread_name("fastui-rt")
+        .thread_name("fastify-rt")
         .enable_all()
         .build()
         .context("starting the tokio runtime")?;
     let Some(cmd) = cmd else {
-        let null_sink = std::env::var_os("FASTUI_NULL_SINK").is_some_and(|v| v != "0" && !v.is_empty());
+        let null_sink = std::env::var_os("FASTIFY_TUI_NULL_SINK").is_some_and(|v| v != "0" && !v.is_empty());
         return tui::run(&rt, paths, config, tui::Options { null_sink, started, uploader });
     };
     if let Cmd::UploadLogs = cmd {
@@ -191,7 +204,7 @@ fn run_cmd(cmd: Option<Cmd>, paths: Paths, config: Config, started: Instant, log
                 let opts = PlayerOptions {
                     sink,
                     normalisation: config.normalisation.then_some(config.normalisation_level),
-                    volume: fastui::state::start_volume(&paths.state_file(), config.volume),
+                    volume: fastify_tui::state::start_volume(&paths.state_file(), config.volume),
                 };
                 play(sp, &paths, opts, &uris, seconds, seek_ms).await
             }
@@ -201,7 +214,7 @@ fn run_cmd(cmd: Option<Cmd>, paths: Paths, config: Config, started: Instant, log
 
 fn need_login(sp: &Spotify) -> Result<()> {
     if !sp.has_credentials() {
-        bail!("not logged in: run `fastui login` first");
+        bail!("not logged in: run `fastify login` first");
     }
     Ok(())
 }

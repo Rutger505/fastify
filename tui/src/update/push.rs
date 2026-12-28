@@ -15,7 +15,7 @@ use tracing::{debug, info, trace, warn};
 /// Release event action that means "assets are up, this is the latest".
 const PUBLISHED: &str = "published";
 /// Public repo: the topic isn't a secret, only release notices (action + tag) land there.
-pub const TOPIC: &str = "rutger505-fastui-e62425a0940f322f";
+pub const TOPIC: &str = "rutger505-fastify-e62425a0940f322f";
 /// ntfy sends a keepalive every ~45 s: silence this long = dead link (suspend, network switch).
 const READ_TIMEOUT: Duration = Duration::from_secs(120);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -67,7 +67,7 @@ pub async fn run(pushed: Arc<Notify>) {
     let url = format!("https://ntfy.sh/{TOPIC}/json");
     let client = match reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
-        .user_agent(concat!("fastui/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("fastify/", env!("CARGO_PKG_VERSION")))
         .build()
     {
         Ok(c) => c,

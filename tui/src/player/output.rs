@@ -211,7 +211,7 @@ fn start_null() -> Result<(Arc<Buffer>, Output)> {
     let stop = Arc::new(AtomicBool::new(false));
     let (b, s) = (buf.clone(), stop.clone());
     let thread = std::thread::Builder::new()
-        .name("fastui-null-sink".into())
+        .name("fastify-null-sink".into())
         .spawn(move || {
             const TICK: Duration = Duration::from_millis(20);
             let mut scratch = vec![0f32; (b.rate as usize * CHANNELS) / 50];
@@ -370,7 +370,7 @@ fn start_cpal() -> Result<(Arc<Buffer>, Output)> {
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
     let (b, s) = (buf.clone(), stop.clone());
     let thread = std::thread::Builder::new()
-        .name("fastui-audio".into())
+        .name("fastify-audio".into())
         .spawn(move || {
             b.attach_output();
             let mut stream = match build_stream(&device, &config, b.clone(), health.clone()) {

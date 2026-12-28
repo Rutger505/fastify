@@ -5,7 +5,7 @@
 //! [`spawn_jam_watch`] (Jam pushes), [`Commander`] (one serial queue for commands and transfers, so
 //! `n n` arrives in order), Jam get/leave, metadata.
 //!
-//! The cluster view excludes fastui's own receiver (`src/connect.rs`; the core filters its own
+//! The cluster view excludes the TUI's own receiver (`src/connect.rs`; the core filters its own
 //! device and sets `active_is_me`), so remote targets are always other devices.
 
 use std::sync::Arc;
@@ -23,9 +23,9 @@ use crate::models::Track;
 use crate::spotify::Spotify;
 
 /// Test override: commands only to this Connect device id (also a Jam host's device).
-const ONLY_ENV: &str = "FASTUI_CONNECT_ONLY";
-/// This fastui in transfer notices.
-pub const HERE: &str = "this fastui";
+const ONLY_ENV: &str = "FASTIFY_TUI_CONNECT_ONLY";
+/// This fastify in transfer notices.
+pub const HERE: &str = "this Fastify";
 const JAM_READ_TIMEOUT: Duration = Duration::from_secs(20);
 /// Jam long-polls (~25 s each) without a push before the Jam is read anyway: a push can be missed
 /// (dealer reconnect, suspended laptop).

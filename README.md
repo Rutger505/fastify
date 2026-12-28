@@ -1,7 +1,11 @@
 # Fastify ⚡
 
-A fast, cache-first Spotify client for Android, built with Kotlin + Jetpack Compose on top of
-[librespot](https://github.com/librespot-org/librespot) (Rust).
+A fast, cache-first Spotify client on top of [librespot](https://github.com/librespot-org/librespot), with one
+Rust core and two apps:
+
+- [`core/`](core): everything Spotify and the playback behaviour both apps share.
+- [`mobile/`](mobile): the Android app (Kotlin + Jetpack Compose). The rest of this README is about it and the core.
+- [`tui/`](tui): the vim-style terminal app for Linux, see [tui/README.md](tui/README.md).
 
 The official app takes ~8 s from launch to music. Fastify aims for **< 1 s** when the track is cached.
 
@@ -10,12 +14,12 @@ desktop client id, the same way librespot does.
 
 ## Architecture
 
-- **Rust** (`rust/core`) owns the Spotify session, audio keys, CDN downloads, decryption and the
+- **Rust** (`core`) owns the Spotify session, audio keys, CDN downloads, decryption and the
   audio file cache, plus library, search and Connect over the librespot session
   (never the Web API, api.spotify.com: it 429s for this client id). It exposes its API through
   UniFFI (`login`, `connect`, `open_track`, `prefetch`, `playlists`, ...).
   Its key store maps track → (file id, audio key), so cached tracks need no network at all.
-- **Audio cache** (`rust/core/src/audio_cache.rs`): one cache, no downloads/pinning; playing = keeping.
+- **Audio cache** (`core/src/audio_cache.rs`): one cache, no downloads/pinning; playing = keeping.
   librespot's cache in `noBackupFilesDir/audio` (not `cacheDir`: Android clears that on low storage), limit from Settings (2–32 GB, default 8 GB).
   Beyond it the least recently *played* files go: every play stamps the file's atime/mtime
   (librespot's limiter orders by atime at startup; /data is noatime; a streamed file is stamped
@@ -28,7 +32,7 @@ desktop client id, the same way librespot does.
   files vanished that LRU didn't remove (usage record in `files/audio-cache.json`). Old pinned
   downloads (`files/downloads`) move into the cache at startup until the dir is gone. Older installs'
   `cacheDir/audio` and `cacheDir/images` (Coil, 256 MB) move to `noBackupFilesDir` once (`CacheDirs`).
-- **Owner names** (`rust/core/src/names.rs`): playlist owners' display names from
+- **Owner names** (`core/src/names.rs`): playlist owners' display names from
   `/user-profile-view/v3/profile/<u>`, kept in `files/display-names.json` (refetched after 7 days, max 4 per call so a
   batch doesn't expire at once; the old name shown meanwhile; profiles without a name are remembered too). Max 4 requests at a time; a 429 pauses fetching for 60 s
   (one WARN, usernames shown meanwhile). Fetching every owner at each start, two batches at once, got 429s.
@@ -39,7 +43,7 @@ desktop client id, the same way librespot does.
   `TrackStream.normalisation`), read once per stream open (`StreamPool` → `playback/Normalisation.kt`).
   Gain = track gain, or album gain when the item plays in its own album context (not autoplay/queued),
   + level: Quiet −5 dB, Normal 0 dB (≈ −14 LUFS), Loud +3 dB; clamped so factor × peak ≤ 1
-  (`normalisation_gain` in `rust/core/src/normalisation.rs`, no limiter). Applied to the PCM by a
+  (`normalisation_gain` in `core/src/normalisation.rs`, no limiter). Applied to the PCM by a
   `GainProcessor` in the audio sink (ExoPlayer volume can't boost), switched per media item by
   `NormalisingAudioRenderer` exactly when that item's audio reaches the sink; setting/context changes
   apply from the next buffer. Missing/garbage data: factor 1 + WARN. Covers every local playback path
@@ -65,14 +69,14 @@ desktop client id, the same way librespot does.
   whole seconds, ±1 s buttons, end at the track end stored as no end. Releasing the slider or a
   ±1 s tap previews the trim live (`TrimStore.preview`, not saved); Save keeps it, leaving the
   page without saving drops it (playback goes back to the saved trim).
-- **Kotlin** (`android/`) owns the UI (Compose) and playback
+- **Kotlin** (`mobile/`) owns the UI (Compose) and playback
   (Media3 ExoPlayer + MediaSessionService). ExoPlayer plays the decrypted Ogg Vorbis stream
   (320 kbps) that Rust hands it through `SpotifyDataSource`.
-- **Shared playback behaviour** (`rust/core/src/playback/`), also used by
-  [fastui](https://github.com/Rutger505/fastui): play order when shuffling, autoplay, where queued
+- **Shared playback behaviour** (`core/src/playback/`), also used by
+  [the TUI](tui/README.md): play order when shuffling, autoplay, where queued
   tracks go, edits of the queue from other devices, play history, shuffle per context, the Connect
   receiver loop, controlling other devices. On Android ExoPlayer holds the queue (gapless playback and the media session need it
-  there) and asks `rules.rs` what to do; next/previous/repeat are ExoPlayer's own. fastui uses the
+  there) and asks `rules.rs` what to do; next/previous/repeat are ExoPlayer's own. The TUI uses the
   complete model in `queue.rs`.
 - **Failed tracks** (`playback_error`, `error_skip`): unplayable ones are always skipped, transient
   errors until 3 in a row. The skip follows the user's direction: a track reached with previous is
@@ -100,7 +104,7 @@ Fastify is a real Connect device ("Fastify (<model>)") while the playback servic
 or playing): the desktop app lists it, can transfer playback to it and control it, and the phone
 can move playback anywhere, both ways.
 
-- `rust/core/src/connect.rs`: one dealer connection per session (`dealer().start()` consumes the
+- `core/src/connect.rs`: one dealer connection per session (`dealer().start()` consumes the
   builder: never add a second one). It follows the device cluster (remote control) and, once
   `ConnectTarget` attaches the local player, registers as a player (`can_be_player`,
   controllable, not hidden). Without a player it's a hidden observer.
@@ -108,7 +112,7 @@ can move playback anywhere, both ways.
   (through `ConnectReceiver` in `playback/receiver.rs`: `next_request` / `complete`); every request gets a reply (10 s timeout = failure).
   Play/transfer contexts are resolved in Rust (playlist/album/collection like the library
   screens, else context-resolve with paging) and hydrated before Kotlin gets them.
-  A transfer from a Fastify core client (Fastify, fastui) only carries our published window
+  A transfer from a Fastify core client (phone app, the TUI) only carries our published window
   (current + 80 next) as a complete-looking page: when the page fills that window, a
   playlist/album/artist/collection is resolved by uri instead (inline tracks kept when that fails
   or lacks the current track).
@@ -132,7 +136,7 @@ can move playback anywhere, both ways.
 - Transfers: `connect_transfer(from, to)`; from this phone the core PUTs the state as active
   first, the server builds the transfer from it.
 - Controlling other devices is the core's `RemoteControl` (`playback/remote.rs` decides,
-  `remote_control.rs` sends), shared with fastui; `ConnectRemote` turns it into flows. It attaches
+  `remote_control.rs` sends), shared with the TUI; `ConnectRemote` turns it into flows. It attaches
   the player UI to another device when that plays and the phone doesn't; `PlayerConnection` then
   routes mini player, player and queue there. Starting playback on the phone ends that; it isn't
   attached to the same device again until another one was active.
@@ -168,7 +172,7 @@ can move playback anywhere, both ways.
   8 s. Until then the controls stay where they were and commands to devices are refused.
 - Shuffle is per context (`ShuffleStore`): playing a playlist/album/artist starts in the mode it
   was last left in; page shuffle buttons only change that context.
-- Chromecast (`rust/core/src/cast.rs`, `cast_connect`): Cast devices aren't Connect devices
+- Chromecast (`core/src/cast.rs`, `cast_connect`): Cast devices aren't Connect devices
   until a sender starts Spotify's receiver app (`CC32E753`) on them over CASTV2 (TLS, any cert,
   port from mDNS `_googlecast._tcp`) and logs it in: `GET_STATUS` first (a running Spotify
   receiver is reused, never relaunched), `getInfo` -> `clientID` + `activeUser`, token from spclient
@@ -189,7 +193,7 @@ can move playback anywhere, both ways.
 
 ## Jam
 
-Spotify Jam over private `social-connect` endpoints (`rust/core/src/jam.rs`, top comment lists
+Spotify Jam over private `social-connect` endpoints (`core/src/jam.rs`, top comment lists
 them), UI in `JamSheet` (player bottom bar, Group icon), state in `JamController`.
 
 - A Jam is bound to our Connect device: every call sends `local_device_id` + the dealer
@@ -262,7 +266,7 @@ them), UI in `JamSheet` (player bottom bar, Group icon), state in `JamController
 
 ## Pathfinder (web GraphQL)
 
-`rust/core/src/pathfinder.rs`, only for what spclient lacks: the artist overview
+`core/src/pathfinder.rs`, only for what spclient lacks: the artist overview
 (`queryArtistOverview`: top track play counts (shown short, "1.7B"), "Fans also like", avatar when ARTIST_V4 has no
 portrait, followed flag as fallback), album/playlist/artist search (`searchDesktop`; context-resolve
 search is tracks only) and Spotify's personal "Made for you" playlists
@@ -297,7 +301,7 @@ open time, trim start, warm ranges, non-zero read offsets, background download f
 
 ## Log upload
 
-Logs of a bug reach S3 without Rutger sending files. Core `logupload.rs` (body, object key, limits, S3 error text) + `sigv4.rs` (both `pub`: fastui uses them for its own upload, `log_upload_prepare_files`, prefix `fastui/`, bucket `fastui-logs`), app `diag/LogUpload.kt` (triggers, state, PUT); ported from workstation-connect-android's `LogUpload.kt`.
+Logs of a bug reach S3 without Rutger sending files. Core `logupload.rs` (body, object key, limits, S3 error text) + `sigv4.rs` (both `pub`: the TUI uses them for its own upload, `log_upload_prepare_files`, prefix `fastui/`, bucket `fastui-logs`), app `diag/LogUpload.kt` (triggers, state, PUT); ported from workstation-connect-android's `LogUpload.kt`.
 
 - **Where**: SigV4-signed PUT (header auth, signed payload, `us-east-1`) to Fastify's own private SeaweedFS bucket `fastify-logs` on `https://cdn.rutgerpronk.com` (homelab-infrastructure `seaweedfs` role), prefix `fastify/` (passed to `log_upload_prepare`). Write-only key that can only put objects in that bucket.
 - **Path**: `fastify/<Build.MODEL>/<YYYY-MM-DD>/<HHMMSS>-<reasons>.log` (UTC; model sanitised to `[A-Za-z0-9._-]`; several reasons joined by `_` in a fixed order, e.g. `crash_warn`).
@@ -306,7 +310,7 @@ Logs of a bug reach S3 without Rutger sending files. Core `logupload.rs` (body, 
 - **Limits** (automatic only; manual has none): triggers within 5 s become one upload, then min 5 min between attempts, failed ones too (crash excepted), max 12 successful uploads per rolling 24 h (failed attempts don't count: offline they would use up the day); still limited when the timer fires → it waits again. Nothing new since the marker → skipped (DEBUG). Pending reasons survive a restart (prefs `log_upload`).
 - **Failure**: marker and pending reasons stay; a WorkManager job retries once there's network (backoff from 1 min, 6 attempts), the next trigger also does. Uploads run on one background thread, never on the UI thread.
 - **Logging** (tag `LogUpload`): start + success INFO, debounce/skip DEBUG, failure WARN with HTTP status + S3 `<Code>: <Message>` (never the full error body). Never the key or the `Authorization` header.
-- **Key at build time**, never in git (public repo): `android/app/build.gradle.kts` reads `~/.config/fastify-logs/env` (`FASTIFY_LOGS_ACCESS_KEY=…`, `FASTIFY_LOGS_SECRET_KEY=…`, optional `FASTIFY_LOGS_BUCKET=…`; default bucket `fastify-logs`; `FASTIFY_LOGS_ENV` overrides the path) into `BuildConfig.LOGS_*`. The build prints only `log upload key found (<file>, bucket <bucket>)` or `MISSING`. No key → upload off: one INFO line at start, no Upload logs button. The key does end up in the APK: write-only, so worst case is junk uploads.
+- **Key at build time**, never in git (public repo): `mobile/app/build.gradle.kts` reads `~/.config/fastify-logs/env` (`FASTIFY_LOGS_ACCESS_KEY=…`, `FASTIFY_LOGS_SECRET_KEY=…`, optional `FASTIFY_LOGS_BUCKET=…`; default bucket `fastify-logs`; `FASTIFY_LOGS_ENV` overrides the path) into `BuildConfig.LOGS_*`. The build prints only `log upload key found (<file>, bucket <bucket>)` or `MISSING`. No key → upload off: one INFO line at start, no Upload logs button. The key does end up in the APK: write-only, so worst case is junk uploads.
 - **Fetch** (MinIO client with an alias for the CDN's S3, `rcdn` on Rocky's VM): `mcli ls --recursive rcdn/fastify-logs/fastify/`, `mcli cp rcdn/fastify-logs/fastify/<model>/<date>/<file>.log .` (or `mcli cat`).
 
 ## Build
@@ -316,12 +320,12 @@ Requirements: Rust (stable), `cargo-ndk`, Android SDK 37, NDK r30, JDK 17.
 ```bash
 rustup target add aarch64-linux-android
 cargo install cargo-ndk
-cd android
+cd mobile
 echo "sdk.dir=$ANDROID_HOME" > local.properties
 ./gradlew assembleRelease          # app/build/outputs/apk/release/app-release.apk
 ```
 
-Gradle runs `rust/build-android.sh`, which builds `libfastify_core.so` with cargo-ndk and generates
+Gradle runs `core/build-android.sh`, which builds `libfastify_core.so` with cargo-ndk and generates
 the Kotlin bindings with UniFFI. Set `FASTIFY_ABIS="arm64-v8a x86_64"` to also build for the
 emulator.
 
@@ -350,12 +354,13 @@ The app updates itself from GitHub Releases (`update/Updater.kt`), the way app s
   tag), so releases count up by one. Builds between releases share the next number. Before the first
   tag it was the commit count, so the tags continue from v179. The version shown everywhere is
   `v<versionCode>`; the git hash only appears in Diagnostics and logs.
-- Release: every push to main that changes `android/` or `rust/` (not docs, the probe or the publish
-  script); a newer push cancels a running build. By hand: `gh workflow run release.yml`.
-  GitHub Actions (`.github/workflows/release.yml`) tests the core, builds the APK from main and runs
-  `scripts/publish`: it checks the signing key, version and commit, then creates release
-  `v<versionCode>` (and with it the tag) with `fastify.apk` and `version.json`. A failed run leaves
-  no tag or release behind.
+- Release: every push to main that changes `mobile/`, `tui/`, `core/` or `Cargo.*` (not docs or the probe); a newer
+  push cancels a running build. By hand: `gh workflow run release.yml`.
+  GitHub Actions (`.github/workflows/release.yml`) tests the core and the TUI, builds the apps that changed since the
+  last release (`scripts/changed`) and runs `scripts/publish`: it checks the signing key, version and commit, then
+  creates release `v<n>` (and with it the tag) with `fastify.apk` + `version.json` (phone) and `fastify` +
+  `update.json` (TUI). An app without changes gets the previous release's files again: its manifest still names the
+  old version, so that app sees no update. A failed build of either app leaves no tag or release behind.
 - Updates only install over the same signing key: repo secret `ANDROID_KEYSTORE_BASE64`, original in
   `~/.local/share/android/debug.keystore` on the VM. Secret `FASTIFY_LOGS_ENV_FILE` holds the log upload key.
 - Manual install: <https://github.com/Rutger505/fastify/releases/latest/download/fastify.apk>.
@@ -363,7 +368,8 @@ The app updates itself from GitHub Releases (`update/Updater.kt`), the way app s
 - Debug builds only update when built with `FASTIFY_UPDATE_URL=<base url>`.
 
 Release notes: `scripts/release-notes` turns the `Merge <branch>: <description>` subjects on main
-since the previous `v<versionCode>` tag into notes (each release has a tag). Gradle bundles all of
+since the previous `v<versionCode>` tag that touch `mobile/` or `core/` into notes (each release has a tag;
+TUI-only releases are left out). Gradle bundles all of
 them as `assets/release-notes.json` (task `releaseNotes<Variant>`), publish copies the new version's
 into `version.json` (`notes`, optional). The app shows them on the Home update card before
 installing, in a dismissable "What's new" card after an update (every version since the last one
@@ -378,4 +384,4 @@ against Spotify's terms of service.
 
 ## License
 
-GPL-3.0 (see LICENSE). Song recognition (`rust/core/src/shazam/`) is ported from [SongRec](https://github.com/marin-m/SongRec) (GPL-3.0).
+GPL-3.0 (see LICENSE). Song recognition (`core/src/shazam/`) is ported from [SongRec](https://github.com/marin-m/SongRec) (GPL-3.0).

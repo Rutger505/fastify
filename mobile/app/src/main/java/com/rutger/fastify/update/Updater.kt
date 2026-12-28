@@ -33,7 +33,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
-/** version.json, written by android/scripts/publish. [apk]: URL, absolute or relative to the manifest. [notes]: absent in version.json files before release notes. */
+/** version.json, written by scripts/publish. [apk]: URL, absolute or relative to the manifest. [notes]: absent in version.json files before release notes. */
 @Serializable
 data class Release(
     val versionCode: Int,

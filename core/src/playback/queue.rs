@@ -1318,7 +1318,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_queues_fastui_saved_before() {
+    fn reads_queues_the_tui_saved_before() {
         let json = r#"{"context":{"context":{"kind":"album","id":"alb"},"title":"A","subtitle":"","image_url":null},
             "tracks":[{"id":"a","title":"a","artists":"","album":"","album_id":"alb","image_url":null,"duration_ms":1000,"artist_refs":[]}],
             "uids":[7],"autoplay_from":1,"order":[0],"pos":0,"user":[],"playing_queued":null,"shuffle":false,"repeat":"Context",

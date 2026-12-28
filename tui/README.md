@@ -1,11 +1,11 @@
-# fastui
+# Fastify for the terminal
 
 Fast, vim-style Spotify TUI for Linux (built for Arch/Hyprland, Ghostty, PipeWire). It plays
-locally through the Rust core of [Fastify](https://github.com/Rutger505/fastify) (librespot
+locally through the same Rust core as the [Android app](../README.md) (librespot
 session, CDN fetch/decrypt, audio cache), cache-first, so the library shows up instantly and
 cached tracks start with no network.
 
-Status: TUI with local playback; Spotify Connect receiver (other devices can play on fastui)
+Status: TUI with local playback; Spotify Connect receiver (other devices can play on the TUI)
 and remote control of other Connect devices and Jams; MPRIS (media keys, `playerctl`, bars).
 
 ## Install
@@ -14,31 +14,31 @@ Release binary: x86_64 Linux, glibc >= 2.39, `alsa-lib` (PipeWire plays it throu
 
 ```bash
 mkdir -p ~/.cargo/bin
-curl -fL https://github.com/Rutger505/fastui/releases/latest/download/fastui -o ~/.cargo/bin/fastui
-chmod +x ~/.cargo/bin/fastui && ~/.cargo/bin/fastui setup --now
-fastui login     # opens the browser (xdg-open; the URL is printed too)
-fastui --version # version + git commit
+curl -fL https://github.com/Rutger505/fastify/releases/latest/download/fastify -o ~/.cargo/bin/fastify
+chmod +x ~/.cargo/bin/fastify && ~/.cargo/bin/fastify setup --now
+fastify login     # opens the browser (xdg-open; the URL is printed too)
+fastify --version # version + git commit
 ```
 
 From source instead: Rust (stable, see `rust-version` in Cargo.toml), ALSA headers, git, then
-`cargo install --locked --git https://github.com/Rutger505/fastui`. `--locked` matters: `vergen` is
+`cargo install --locked --git https://github.com/Rutger505/fastify fastify-tui`. `--locked` matters: `vergen` is
 pinned to 9.0.6 in Cargo.lock (9.1 breaks librespot's build.rs). Auto-updates replace it with releases.
 
-`fastui setup --now` enables auto-updates (below); skip it to update by hand with `fastui update`.
+`fastify setup --now` enables auto-updates (below); skip it to update by hand with `fastify update`.
 
 ## Use
 
-- `fastui`: the TUI (runs the login first when there are no credentials).
-- `fastui login`: Spotify OAuth in the browser, redirect to `http://127.0.0.1:8898/login`.
+- `fastify`: the TUI (runs the login first when there are no credentials).
+- `fastify login`: Spotify OAuth in the browser, redirect to `http://127.0.0.1:8898/login`.
   Reusable credentials are stored in the data dir; later runs don't log in again. Logging in on
   another machine: copy the failed redirect URL and `curl '<url>'` it on this one.
-- `fastui recent`: recently played playlists/albums (Spotify's list from any device, merged with
-  the ones played in fastui).
-- `fastui play <uri>...`: headless playback. Track URIs play in order; one album/playlist/artist
+- `fastify recent`: recently played playlists/albums (Spotify's list from any device, merged with
+  the ones played in the TUI).
+- `fastify play <uri>...`: headless playback. Track URIs play in order; one album/playlist/artist
   URI plays that context (autoplay continues after it). `open.spotify.com` links work too.
   `--null-sink` decodes without an audio device, `--seconds N` skips to the next track after N
   seconds, `--seek-ms` starts each track there.
-- `fastui upload-logs`: upload the log since the last upload now (see Log upload); prints the
+- `fastify upload-logs`: upload the log since the last upload now (see Log upload); prints the
   object key, or the error with exit code 1.
 
 ## TUI
@@ -95,13 +95,13 @@ typing in the search box; Escape is never needed for that): plain `h`/`l` never 
 
 ## MPRIS (media keys, playerctl, bars)
 
-While the TUI runs it is `org.mpris.MediaPlayer2.fastui` on the session bus
-(`fastui.instance<pid>` if another fastui holds the name), so media keys, `playerctl -p fastui`
+While the TUI runs it is `org.mpris.MediaPlayer2.fastify` on the session bus
+(`fastify.instance<pid>` if another instance holds the name), so media keys, `playerctl -p fastify`
 and bar/OSD widgets see and control it.
 
 - Play/pause/stop/next/previous, seek and set position, volume, shuffle, loop
   (`None`/`Playlist`/`Track` = repeat off/all/one) go the same way as the playback keys, so
-  they also control the remote device while fastui shows `⇄ on <device>`. Logged with source
+  they also control the remote device while the TUI shows `⇄ on <device>`. Logged with source
   `mpris`.
 - Metadata: title, artist, album, length, art URL (640 px cover), `xesam:url` (open.spotify.com).
 - Stop pauses (queue and position stay). No track list, playlists or `OpenUri`.
@@ -109,33 +109,33 @@ and bar/OSD widgets see and control it.
 
 ## Remote control (Connect, Jam)
 
-fastui follows the account's Connect cluster (its own receiver, see "Spotify Connect", is left
+The TUI follows the account's Connect cluster (its own receiver, see "Spotify Connect", is left
 out). The playback keys (Space, `n`/`p`, seek, `s`, `r`, volume, `a`, `d` in the Queue, Enter/`P` on
 tracks and contexts) go to one target:
 
-- **Local** (default): fastui's own player, as before.
-- **A Connect device**: when another device (phone, PC) plays while fastui doesn't (or fastui
+- **Local** (default): the TUI's own player.
+- **A Connect device**: when another device (phone, PC) plays while the TUI doesn't (or the TUI
   has nothing loaded), the keys switch to it; they follow playback when it moves to another
   device and fall back to local when nothing is active. The bar, now playing view and Queue tab
   then show that device's state (position extrapolated between cluster updates, titles/covers
   from the core's track metadata). Commands are optimistic (undone when they fail) and sent in
   order by one worker. Volume moves the device's own volume. `P` on a context starts on a random
   track when the device shuffles and keeps its shuffle state (sent with the play).
-- **A Jam** this account is a guest in: join it on the phone, fastui picks it up by itself (Jam
+- **A Jam** this account is a guest in: join it on the phone, the TUI picks it up by itself (Jam
   push, change of active device, at startup, else a check every ~50 s), pauses local playback and
   all playback keys go to the Jam until the account leaves it (on the phone, or "Leave the Jam" in
   the `c` picker). Phone on the host's speaker: plain Connect commands to the host's device (like
   Fastify's CONTROL mode), volume included. Phone listening along: skips, seeks and queue edits are
   relayed through the Jam (`jam_command`), play/pause and volume go to the phone. No joining or
-  hosting from fastui; a Jam this account hosts is controlled through the device that plays it.
+  hosting from the TUI; a Jam this account hosts is controlled through the device that plays it.
 
 **Moving playback** (Connect transfer), in the `c` picker: Enter on a device moves what the bar
 shows there (track, position, hand-queued tracks, shuffle, repeat, play/pause) and the keys
-follow; Enter on "This fastui" takes over from the device that plays. The device that already
+follow; Enter on "This Fastify" takes over from the device that plays. The device that already
 plays: only the keys move. The bar says `⇄ switching to <device>…` until the cluster names the new
-device (or fastui loaded the incoming state); playback keys wait meanwhile. Refused, device gone or
+device (or the TUI loaded the incoming state); playback keys wait meanwhile. Refused, device gone or
 not there within 8 s: the error is shown and the keys go back to what's really active. Not
-possible: while in somebody else's Jam, or to/from fastui with `[connect] enabled = false`. The order
+possible: while in somebody else's Jam, or to/from the TUI with `[connect] enabled = false`. The order
 of a shuffled context isn't part of a transfer: the receiver shuffles again.
 
 Indicator: the bar title says `⇄ on <device>` / `⇄ on Jam · <host> on <device>` while remote,
@@ -143,59 +143,62 @@ Indicator: the bar title says `⇄ on <device>` / `⇄ on Jam · <host> on <devi
 
 ## Updates
 
-Every push to `main` that changes the source (`src/`, `build.rs`, `Cargo.*`) is a release: `.github/workflows/release.yml` tests
-and builds it and publishes GitHub release `v<n>` (n = first-parent commits on main) with the
-binary `fastui` (x86_64, glibc >= 2.39) and the manifest `update.json` (`version`, `commit`,
-`url`, `sha256`, `size`). A red build publishes nothing; a newer push cancels a running build.
+The program was called `fastui` until Dec 2026: the first start moves its directories (old names stay as symlinks),
+`update-listen` replaces the old unit and leaves `fastui` as an alias (`src/legacy.rs`, temporary).
 
-- `fastui update`: reads the latest release's manifest, downloads the binary next to the installed
+Every push to `main` that changes `tui/`, `core/` or `Cargo.*` is a release, shared with the Android app (root README
+"Updates"): GitHub release `v<n>` holds the binary `fastify` (x86_64, glibc >= 2.39) and the manifest `update.json`
+(`version`, `commit`, `url`, `sha256`, `size`). A release with only Android changes repeats the previous binary and
+manifest, so nothing updates here.
+
+- `fastify update`: reads the latest release's manifest, downloads the binary next to the installed
   one, checks size + sha256, runs it (`--build-commit` must be the release's commit, which also
   proves it loads on this system) and renames it into place. Anything wrong: the installed one
-  stays. Installs into the cargo root the running fastui lives in (`<root>/bin/fastui`), else
+  stays. Installs into the cargo root the running one lives in (`<root>/bin/fastify`), else
   cargo's default root (CARGO_INSTALL_ROOT, CARGO_HOME, `~/.cargo`). Already up to date: says so,
-  exit 0. One at a time (`~/.cache/fastui/update.lock`; a second one waits, then usually finds
+  exit 0. One at a time (`~/.cache/fastify/update.lock`; a second one waits, then usually finds
   nothing to do). A running TUI keeps running the old binary, but notices the new build (its
   binary's mtime, checked every 30 s, then `--build-commit`): a notice plus `new version installed:
   restart` on the right of the status line. A newer release that isn't installed yet shows nothing.
-- `fastui update-listen`: the checker, run by the systemd user unit `fastui-update`. Check = the
-  latest release's commit vs the commit of the installed binary (`<root>/bin/fastui
+- `fastify update-listen`: the checker, run by the systemd user unit `fastify-update`. Check = the
+  latest release's commit vs the commit of the installed binary (`<root>/bin/fastify
   --build-commit`); any difference updates, so a local dev build in the cargo root gets replaced.
   When: at start (failed checks retry after 5 s, doubling up to 5 min, until one succeeds: boot
   without DNS; later failures retry after 5 min), on every published release (GitHub webhook →
-  ntfy.sh topic `rutger505-fastui-e62425a0940f322f`, message `{{.action}} {{.release.tag_name}}`;
+  ntfy.sh topic `rutger505-fastify-e62425a0940f322f`, message `{{.action}} {{.release.tag_name}}`;
   other actions ignored), on every (re)connect of that stream, and every 30 min as fallback.
-  Outdated: `fastui update` as transient unit `fastui-update-run` (`systemd-run --user --wait`)
+  Outdated: `fastify update` as transient unit `fastify-update-run` (`systemd-run --user --wait`)
   when the listener runs under systemd, else as a child process. Success: the listener re-execs the
   new binary (same pid). Failure: that commit is retried after 30 min, a newer one at once
-  (`~/.local/state/fastui/update.failed`, `<sha> <unix secs>`).
-- `fastui setup [--now]`: writes `~/.config/systemd/user/fastui-update.service` (ExecStart = the
-  installed fastui + `update-listen`, PATH with its dir, CARGO_HOME when set), `daemon-reload`,
+  (`~/.local/state/fastify/update.failed`, `<sha> <unix secs>`).
+- `fastify setup [--now]`: writes `~/.config/systemd/user/fastify-update.service` (ExecStart = the
+  installed binary + `update-listen`, PATH with its dir, CARGO_HOME when set), `daemon-reload`,
   `enable`; `--now` also (re)starts it. Safe to rerun (e.g. after moving the cargo root).
-- `fastui update-status`: running, installed and latest build, update state, listener state.
-- Logs: `journalctl --user -u fastui-update` (listener), `-u fastui-update-run` (update), and
-  `fastui.log`.
+- `fastify update-status`: running, installed and latest build, update state, listener state.
+- Logs: `journalctl --user -u fastify-update` (listener), `-u fastify-update-run` (update), and
+  `fastify.log`.
 
-Test overrides: `FASTUI_UPDATE_URL` (manifest URL, e.g. a local HTTP server), `CARGO_INSTALL_ROOT`,
-`FASTUI_SETUP_NO_SYSTEMCTL=1` (setup only writes the unit; with `XDG_CONFIG_HOME` for the unit dir).
+Test overrides: `FASTIFY_TUI_UPDATE_URL` (manifest URL, e.g. a local HTTP server), `CARGO_INSTALL_ROOT`,
+`FASTIFY_TUI_SETUP_NO_SYSTEMCTL=1` (setup only writes the unit; with `XDG_CONFIG_HOME` for the unit dir).
 
 ## Paths
 
-- Config: `~/.config/fastui/config.toml`
+- Config: `~/.config/fastify/config.toml`
 - Data (credentials, key store, `history.json`, `played_contexts.json`, `shuffle.json`,
-  `queue.json`): `~/.local/share/fastui`. `queue.json` = the last local queue + position: the
+  `queue.json`): `~/.local/share/fastify`. `queue.json` = the last local queue + position: the
   TUI starts with that track paused there (whole queue, shuffle, repeat), play resumes; saved on
   queue changes, pause, every 15 s while playing and on quit, removed when the queue ended
-- Cache (audio `audio/`, covers `covers/`, library snapshots `library/`): `~/.cache/fastui`
+- Cache (audio `audio/`, covers `covers/`, library snapshots `library/`): `~/.cache/fastify`
 - State: `state.json` (last volume, written a second after it last changed and on quit; wins
   over the config's `volume` on start), `update.failed` (auto-update), `log_upload.json` (Log
   upload: marker, recent attempts, pending reasons, crash flag)
 - Log upload key: `~/.config/fastui-logs/env` (`$XDG_CONFIG_HOME`; `FASTUI_LOGS_ENV` overrides)
-- Log: `~/.local/state/fastui/fastui.log` (`fastui.log.1` = previous, rotated at 8 MB);
+- Log: `~/.local/state/fastify/fastify.log` (`fastify.log.1` = previous, rotated at 8 MB);
   `stderr.log` next to it catches anything printed to stderr while the TUI runs
 
-Overrides (tests, a second account): `FASTUI_CONFIG_DIR`, `FASTUI_DATA_DIR`, `FASTUI_CACHE_DIR`,
-`FASTUI_STATE_DIR`. `FASTUI_NULL_SINK=1`: the TUI decodes without an audio device.
-`FASTUI_CONNECT_ONLY=<device id>`: remote commands and transfers only to/from that Connect device (also when
+Overrides (tests, a second account): `FASTIFY_TUI_CONFIG_DIR`, `FASTIFY_TUI_DATA_DIR`, `FASTIFY_TUI_CACHE_DIR`,
+`FASTIFY_TUI_STATE_DIR`. `FASTIFY_TUI_NULL_SINK=1`: the TUI decodes without an audio device.
+`FASTIFY_TUI_CONNECT_ONLY=<device id>`: remote commands and transfers only to/from that Connect device (also when
 it's a Jam's host device) (tests on a real account).
 
 ## Config
@@ -207,12 +210,12 @@ log_level = "debug"          # or EnvFilter syntax; RUST_LOG wins
 audio_cache_mb = 8192        # least recently played tracks are evicted beyond it
 normalisation = true         # Spotify's "Normalize volume"
 normalisation_level = "normal"  # quiet (-5 dB), normal, loud (+3 dB)
-volume = 100                 # start volume 0..100 until fastui saved one (state.json)
+volume = 100                 # start volume 0..100 until the TUI saved one (state.json)
 covers = true                # covers in the TUI
 
 [connect]                    # Spotify Connect receiver (while the TUI runs)
 enabled = true
-name = "fastui (laptop)"     # name in other devices' pickers; default "fastui (<hostname>)"
+name = "Fastify (laptop)"     # name in other devices' pickers; default "Fastify (<hostname>)"
 
 [keys]                       # action = [keys]; replaces that action's defaults
 next = ["n", "<C-n>"]
@@ -226,10 +229,10 @@ to the new action's: `filter` (now `search`), `remove_from_queue` (now `remove`)
 
 ## Spotify Connect
 
-While the TUI runs, fastui is a Connect device (type computer, `[connect] name`, default
-"fastui (<hostname>)"): phones/PCs list it, transfer or start playback on it and control it (pause/resume,
-skip, previous, seek, shuffle/repeat, volume, queue edits). Playing in fastui itself makes it the
-account's active device (the other one stops); another device taking over pauses fastui; quitting
+While it runs, the TUI is a Connect device (type computer, `[connect] name`, default
+"Fastify (<hostname>)"): phones/PCs list it, transfer or start playback on it and control it (pause/resume,
+skip, previous, seek, shuffle/repeat, volume, queue edits). Playing in the TUI itself makes it the
+account's active device (the other one stops); another device taking over pauses the TUI; quitting
 unlists it. Controlling other devices: "Remote control" above.
 
 - `src/connect.rs`: request polling (`connect_next_request`, backoff 2 s doubling to 32 s),
@@ -242,20 +245,16 @@ unlists it. Controlling other devices: "Remote control" above.
   them (SkipNext falls back to the track uri).
 - Big contexts arrive with stub tracks (id only): shown as "…", playable, filled by `Metadata`
   events; unavailable ones are dropped.
-- Contexts fastui knows (playlist/album/artist/Liked) become its own; others (radio, ...) play as
+- Contexts the TUI knows (playlist/album/artist/Liked) become its own; others (radio, ...) play as
   a track list and are published with their original uri. Connect plays aren't recorded in
   Home's played contexts (Spotify's recently played has them).
-- Volume: Connect 0..65535 ↔ fastui 0..100; the value another device set is echoed back while
+- Volume: Connect 0..65535 ↔ the TUI 0..100; the value another device set is echoed back while
   ours stays at that step, so its slider doesn't jump.
 - Not done: Jam queue metadata (who added what) isn't kept.
 
 ## Architecture
 
-- **Core** (`fastify-core`, git dependency pinned to a fastify commit, plus its patched
-  `librespot-core` via `[patch.crates-io]`): session, login, key store (track → file id + audio
-  key, so cached tracks need no network), CDN fetch/decrypt, audio cache (LRU by last play),
-  prefetch, library/search/lyrics/autoplay over spclient and pathfinder. Never the Web API
-  (api.spotify.com): it always 429s for this client id.
+- **Core** (`fastify-core`, `../core`, shared with the Android app; patched librespot in `../core/vendor`).
 - **Player** (`src/player/`): the core's decrypted Ogg Vorbis stream (`TrackStream`) → symphonia
   → cpal (default device) or a null sink. Engine thread + loader threads (opening an uncached
   stream blocks on the network), position from what the output actually consumed, gapless
@@ -272,7 +271,7 @@ unlists it. Controlling other devices: "Remote control" above.
   background), recently played (Spotify's + our own), search, likes, lyrics, covers
   (`i.scdn.co`, 640 px for now playing, 64/160 px for rows, disk cache of 256 MB).
 - **Controller** (`src/controller.rs`): queue ↔ player ↔ service glue used by the TUI and
-  `fastui play`.
+  `fastify play`.
 - **Resume** (`src/resume.rs`): `queue.json` load/save; restored before Connect starts, paused
   (Connect never activates for it, a load error stops on the track instead of skipping on).
 - **Remote** (`src/remote.rs`): long-poll/command glue around the core's shared model
@@ -286,8 +285,8 @@ unlists it. Controlling other devices: "Remote control" above.
 
 ## Logging
 
-File only (the TUI owns the terminal); `FASTUI_STDERR_LOG=1` mirrors it to stderr for headless
-commands. `update`, `update-listen`, `update-status`, `setup` always log to stderr too (journal). Default filter: debug for fastui and the core, info for librespot and the rest.
+File only (the TUI owns the terminal); `FASTIFY_TUI_STDERR_LOG=1` mirrors it to stderr for headless
+commands. `update`, `update-listen`, `update-status`, `setup` always log to stderr too (journal). Default filter: debug for the TUI and the core, info for librespot and the rest.
 
 - INFO: one line per external event: play/pause/seek/skip with their source, track changes,
   logins, likes, autoplay, errors.
@@ -297,21 +296,21 @@ commands. `update`, `update-listen`, `update-status`, `setup` always log to stde
 ## Log upload
 
 Logs of a bug reach S3 without copying files, like Fastify's (its README "Log upload"). Body,
-object key, limits and SigV4 signing come from the core (`fastify_core::logupload`); fastui keeps
+object key, limits and SigV4 signing come from the core (`fastify_core::logupload`); the TUI keeps
 the state, schedules and does the PUT (`src/logupload.rs`), in a background task.
 
 - **Where**: private bucket `fastui-logs` on `https://cdn.rutgerpronk.com` (SeaweedFS S3),
   path `fastui/<hostname>/<YYYY-MM-DD>/<HHMMSS>-<reasons>.log` (UTC; several reasons joined by
   `_`, e.g. `crash_warn`).
-- **Content**: header (fastui version + commit, host + OS + kernel, effective log filter,
-  reasons, UTC time, whether the log starts at the last upload), then only the `fastui.log.1` +
-  `fastui.log` lines after the marker (file + byte offset where the last successful upload
+- **Content**: header (version + commit, host + OS + kernel, effective log filter,
+  reasons, UTC time, whether the log starts at the last upload), then only the `fastify.log.1` +
+  `fastify.log` lines after the marker (file + byte offset where the last successful upload
   ended; follows the file when it's rotated at startup). No marker → from the oldest line.
   Newest ~1 MB at most; a line still being written waits for the next upload.
 - **Triggers**: `crash` (panic: flag in `log_upload.json`, uploaded on the next TUI start),
-  `warn` (every WARN/ERROR line that reaches `fastui.log`, fastui's, the core's and librespot's;
+  `warn` (every WARN/ERROR line that reaches `fastify.log`, the TUI's, the core's and librespot's;
   not the uploader's own, else a failed upload causes the next one; an unavailable track is INFO),
-  `manual` (`gl` in the TUI, `fastui upload-logs`). Automatic uploads only run while the TUI runs.
+  `manual` (`gl` in the TUI, `fastify upload-logs`). Automatic uploads only run while the TUI runs.
 - **Limits** (automatic only; manual has none): triggers within 5 s become one upload, then min
   5 min between attempts, failed ones too (crash excepted), max 12 successful uploads per rolling
   24 h (failed attempts don't count: offline, librespot's warnings would use up the day); still

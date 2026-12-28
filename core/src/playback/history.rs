@@ -38,7 +38,7 @@ impl Entry for TrackInfo {
     }
 }
 
-/// A context with when it was last played, as fastui stores it.
+/// A context with when it was last played, as the TUI stores it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecentContext {
     pub info: ContextInfo,
@@ -274,7 +274,7 @@ pub fn merge_played(remote: Vec<RecentContext>, local: Vec<RecentContext>) -> Ve
 }
 
 /// Contexts with shuffle on: each starts in the mode it was last left in, off for new ones. Keys
-/// are the client's (Android: context uris, fastui: [`ContextRef::key`]).
+/// are the client's (Android: context uris, TUI: [`ContextRef::key`]).
 #[derive(uniffi::Object)]
 pub struct ShuffleStore {
     file: PathBuf,
@@ -386,9 +386,9 @@ mod tests {
     fn reads_track_files_written_by_both_clients_before() {
         let kotlin = r#"[{"id":"a","title":"T","artists":"A","album":"B","imageUrl":null,"durationMs":5},
             {"id":"b","title":"T","artists":"A","album":"B","imageUrl":"u","durationMs":6,"artistRefs":[{"id":"x","name":"X"}],"albumId":"al"}]"#;
-        let fastui = r#"[{"id":"b","title":"T","artists":"A","album":"B","album_id":"al","image_url":"u","duration_ms":6,"artist_refs":[{"id":"x","name":"X"}]}]"#;
+        let tui = r#"[{"id":"b","title":"T","artists":"A","album":"B","album_id":"al","image_url":"u","duration_ms":6,"artist_refs":[{"id":"x","name":"X"}]}]"#;
         let k: Vec<TrackInfo> = serde_json::from_str(kotlin).unwrap();
-        let f: Vec<TrackInfo> = serde_json::from_str(fastui).unwrap();
+        let f: Vec<TrackInfo> = serde_json::from_str(tui).unwrap();
         assert_eq!((k[0].duration_ms, k[0].artist_refs.len()), (5, 0));
         assert_eq!(k[1], f[0]);
         assert_eq!(f[0].album_id.as_deref(), Some("al"));

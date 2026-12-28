@@ -7,7 +7,7 @@ import com.rutger.fastify.core.Origin
 import com.rutger.fastify.core.Repeat
 import com.rutger.fastify.core.queuedInsertIndex
 
-// ExoPlayer holds the queue; the core decides about it (rust/core/src/playback/rules.rs). Glue between the two.
+// ExoPlayer holds the queue; the core decides about it (core/src/playback/rules.rs). Glue between the two.
 
 val MediaItem.origin: Origin get() = when {
     isQueued -> Origin.QUEUED

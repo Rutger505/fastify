@@ -73,7 +73,7 @@ pub(crate) struct Engine {
 
 pub(crate) fn spawn(engine: Engine) -> Result<()> {
     std::thread::Builder::new()
-        .name("fastui-player".into())
+        .name("fastify-player".into())
         .spawn(move || engine.run())
         .context("spawning the player thread")?;
     Ok(())
@@ -316,7 +316,7 @@ impl Engine {
     fn spawn_loader(&self, req_no: u64, request: PlayRequest) {
         let core = self.core.clone();
         let tx = self.cmd_tx.clone();
-        let spawned = std::thread::Builder::new().name("fastui-loader".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("fastify-loader".into()).spawn(move || {
             let t = Instant::now();
             let result = (|| -> Result<Opened> {
                 let stream = match core.open_track(request.track_id.clone()) {

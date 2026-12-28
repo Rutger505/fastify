@@ -39,7 +39,7 @@ import kotlinx.coroutines.sync.withLock
  * and controls it. While [target] is set, [PlayerConnection] routes the player UI here.
  *
  * Which device that is, transfers and the commands are the core's ([RemoteControl], shared with
- * fastui); here: its state as flows for the UI, track metadata and the volume sliders.
+ * the TUI); here: its state as flows for the UI, track metadata and the volume sliders.
  */
 class ConnectRemote(private val core: () -> FastifyCore, private val local: () -> PlayerUiState) {
     /** One at a time: [render] publishes the core's view in order. */

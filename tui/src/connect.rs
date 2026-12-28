@@ -1,4 +1,4 @@
-//! Spotify Connect receiver: while the TUI runs, fastui is a Connect device ("computer") other
+//! Spotify Connect receiver: while the TUI runs, fastify is a Connect device ("computer") other
 //! clients list, play on and control.
 //!
 //! - The core's [`ConnectReceiver`] polls requests, replies, and decides when to publish and when
@@ -81,7 +81,7 @@ pub struct Inputs<'a> {
     pub volume: u32,
     pub intent: Option<Intent>,
     pub username: Option<&'a str>,
-    /// Context uri of a Connect load fastui has no context for (radio, ...).
+    /// Context uri of a Connect load fastify has no context for (radio, ...).
     pub extra_context_uri: Option<&'a str>,
     pub now_ms: u64,
 }
@@ -437,7 +437,7 @@ mod tests {
 
     fn inputs<'a>(q: &'a Queue, s: &'a Status) -> Inputs<'a> {
         Inputs {
-            name: "fastui",
+            name: "fastify",
             queue: q,
             stopped: false,
             starting_paused: false,

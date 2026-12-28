@@ -1,17 +1,18 @@
 [package]
-name = "fastui"
+name = "fastify-tui"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "GPL-3.0-only"
 description = "Fast vim-style Spotify TUI on Fastify's librespot core"
-repository = "https://github.com/Rutger505/fastui"
 publish = false
 
+[[bin]]
+name = "fastify"
+path = "src/main.rs"
+
 [dependencies]
-# Fastify's core (session, login, key store, CDN fetch/decrypt, audio cache, library). Changes go
-# via the fastify repo, then bump this rev AND the librespot patches below together.
-fastify-core = { git = "https://github.com/Rutger505/fastify.git", rev = "52bb38c3fe0ff6ff4e256444ef06ce85d1bb4aae" }
+fastify-core = { path = "../core" }
 librespot-oauth = { version = "0.8.0", default-features = false, features = ["rustls-tls-webpki-roots"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "signal", "process"] }
 symphonia = { version = "0.5", default-features = false, features = ["ogg", "vorbis"] }
@@ -41,15 +42,3 @@ mpris-server = { version = "0.11", features = ["tokio"] }
 
 [dev-dependencies]
 tempfile = "3"
-
-# Same as fastify's rust/Cargo.toml: librespot-core/-audio 0.8.0 with FASTIFY PATCHes (desktop client id
-# login5/client-token, dealer fixes, cache size limit, audio Range export). Same rev as fastify-core above.
-[patch.crates-io]
-librespot-core = { git = "https://github.com/Rutger505/fastify.git", rev = "52bb38c3fe0ff6ff4e256444ef06ce85d1bb4aae" }
-librespot-audio = { git = "https://github.com/Rutger505/fastify.git", rev = "52bb38c3fe0ff6ff4e256444ef06ce85d1bb4aae" }
-
-[profile.release]
-opt-level = 3
-lto = "thin"
-codegen-units = 4
-strip = "debuginfo"

@@ -32,7 +32,7 @@ pub struct ArtistInfo {
 }
 
 /// Serialised in history, queue and snapshot files: Kotlin's camelCase, also reading the
-/// snake_case fastui used to write.
+/// snake_case the TUI used to write.
 #[derive(uniffi::Record, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackInfo {

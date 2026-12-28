@@ -1,7 +1,7 @@
 //! Sending for [`super::remote`]: following the cluster, commands and transfers.
 //!
 //! [`RemoteControl`] is the complete thing for a client that renders what it says (Android): the
-//! model plus one serial queue, so two quick taps arrive in order. fastui has the model in its own
+//! model plus one serial queue, so two quick taps arrive in order. The TUI has the model in its own
 //! event loop and uses the functions.
 
 use std::collections::VecDeque;

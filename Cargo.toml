@@ -1,14 +1,14 @@
 [workspace]
 resolver = "3"
-members = ["core", "bindgen", "probe"]
-exclude = ["vendor"]
+members = ["core", "core/bindgen", "core/probe", "tui"]
+exclude = ["core/vendor"]
 
-# librespot-core 0.8.0 with patches (search "FASTIFY PATCH" in vendor/librespot-core): Android
-# behaves like Linux so client-token/login5 work with the desktop client id, dealer fixes, audio
-# cache limit changes at runtime. Re-check each when upgrading librespot.
+# librespot 0.8.0 with patches (search "FASTIFY PATCH" in core/vendor): Android behaves like Linux so
+# client-token/login5 work with the desktop client id, dealer fixes, audio cache limit changes at
+# runtime. Re-check each when upgrading librespot.
 [patch.crates-io]
-librespot-core = { path = "vendor/librespot-core" }
-librespot-audio = { path = "vendor/librespot-audio" }
+librespot-core = { path = "core/vendor/librespot-core" }
+librespot-audio = { path = "core/vendor/librespot-audio" }
 
 [profile.release]
 opt-level = 3

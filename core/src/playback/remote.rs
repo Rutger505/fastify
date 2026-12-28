@@ -1,5 +1,5 @@
 //! Controlling playback on another Spotify Connect device (phone, PC, speaker) or in a Jam, shared
-//! by the Android app and fastui.
+//! by the Android app and the TUI.
 //!
 //! [`Remote`] is pure: the account's device cluster, which [`Target`] the playback controls act on,
 //! optimistic updates, position extrapolation, and the [`RemoteCommand`]s a [`RemoteAction`]
@@ -796,7 +796,7 @@ impl Remote {
                 let shuffling = shuffle.unwrap_or_else(|| s.as_ref().is_some_and(|s| s.shuffle));
                 let start = play_start(start.map(|i| i as usize), shuffling, tracks.len());
                 // Keep the shuffle the bar shows: receivers fall back to their own default
-                // (fastui: shuffle per context) when the play carries none.
+                // (TUI: shuffle per context) when the play carries none.
                 let shuffle = shuffle.or_else(|| s.as_ref().map(|s| s.shuffle));
                 let first = tracks.get(start).ok_or("nothing to play")?.clone();
                 // A context plays in the device's own order (index for skip_to); a plain list

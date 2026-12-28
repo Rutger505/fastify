@@ -50,7 +50,7 @@ fn client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(READ_TIMEOUT)
-        .user_agent(concat!("fastui/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("fastify/", env!("CARGO_PKG_VERSION")))
         .build()
         .context("HTTP client")
 }
@@ -77,7 +77,7 @@ pub async fn latest(manifest_url: &str) -> Result<Release> {
 pub async fn install(release: &Release, bin: &Path) -> Result<()> {
     let dir = bin.parent().with_context(|| format!("{} has no directory", bin.display()))?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let part = Part(dir.join(".fastui.new"));
+    let part = Part(dir.join(".fastify.new"));
     download(release, &part.0).await?;
     let commit = installed_commit(&part.0).await.context("the downloaded binary doesn't run here")?;
     if commit != release.commit {
@@ -152,10 +152,10 @@ mod tests {
             s.write_all(head.as_bytes()).await.unwrap();
             let _ = s.write_all(&body).await;
         });
-        format!("http://{addr}/fastui")
+        format!("http://{addr}/fastify")
     }
 
-    /// A fake fastui answering `--build-commit` with `commit`, and its release.
+    /// A fake fastify answering `--build-commit` with `commit`, and its release.
     async fn fake(commit: &str) -> Release {
         let body = format!("#!/bin/sh\necho {commit}\n").into_bytes();
         let sha256 = Sha256::digest(&body).iter().map(|b| format!("{b:02x}")).collect();
@@ -165,7 +165,7 @@ mod tests {
 
     fn installed() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("bin/fastui");
+        let bin = dir.path().join("bin/fastify");
         std::fs::create_dir(bin.parent().unwrap()).unwrap();
         std::fs::write(&bin, "old").unwrap();
         (dir, bin)
@@ -177,7 +177,7 @@ mod tests {
 
     #[test]
     fn parses_manifest() {
-        let json = |commit: &str| format!(r#"{{"version":"v3","commit":"{commit}","url":"https://x/fastui","sha256":"AB","size":5}}"#);
+        let json = |commit: &str| format!(r#"{{"version":"v3","commit":"{commit}","url":"https://x/fastify","sha256":"AB","size":5}}"#);
         let r = Release::parse(&json(&A.to_uppercase())).unwrap();
         assert_eq!((r.commit.as_str(), r.sha256.as_str(), r.size), (A, "ab", 5));
         assert_eq!(r.label(), "v3 (0123456)");

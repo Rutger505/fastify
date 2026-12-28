@@ -1,6 +1,6 @@
-//! `fastui setup [--now]`: systemd user unit `fastui-update.service` running `fastui
+//! `fastify setup [--now]`: systemd user unit `fastify-update.service` running `fastify
 //! update-listen` from the installed binary. Idempotent. Unit dir: `$XDG_CONFIG_HOME/systemd/user`
-//! (default `~/.config/...`). FASTUI_SETUP_NO_SYSTEMCTL=1: only write the file (tests).
+//! (default `~/.config/...`). FASTIFY_TUI_SETUP_NO_SYSTEMCTL=1: only write the file (tests).
 
 use std::path::{Path, PathBuf};
 
@@ -9,8 +9,8 @@ use tracing::{debug, info, warn};
 
 use super::Target;
 
-pub const UNIT: &str = "fastui-update";
-const NO_SYSTEMCTL_ENV: &str = "FASTUI_SETUP_NO_SYSTEMCTL";
+pub const UNIT: &str = "fastify-update";
+const NO_SYSTEMCTL_ENV: &str = "FASTIFY_TUI_SETUP_NO_SYSTEMCTL";
 
 /// systemd unit-file escaping of one word: `%` specifiers, quotes and backslashes; quoted when it
 /// has whitespace.
@@ -19,7 +19,7 @@ fn word(s: &str) -> String {
     if e.chars().any(char::is_whitespace) { format!("\"{e}\"") } else { e }
 }
 
-/// PATH for the unit: the installed fastui's directory (the user manager's own PATH usually lacks
+/// PATH for the unit: the installed fastify's directory (the user manager's own PATH usually lacks
 /// ~/.cargo/bin), then the system dirs (systemctl, systemd-run).
 pub fn unit_path(bin_dir: Option<&Path>) -> String {
     let mut dirs: Vec<String> = Vec::new();
@@ -34,9 +34,9 @@ pub fn unit_path(bin_dir: Option<&Path>) -> String {
 
 pub fn unit_text(bin: &Path, env: &[(String, String)]) -> String {
     let mut s = String::from(
-        "# Written by `fastui setup`; rerun it instead of editing.\n\
+        "# Written by `fastify setup`; rerun it instead of editing.\n\
          [Unit]\n\
-         Description=fastui auto-update (GitHub releases)\n\
+         Description=fastify auto-update (GitHub releases)\n\
          Wants=network-online.target\n\
          After=network-online.target\n\
          \n\
@@ -50,12 +50,12 @@ pub fn unit_text(bin: &Path, env: &[(String, String)]) -> String {
     s
 }
 
-fn unit_dir() -> Result<PathBuf> {
+pub fn unit_dir() -> Result<PathBuf> {
     let base = directories::BaseDirs::new().context("no home directory")?;
     Ok(base.config_dir().join("systemd").join("user"))
 }
 
-fn systemctl(args: &[&str]) -> Result<()> {
+pub fn systemctl(args: &[&str]) -> Result<()> {
     debug!("systemctl --user {}", args.join(" "));
     let status = std::process::Command::new("systemctl")
         .arg("--user")
@@ -71,13 +71,13 @@ fn systemctl(args: &[&str]) -> Result<()> {
 pub fn run(now: bool) -> Result<()> {
     let target = Target::detect()?;
     if !target.bin.is_file() {
-        bail!("{} not found: install fastui there first (README)", target.bin.display());
+        bail!("{} not found: install fastify there first (README)", target.bin.display());
     }
     if !target.from_exe {
-        warn!(exe = %super::current_exe()?.display(), "setup isn't running from the installed fastui: the unit uses {}", target.bin.display());
+        warn!(exe = %super::current_exe()?.display(), "setup isn't running from the installed fastify: the unit uses {}", target.bin.display());
     }
     let mut env = vec![("PATH".to_string(), unit_path(target.bin.parent()))];
-    // Where `fastui update` installs when the binary isn't in a cargo install root.
+    // Where `fastify update` installs when the binary isn't in a cargo install root.
     if let Ok(v) = std::env::var("CARGO_HOME") {
         env.push(("CARGO_HOME".to_string(), v));
     }
@@ -107,7 +107,7 @@ pub fn run(now: bool) -> Result<()> {
         println!("{UNIT} enabled and (re)started (journalctl --user -u {UNIT})");
     } else {
         info!("update unit enabled");
-        println!("{UNIT} enabled; starts at next login (or `fastui setup --now`)");
+        println!("{UNIT} enabled; starts at next login (or `fastify setup --now`)");
     }
     Ok(())
 }
@@ -119,14 +119,14 @@ mod tests {
     #[test]
     fn unit_file() {
         let env = vec![("PATH".to_string(), "/home/r/.cargo/bin:/usr/bin".to_string())];
-        let t = unit_text(Path::new("/home/r/.cargo/bin/fastui"), &env);
-        assert!(t.contains("\nExecStart=/home/r/.cargo/bin/fastui update-listen\n"));
+        let t = unit_text(Path::new("/home/r/.cargo/bin/fastify"), &env);
+        assert!(t.contains("\nExecStart=/home/r/.cargo/bin/fastify update-listen\n"));
         assert!(t.contains("\nEnvironment=PATH=/home/r/.cargo/bin:/usr/bin\n"));
         assert!(t.contains("\nRestart=on-failure\n"));
         assert!(t.contains("\nWantedBy=default.target\n"));
         assert!(t.contains("\nAfter=network-online.target\n") && t.contains("\nWants=network-online.target\n"));
-        let t = unit_text(Path::new("/home/my user/100%/fastui"), &[]);
-        assert!(t.contains("ExecStart=\"/home/my user/100%%/fastui\" update-listen\n"));
+        let t = unit_text(Path::new("/home/my user/100%/fastify"), &[]);
+        assert!(t.contains("ExecStart=\"/home/my user/100%%/fastify\" update-listen\n"));
     }
 
     #[test]

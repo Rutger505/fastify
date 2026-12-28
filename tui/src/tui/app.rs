@@ -621,7 +621,7 @@ impl App {
             Msg::ConnectRequest(req) => self.on_connect_request(*req),
             Msg::Mpris(cmd) => self.on_mpris(cmd),
             Msg::UpdateInstalled(commit) => {
-                self.notify(format!("new version installed ({}): restart fastui to use it", crate::update::short(&commit)), false);
+                self.notify(format!("new version installed ({}): restart fastify to use it", crate::update::short(&commit)), false);
                 self.update_installed = Some(commit);
             }
             Msg::LogsUploaded(r) => match r {

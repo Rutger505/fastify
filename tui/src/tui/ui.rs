@@ -110,7 +110,7 @@ fn put_right(buf: &mut Buffer, right: u16, y: u16, s: &str, style: Style) -> u16
 
 fn draw_nav(f: &mut Frame, app: &App, area: Rect) {
     let focused = app.focus == Pane::Nav;
-    let b = block(" fastui ", focused);
+    let b = block(" Fastify ", focused);
     let inner = b.inner(area);
     f.render_widget(b, area);
     let root = app.root_tab();
@@ -637,7 +637,7 @@ fn draw_picker(f: &mut Frame, app: &App, area: Rect) {
     for (i, e) in entries.iter().enumerate().take(inner.height.saturating_sub(1) as usize) {
         let y = inner.y + i as u16;
         let (text, current, enabled) = match e {
-            PickerEntry::Local => ("This fastui".to_string(), target == Target::Local, true),
+            PickerEntry::Local => ("This Fastify".to_string(), target == Target::Local, true),
             PickerEntry::Device { id, name, active, can_play } => {
                 let state = if *active { if app.remote.state().is_some_and(|s| s.is_playing) { Some("playing") } else { Some("active") } } else if *can_play { None } else { Some("can't play") };
                 let text = state.map_or_else(|| name.clone(), |s| format!("{name} · {s}"));

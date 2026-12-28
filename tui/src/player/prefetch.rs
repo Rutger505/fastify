@@ -1,5 +1,5 @@
 //! Downloads upcoming tracks fully into the audio cache (file + key) so they start with no
-//! network (Fastify's Prefetcher: at most 2 at once, skips cached and in-flight ones).
+//! network (the phone app's Prefetcher: at most 2 at once, skips cached and in-flight ones).
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};

@@ -1,10 +1,10 @@
 name: Release
 
-# Every release is an update on the phone: only for changes that end up in the app.
+# Every release is an update on the phone, the laptop or both: only for changes that end up in an app.
 on:
   push:
     branches: [main]
-    paths: ["android/**", "!android/scripts/publish", "rust/**", "!rust/probe/**"]
+    paths: ["mobile/**", "tui/**", "core/**", "!core/probe/**", "Cargo.toml", "Cargo.lock", "!**/*.md"]
   workflow_dispatch:
 
 concurrency:
@@ -18,23 +18,56 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  test:
+  changes:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: rust
+    timeout-minutes: 5
+    outputs:
+      mobile: ${{ steps.changed.outputs.mobile }}
+      tui: ${{ steps.changed.outputs.tui }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: changed
+        run: |
+          for app in mobile tui; do
+            if scripts/changed "$app"; then echo "$app=true"; else echo "$app=false"; fi
+          done | tee -a "$GITHUB_OUTPUT"
+
+  test:
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update -q && sudo apt-get install -yq libasound2-dev pkg-config
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked -p fastify-core -p fastify-tui
+
+  tui:
+    needs: changes
+    if: needs.changes.outputs.tui == 'true'
+    # Oldest glibc the binary has to run on; newer distros are fine with it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update -q && sudo apt-get install -yq libasound2-dev pkg-config
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p fastify-tui
+      - uses: actions/upload-artifact@v7
         with:
-          workspaces: rust
-      - run: cargo test --locked -p fastify-core
+          name: tui
+          path: target/release/fastify
+          if-no-files-found: error
+          retention-days: 7
 
   apk:
-    if: github.ref == 'refs/heads/main'
+    needs: changes
+    if: needs.changes.outputs.mobile == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -62,8 +95,6 @@ jobs:
             echo "FASTIFY_LOGS_ENV=$RUNNER_TEMP/fastify-logs.env"
           } >>"$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust
       - run: command -v cargo-ndk || cargo install cargo-ndk --locked --version 4.1.2
       - name: Signing key and log upload key
         env:
@@ -74,28 +105,40 @@ jobs:
           base64 -d <<<"${ANDROID_KEYSTORE_BASE64:?secret missing}" >"$ANDROID_USER_HOME/debug.keystore"
           printf '%s\n' "${FASTIFY_LOGS_ENV_FILE:?secret missing}" >"$FASTIFY_LOGS_ENV"
       - run: ./gradlew assembleRelease
-        working-directory: android
+        working-directory: mobile
       - uses: actions/upload-artifact@v7
         with:
           name: apk
-          path: android/app/build/outputs/apk/release/app-release.apk
+          path: mobile/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 7
 
   publish:
-    needs: [test, apk]
+    needs: [changes, test, apk, tui]
+    # A skipped build is fine (that app didn't change), a failed one stops the release for both.
+    if: ${{ !failure() && !cancelled() && (needs.changes.outputs.mobile == 'true' || needs.changes.outputs.tui == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
+      MOBILE: ${{ needs.changes.outputs.mobile }}
+      TUI: ${{ needs.changes.outputs.tui }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - run: sudo apt-get update -q && sudo apt-get install -yq libasound2t64
+        if: needs.changes.outputs.tui == 'true'
       - uses: actions/download-artifact@v8
         with:
-          name: apk
-          path: ${{ runner.temp }}/apk
-      - run: android/scripts/publish "$RUNNER_TEMP/apk/app-release.apk"
+          path: ${{ runner.temp }}/builds
+      - run: |
+          args=()
+          if [ "$MOBILE" = true ]; then args+=(--apk "$RUNNER_TEMP/builds/apk/app-release.apk"); fi
+          if [ "$TUI" = true ]; then
+            chmod +x "$RUNNER_TEMP/builds/tui/fastify"
+            args+=(--tui "$RUNNER_TEMP/builds/tui/fastify")
+          fi
+          scripts/publish "${args[@]}"

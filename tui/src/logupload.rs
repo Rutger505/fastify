@@ -1,10 +1,10 @@
-//! Automatic log upload to S3 (README "Log upload"), like Fastify's `diag/LogUpload.kt`. Body,
+//! Automatic log upload to S3 (README "Log upload"), like the phone app's `diag/LogUpload.kt`. Body,
 //! object key, limits, signing and S3 error text come from the core (`fastify_core::logupload`);
 //! this keeps the state, schedules and does the PUT.
 //!
 //! - Key: `~/.config/fastui-logs/env` ([`env_file`]), read at runtime. None → upload off.
 //! - State: `<state>/log_upload.json` ([`State`]): marker, recent successful automatic uploads,
-//!   last attempt, pending reasons, crashed flag. Read and written around every step (`fastui
+//!   last attempt, pending reasons, crashed flag. Read and written around every step (`fastify
 //!   upload-logs` can run next to the TUI).
 //! - TUI: [`start`] spawns one worker task; [`trigger`]/[`upload_now`] talk to it from anywhere
 //!   (no-ops while it isn't running). Uploads run one at a time on that task. [`WarnTrigger`]
@@ -34,7 +34,7 @@ pub const VERSION: u32 = 1;
 pub const DEFAULT_BUCKET: &str = "fastui-logs";
 const PREFIX: &str = "fastui";
 /// Oldest first, like rotation leaves them.
-pub const LOG_FILES: [&str; 2] = ["fastui.log.1", "fastui.log"];
+pub const LOG_FILES: [&str; 2] = ["fastify.log.1", "fastify.log"];
 const LOG_FORMAT: &str = "UTC; tracing fmt: <RFC 3339 time> <LEVEL> <target>: message";
 const RETRY_FIRST: Duration = Duration::from_secs(60);
 const RETRY_MAX: Duration = Duration::from_secs(30 * 60);
@@ -166,8 +166,8 @@ impl State {
         self.pending.retain(|k| LogUploadReason::from_key(k).is_none_or(|r| !reasons.contains(&r)));
     }
 
-    /// `fastui.log` was renamed to `fastui.log.1`: the marker follows it. A marker on the old
-    /// `fastui.log.1` (just overwritten) means none of the renamed file was uploaded yet.
+    /// `fastify.log` was renamed to `fastify.log.1`: the marker follows it. A marker on the old
+    /// `fastify.log.1` (just overwritten) means none of the renamed file was uploaded yet.
     pub fn rotated(&mut self) {
         let Some(m) = &mut self.marker else { return };
         if m.file == LOG_FILES[1] {
@@ -226,7 +226,7 @@ fn kernel() -> Option<String> {
 pub fn about(log_filter: &str) -> Vec<String> {
     let host = [Some(hostname()), os_name(), kernel()].into_iter().flatten().collect::<Vec<_>>().join(", ");
     vec![
-        format!("app: fastui {} ({})", env!("CARGO_PKG_VERSION"), crate::update::COMMIT),
+        format!("app: fastify {} ({})", env!("CARGO_PKG_VERSION"), crate::update::COMMIT),
         format!("host: {host}"),
         format!("log level: {log_filter}"),
     ]
@@ -559,12 +559,12 @@ mod tests {
 
     #[test]
     fn marker_follows_rotation() {
-        let mut s = State { marker: Some(Marker { file: "fastui.log".into(), offset: 42 }), ..State::default() };
+        let mut s = State { marker: Some(Marker { file: "fastify.log".into(), offset: 42 }), ..State::default() };
         s.rotated();
-        assert_eq!(s.marker, Some(Marker { file: "fastui.log.1".into(), offset: 42 }));
-        // Again: the old fastui.log.1 is overwritten by a file none of which was uploaded.
+        assert_eq!(s.marker, Some(Marker { file: "fastify.log.1".into(), offset: 42 }));
+        // Again: the old fastify.log.1 is overwritten by a file none of which was uploaded.
         s.rotated();
-        assert_eq!(s.marker, Some(Marker { file: "fastui.log.1".into(), offset: 0 }));
+        assert_eq!(s.marker, Some(Marker { file: "fastify.log.1".into(), offset: 0 }));
         let mut none = State::default();
         none.rotated();
         assert_eq!(none.marker, None);
@@ -587,9 +587,9 @@ mod tests {
         assert_eq!(loaded, s);
         assert_eq!(loaded.pending(), vec![Warn, Crash]);
         let mut done = loaded;
-        done.finish(&[Warn, Manual], Some(LogMarker { file: "fastui.log".into(), offset: 9 }));
+        done.finish(&[Warn, Manual], Some(LogMarker { file: "fastify.log".into(), offset: 9 }));
         assert_eq!(done.pending(), vec![Crash]);
-        assert_eq!(done.marker, Some(Marker { file: "fastui.log".into(), offset: 9 }));
+        assert_eq!(done.marker, Some(Marker { file: "fastify.log".into(), offset: 9 }));
         done.finish(&[Crash], None);
         assert!(done.pending.is_empty());
         assert_eq!(done.marker.unwrap().offset, 9);
@@ -603,10 +603,10 @@ mod tests {
     #[test]
     fn warn_trigger_skips_info_and_own_lines() {
         use tracing::Level;
-        assert!(WarnTrigger::wants(Level::WARN, "fastui::remote"));
+        assert!(WarnTrigger::wants(Level::WARN, "fastify_tui::remote"));
         assert!(WarnTrigger::wants(Level::ERROR, "librespot_core::session"));
-        assert!(!WarnTrigger::wants(Level::INFO, "fastui::remote"));
-        assert!(!WarnTrigger::wants(Level::WARN, "fastui::logupload"));
+        assert!(!WarnTrigger::wants(Level::INFO, "fastify_tui::remote"));
+        assert!(!WarnTrigger::wants(Level::WARN, "fastify_tui::logupload"));
     }
 
     #[test]
@@ -638,14 +638,14 @@ mod tests {
     async fn uploads_since_marker_and_skips_when_nothing_new() {
         let dir = tempfile::tempdir().unwrap();
         let (up, sent) = uploader(dir.path(), None);
-        std::fs::write(dir.path().join("fastui.log"), "a\nb\n").unwrap();
+        std::fs::write(dir.path().join("fastify.log"), "a\nb\n").unwrap();
         let mut s = State::default();
         s.add_pending(Warn);
         s.save(&up.state_file);
         let key = up.upload(&[Warn]).await.unwrap().unwrap();
         assert!(key.starts_with("fastui/host/") && key.ends_with("-warn.log"), "{key}");
         let state = State::load(&up.state_file);
-        assert_eq!(state.marker, Some(Marker { file: "fastui.log".into(), offset: 4 }));
+        assert_eq!(state.marker, Some(Marker { file: "fastify.log".into(), offset: 4 }));
         assert!(state.pending.is_empty());
         assert_eq!(state.recent.len(), 1);
         assert!(sent.lock().unwrap()[0].0.starts_with("https://cdn.rutgerpronk.com/b/fastui/host/"));
@@ -663,8 +663,8 @@ mod tests {
     async fn failure_keeps_marker_and_pending() {
         let dir = tempfile::tempdir().unwrap();
         let (up, _) = uploader(dir.path(), Some("HTTP 404: NoSuchBucket"));
-        std::fs::write(dir.path().join("fastui.log"), "a\n").unwrap();
-        let mut s = State { marker: Some(Marker { file: "fastui.log".into(), offset: 0 }), ..State::default() };
+        std::fs::write(dir.path().join("fastify.log"), "a\n").unwrap();
+        let mut s = State { marker: Some(Marker { file: "fastify.log".into(), offset: 0 }), ..State::default() };
         s.add_pending(Crash);
         s.save(&up.state_file);
         let e = up.upload(&[Crash]).await.unwrap_err().to_string();
@@ -680,11 +680,11 @@ mod tests {
     async fn rotation_then_upload_continues_in_the_renamed_file() {
         let dir = tempfile::tempdir().unwrap();
         let (up, sent) = uploader(dir.path(), None);
-        std::fs::write(dir.path().join("fastui.log"), "old\nnew1\n").unwrap();
-        State { marker: Some(Marker { file: "fastui.log".into(), offset: 4 }), ..State::default() }.save(&up.state_file);
-        std::fs::rename(dir.path().join("fastui.log"), dir.path().join("fastui.log.1")).unwrap();
+        std::fs::write(dir.path().join("fastify.log"), "old\nnew1\n").unwrap();
+        State { marker: Some(Marker { file: "fastify.log".into(), offset: 4 }), ..State::default() }.save(&up.state_file);
+        std::fs::rename(dir.path().join("fastify.log"), dir.path().join("fastify.log.1")).unwrap();
         on_rotated(&up.state_file);
-        std::fs::write(dir.path().join("fastui.log"), "new2\n").unwrap();
+        std::fs::write(dir.path().join("fastify.log"), "new2\n").unwrap();
         up.upload(&[Manual]).await.unwrap();
         assert!(sent.lock().unwrap()[0].1.ends_with("====\nnew1\nnew2\n"));
     }

@@ -1,11 +1,11 @@
 # Rust
-/rust/target/
+/target/
 
 # Android
-/android/.gradle/
-/android/build/
-/android/app/build/
-/android/local.properties
-/android/.kotlin/
+/mobile/.gradle/
+/mobile/build/
+/mobile/app/build/
+/mobile/local.properties
+/mobile/.kotlin/
 *.apk
 .idea/

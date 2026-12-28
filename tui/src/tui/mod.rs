@@ -1,4 +1,4 @@
-//! The TUI: `fastui` without arguments.
+//! The TUI: `fastify` without arguments.
 //!
 //! - `app`: state, keys → actions, loading (cache snapshot first, network refresh after).
 //! - `edit`: playlist edits (add/remove tracks, create/rename/delete) + their write worker.
@@ -42,7 +42,7 @@ use images::Images;
 use keys::Keymap;
 
 pub struct Options {
-    /// Decode without an audio device (`FASTUI_NULL_SINK=1`, tests).
+    /// Decode without an audio device (`FASTIFY_TUI_NULL_SINK=1`, tests).
     pub null_sink: bool,
     /// Process start, for the time-to-first-frame log line.
     pub started: Instant,
@@ -417,7 +417,7 @@ mod tests {
         app.on_msg(Msg::UpdateInstalled("0123456789abcdef0123456789abcdef01234567".into()), &mut images);
         t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
         let s = screen(&t);
-        assert!(s.contains("new version installed (0123456): restart fastui to use it"), "{s}");
+        assert!(s.contains("new version installed (0123456): restart fastify to use it"), "{s}");
         assert!(s.contains("new version installed: restart · ? help"), "{s}");
 
         app.notice = None;
@@ -485,7 +485,7 @@ mod tests {
         app.on_key(key('c'));
         t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
         let s = screen(&t);
-        for want in ["Play on (Enter move playback there", "This fastui", "▶ Pixel 9 · playing"] {
+        for want in ["Play on (Enter move playback there", "This Fastify", "▶ Pixel 9 · playing"] {
             assert!(s.contains(want), "missing {want:?} in\n{s}");
         }
         app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));

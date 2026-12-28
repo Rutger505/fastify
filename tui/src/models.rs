@@ -1,4 +1,4 @@
-//! Serialisable models: the core's, and fastui's own (snapshots) converted from core records.
+//! Serialisable models: the core's, and the TUI's own (snapshots) converted from core records.
 
 use serde::{Deserialize, Serialize};
 

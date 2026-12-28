@@ -1,4 +1,4 @@
-//! Cover art: `https://i.scdn.co/image/<hex file id>`, cached on disk in `~/.cache/fastui/covers`.
+//! Cover art: `https://i.scdn.co/image/<hex file id>`, cached on disk in `~/.cache/fastify/covers`.
 //!
 //! The core hands out the 640 px image (metadata LARGE). Spotify's ids for the other sizes of the
 //! same picture share the hash and differ in the 16-hex prefix, so rows get a small version by
