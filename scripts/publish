@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Publish GitHub release v<scripts/version-code> for both apps' updaters (mobile/…/update/Updater.kt, tui/src/update).
+# Runs in CI (.github/workflows/release.yml: GH_TOKEN, GITHUB_REPOSITORY).
+#
+#   scripts/publish [--apk <file>] [--tui <file>]     at least one; the apps this release has a new build of
+#
+# Assets, reachable through releases/latest/download/:
+#   fastify.apk, version.json   phone app: {versionCode, versionName, apk, sha256, size, notes}
+#   fastify, update.json        TUI: {version, commit, url, sha256, size}
+# The manifests hold absolute URLs. An app without a new build keeps its files from the previous release, so its
+# manifest still names that release and its updater sees nothing new.
+# gh uploads into a draft and publishes that last, and the tag comes with it: no tag without a release.
+# DRY_RUN=1 runs the checks and prints the manifests only.
+set -euo pipefail
+
+SCRIPTS="$(cd "$(dirname "$0")" && pwd)"
+REPO="${GITHUB_REPOSITORY:-Rutger505/fastify}"
+# Android refuses an update signed with another key, and Gradle silently makes a new debug key when it finds none.
+SIGNER=d61c8cf8e263b4edfd66333019ac0a39b78fb2b2f764e42100780eb8ccf557e7
+
+die() { echo "publish: $*" >&2; exit 1; }
+
+apk='' tui=''
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --apk) apk="$2"; shift 2;;
+    --tui) tui="$2"; shift 2;;
+    *) die "unknown argument $1";;
+  esac
+done
+[ -n "$apk$tui" ] || die "nothing to publish"
+
+head="$(git rev-parse HEAD)"
+code="$("$SCRIPTS/version-code")"
+tag="v$code"
+# An old commit counts on from an old tag, so its number is already taken by a newer one.
+tagged="$(git rev-parse -q --verify "refs/tags/$tag^{commit}" || true)"
+[ -z "$tagged" ] || [ "$tagged" = "$head" ] || die "$tag is already released from $tagged"
+
+out="$(mktemp -d)"
+trap 'rm -rf "$out"' EXIT
+asset_url() { echo "https://github.com/$REPO/releases/download/$tag/$1"; }
+sha() { sha256sum "$1" | cut -d' ' -f1; }
+previous() { curl -fsSL --retry 3 "https://github.com/$REPO/releases/latest/download/$1" -o "$out/$1" || die "no $1 in the latest release"; }
+
+if [ -n "$apk" ]; then
+  build_tools="$(find "${ANDROID_HOME:-$HOME/.local/share/android-sdk}/build-tools" -mindepth 1 -maxdepth 1 | sort -V | tail -1)"
+  signer="$("$build_tools/apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: //p')"
+  [ "$signer" = "$SIGNER" ] || die "signed with ${signer:-no key}, installed apps need $SIGNER"
+
+  badging="$("$build_tools/aapt2" dump badging "$apk" | awk 'NR == 1')"  # not head: SIGPIPE + pipefail
+  apk_code="$(sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" <<<"$badging")"
+  name="$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<<"$badging")"
+  [ -n "$apk_code" ] && [ -n "$name" ] || die "could not read version from: $badging"
+  [[ "$name" != *dirty* ]] || die "$name is a dirty build"
+  [ "$apk_code" = "$code" ] || die "APK is v$apk_code but HEAD is $tag: something was released during the build"
+  bundled="$(unzip -p "$apk" assets/release-notes.json)" || die "no assets/release-notes.json in the APK"
+  built="$(jq -r '.commit // empty' <<<"$bundled")"
+  [ "$built" = "$head" ] || die "APK was built from ${built:-an unknown commit}, HEAD is $head"
+
+  cp "$apk" "$out/fastify.apk"
+  jq -n --argjson code "$code" --arg name "$name" --arg apk "$(asset_url fastify.apk)" \
+    --arg sha "$(sha "$apk")" --argjson size "$(stat -c %s "$apk")" \
+    --argjson notes "$(jq -c --argjson c "$code" '[.versions[] | select(.versionCode == $c) | .notes[]]' <<<"$bundled")" \
+    '{versionCode: $code, versionName: $name, apk: $apk, sha256: $sha, size: $size, notes: $notes}' >"$out/version.json"
+else
+  previous version.json
+  previous fastify.apk
+fi
+
+if [ -n "$tui" ]; then
+  built="$("$tui" --build-commit)"
+  [ "$built" = "$head" ] || die "TUI was built from $built, HEAD is $head"
+  cp "$tui" "$out/fastify"
+  jq -n --arg version "$tag" --arg commit "$head" --arg url "$(asset_url fastify)" \
+    --arg sha256 "$(sha "$tui")" --argjson size "$(stat -c %s "$tui")" \
+    '{version: $version, commit: $commit, url: $url, sha256: $sha256, size: $size}' >"$out/update.json"
+else
+  previous update.json
+  previous fastify
+fi
+
+jq . "$out/version.json" "$out/update.json"
+[ "$(sha "$out/fastify.apk")" = "$(jq -r .sha256 "$out/version.json")" ] || die "fastify.apk doesn't match version.json"
+[ "$(sha "$out/fastify")" = "$(jq -r .sha256 "$out/update.json")" ] || die "fastify doesn't match update.json"
+if [ -n "${DRY_RUN:-}" ]; then echo "dry run: $tag not published"; exit 0; fi
+
+case "$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null || true)" in
+  false) echo "$tag is already released, nothing to do"; exit 0;;
+  true) gh release delete "$tag" --yes;;  # left by a run that a newer push cancelled mid-upload
+esac
+notes="$("$SCRIPTS/release-notes" HEAD mobile tui | jq -r --argjson c "$code" '.versions[] | select(.versionCode == $c) | .notes[] | "- " + .')"
+gh release create "$tag" --target "$head" --latest --title "$tag" --notes "$notes" \
+  "$out/fastify.apk" "$out/version.json" "$out/fastify" "$out/update.json"

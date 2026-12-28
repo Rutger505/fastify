@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Exit 0 when <app> changed since the newest release in HEAD's history, i.e. this release needs a new build of it.
+# Compared with the last release, not the last push: a push whose run failed or was cancelled still counts.
+#
+#   scripts/changed mobile|tui
+set -euo pipefail
+
+app="$1"
+cd "$(dirname "$0")/.."
+last="$(git tag -l 'v[0-9]*' --merged HEAD | { grep -E '^v[0-9]+$' || true; } | sed 's/^v//' | sort -n | tail -1)"
+[ -n "$last" ] || exit 0
+! git diff --quiet "v$last" HEAD -- "$app" core ':!core/probe' Cargo.toml Cargo.lock ':!*.md'

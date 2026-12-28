@@ -15,6 +15,8 @@ Gaps vs the Spotify app. No separate Library tab: Home stays the library.
 - **Home personalization**: Made for You, Daily Mix, Discover Weekly (now only when saved).
 - **Recently played**: full history screen, sync with Spotify history (now local `history.json`).
 
+- **fastui leftovers**: once the laptop runs `fastify`, remove `tui/src/legacy.rs` with its calls, the `~/.cargo/bin/fastui` alias and the `fastui` directory symlinks.
+
 ## Not doing
 
 Crossfade, sleep timer, equalizer, playback speed, Android Auto, widgets, notification like button, podcasts, audiobooks, separate Library tab, manual/pinned downloads.

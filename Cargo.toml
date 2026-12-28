@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+members = ["core", "core/bindgen", "core/probe", "tui"]
+exclude = ["core/vendor"]
+
+# librespot 0.8.0 with patches (search "FASTIFY PATCH" in core/vendor): Android behaves like Linux so
+# client-token/login5 work with the desktop client id, dealer fixes, audio cache limit changes at
+# runtime. Re-check each when upgrading librespot.
+[patch.crates-io]
+librespot-core = { path = "core/vendor/librespot-core" }
+librespot-audio = { path = "core/vendor/librespot-audio" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = "debuginfo"
