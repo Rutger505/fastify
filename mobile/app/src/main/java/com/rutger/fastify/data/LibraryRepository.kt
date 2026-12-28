@@ -287,7 +287,7 @@ class LibraryRepository(
     /** Adds the track unless it's already in the playlist (checked server-side). Returns whether it was added. */
     suspend fun addToPlaylist(playlist: Collection, track: Track): Boolean = withContext(Dispatchers.IO) {
         val added = logged("add track ${track.id} to playlist ${playlist.id}", result = { if (it) "added" else "already in it" }) {
-            core().playlistAdd(playlist.id, listOf(track.id)) > 0u
+            membershipLock.withLock { core().playlistAdd(playlist.id, listOf(track.id)) } > 0u
         }
         editTracks(playlist.cacheKey) { list -> if (list.any { it.id == track.id }) list else list + track }
         added
@@ -296,7 +296,7 @@ class LibraryRepository(
     /** Removes every copy of the track. Returns how many rows were removed. */
     suspend fun removeAllFromPlaylist(playlist: Collection, track: Track): Int = withContext(Dispatchers.IO) {
         val removed = logged("remove track ${track.id} from playlist ${playlist.id}", result = { "$it removed" }) {
-            core().playlistRemoveAll(playlist.id, track.id).toInt()
+            membershipLock.withLock { core().playlistRemoveAll(playlist.id, track.id) }.toInt()
         }
         editTracks(playlist.cacheKey) { list -> list.filter { it.id != track.id } }
         removed
@@ -309,7 +309,7 @@ class LibraryRepository(
     /** Ids of [playlists] that contain the track, fresh from Spotify. */
     suspend fun playlistsContaining(playlists: List<Collection>, track: Track): Set<String> = withContext(Dispatchers.IO) {
         timed("membership ${track.id} in ${playlists.size} playlists") {
-            core().playlistsContaining(playlists.map { it.id }, track.id)
+            membershipLock.withLock { core().playlistsContaining(playlists.map { it.id }, track.id) }
         }.toHashSet()
     }
 
@@ -361,6 +361,8 @@ class LibraryRepository(
     }
 
     private val likeLock = Mutex()
+    /** Playlist writes start when the track menu closes: reopening it right away must not read the state from before them. */
+    private val membershipLock = Mutex()
 
     private fun setLikedId(id: String, liked: Boolean) = _likedIds.update { ids ->
         if (liked) ids?.plus(id) else ids?.minus(id)

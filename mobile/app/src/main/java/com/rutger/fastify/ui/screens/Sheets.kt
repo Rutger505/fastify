@@ -67,6 +67,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,7 +97,6 @@ import com.rutger.fastify.ui.fast
 import com.rutger.fastify.ui.theme.Green
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToLong
@@ -147,6 +147,55 @@ internal fun AppContainer.like(context: Context, track: Track, source: String) {
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             withContext(Dispatchers.Main) { context.toast("Like failed: ${e.javaClass.simpleName}: ${e.message}") }
+        }
+    }
+}
+
+/**
+ * Ticks of the "Edit playlist" page, kept in memory while the sheet is open: only what differs from
+ * the known state is written on close, so off and on again leaves the track where it was in the list.
+ */
+private class PlaylistEdits {
+    /** Playlists known to have the track. */
+    var containing by mutableStateOf<Set<String>>(emptySet())
+    /** [LIKED_KEY] or playlist id -> wanted state, only where it differs from the known state. */
+    private val wanted = mutableStateMapOf<String, Boolean>()
+    /** A row was tapped: the list isn't re-sorted anymore, rows would jump under the finger. */
+    var touched = false
+        private set
+
+    fun shown(key: String, known: Boolean): Boolean = wanted[key] ?: known
+
+    fun toggle(key: String, known: Boolean) {
+        val on = !shown(key, known)
+        touched = true
+        if (on == known) wanted.remove(key) else wanted[key] = on
+        AppLog.d("Edit", "edit playlist: $key -> $on, ${wanted.size} changes waiting for close")
+    }
+
+    /** Writes the changes in the app scope; a failure is a toast. */
+    fun apply(c: AppContainer, context: Context, track: Track, playlists: List<Collection>) {
+        val liked = c.library.likedIds.value?.contains(track.id)
+        val like = wanted[LIKED_KEY]?.takeIf { it != liked }
+        val changes = playlists.mapNotNull { p -> wanted[p.id]?.takeIf { it != p.id in containing }?.let { p to it } }
+        if (!touched) return
+        AppLog.i("Edit", "edit playlist closed: track=${track.id} like=${like ?: "unchanged"} playlists=${changes.map { (p, on) -> (if (on) "+" else "-") + p.id }}")
+        if (like != null) c.scope.launch { report(context, if (like) "Like" else "Unlike") { c.library.setLiked(track, like, "edit playlist") } }
+        if (changes.isNotEmpty()) c.scope.launch {
+            for ((p, on) in changes) {
+                if (on) report(context, "Add to ${p.title}") { c.library.addToPlaylist(p, track) }
+                else report(context, "Remove from ${p.title}") { c.library.removeAllFromPlaylist(p, track) }
+            }
+        }
+    }
+
+    private suspend fun report(context: Context, what: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            AppLog.w("Edit", "$what failed", e)
+            withContext(Dispatchers.Main) { context.toast("$what failed: ${e.javaClass.simpleName}: ${e.message}") }
         }
     }
 }
@@ -205,6 +254,12 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
     val inOwnPlaylist = remember(menu.context, username) {
         menu.context?.kind == CollectionKind.PLAYLIST && c.library.editablePlaylists(username).any { it.id == menu.context.id }
     }
+
+    val playlists = remember(username) { c.library.editablePlaylists(username) }
+    val edits = remember(menu.track.id) { PlaylistEdits() }
+    val editable by rememberUpdatedState(playlists)
+    // Every way the sheet goes away (swipe, back, outside, a menu action, navigation) ends here.
+    DisposableEffect(edits) { onDispose { edits.apply(c, context.applicationContext, track, editable) } }
 
     val trackLiked = likedIds?.contains(track.id)
     LaunchedEffect(track.id, trackLiked) {
@@ -300,18 +355,14 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
 
                     MenuPage.EditPlaylist -> {
                         SheetTitle("Edit playlist")
-                        val playlists = remember(username) { c.library.editablePlaylists(username) }
                         // Which playlists already have the track: cached snapshots first, then Spotify's truth.
                         // Tapping one that has it removes it (every copy), so a track is never added twice.
-                        var containing by remember { mutableStateOf<Set<String>>(emptySet()) }
                         var checkError by remember { mutableStateOf<String?>(null) }
-                        // Optimistic: [shown] overrides the known state right away, reverted when the write fails.
-                        val shown = remember(track.id) { mutableStateMapOf<String, Boolean>() }
-                        // Playlists that have the track come first. Never re-sorted after a tap: rows would jump under the finger.
+                        // Playlists that have the track come first.
                         var ordered by remember(track.id, playlists) { mutableStateOf(playlists) }
                         fun known(ids: Set<String>, source: String) {
-                            containing = ids
-                            val sort = shown.isEmpty()
+                            edits.containing = ids
+                            val sort = !edits.touched
                             if (sort) ordered = playlists.sortedByDescending { it.id in ids }
                             AppLog.d("Edit", "track ${track.id} is in ${ids.size} of ${playlists.size} playlists ($source), sorted=$sort")
                         }
@@ -325,28 +376,6 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
                                 checkError = "Membership check failed: ${e.javaClass.simpleName}: ${e.message}"
                             }
                         }
-                        // Rows toggle in place and the sheet stays open (closes by swipe/back/outside).
-                        // Writes per row are chained so quick taps reach Spotify in tap order.
-                        val lastWrite = remember(track.id) { HashMap<String, Job>() }
-                        fun toggle(key: String, on: Boolean, what: String, block: suspend () -> Unit) {
-                            shown[key] = on
-                            AppLog.d("Edit", "add sheet toggle $key -> $on")
-                            val prev = lastWrite[key]
-                            lastWrite[key] = c.scope.launch {
-                                prev?.join()
-                                try {
-                                    block()
-                                } catch (e: Exception) {
-                                    if (e is CancellationException) throw e
-                                    AppLog.w("Edit", "$what failed", e)
-                                    withContext(Dispatchers.Main) {
-                                        // Only revert if no later tap changed this row again.
-                                        if (shown[key] == on) shown[key] = !on
-                                        context.toast("$what failed: ${e.javaClass.simpleName}: ${e.message}")
-                                    }
-                                }
-                            }
-                        }
                         checkError?.let { Text(it, modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                         likedError?.let { Text("Loading Liked Songs failed: $it", modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                         LazyColumn(Modifier.fillMaxWidth().height(420.dp)) {
@@ -355,7 +384,7 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
                             }
                             item(key = "liked") {
                                 // Liked Songs as a toggle, so the player's add button can be undone here.
-                                val liked = shown[LIKED_KEY] ?: trackLiked
+                                val liked = trackLiked?.let { edits.shown(LIKED_KEY, it) }
                                 CollectionRow(Collection.Liked, trailing = {
                                     when (liked) {
                                         true -> Icon(Icons.Default.CheckCircle, "Liked, tap to remove", tint = Green)
@@ -363,18 +392,17 @@ fun TrackMenuSheet(menu: TrackMenu, onDismiss: () -> Unit) {
                                         null -> Text(if (likedError == null) "Loading…" else "Loading failed", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }) {
-                                    if (liked != null) toggle(LIKED_KEY, !liked, if (liked) "Unlike" else "Like") { c.library.setLiked(track, !liked, "add sheet") }
+                                    if (trackLiked != null) edits.toggle(LIKED_KEY, trackLiked)
                                 }
                             }
                             items(ordered, key = { it.id }) { p ->
-                                val inIt = shown[p.id] ?: (p.id in containing)
+                                val known = p.id in edits.containing
+                                val inIt = edits.shown(p.id, known)
                                 CollectionRow(p, mosaic = true, trailing = {
                                     if (inIt) Icon(Icons.Default.CheckCircle, "In playlist, tap to remove", tint = Green)
                                     else Icon(Icons.Default.AddCircleOutline, "Not in playlist, tap to add", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }) {
-                                    // The repository logs added/already-in and removed counts; the icon is the feedback here.
-                                    if (inIt) toggle(p.id, false, "Remove from ${p.title}") { c.library.removeAllFromPlaylist(p, track) }
-                                    else toggle(p.id, true, "Add to ${p.title}") { c.library.addToPlaylist(p, track) }
+                                    edits.toggle(p.id, known)
                                 }
                             }
                             if (playlists.isEmpty()) {
