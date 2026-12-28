@@ -878,8 +878,8 @@ impl App {
 
     fn upload_logs(&mut self) {
         if !logupload::enabled() {
-            info!("upload logs (key): {}", logupload::off_text());
-            return self.notify(logupload::off_text(), true);
+            info!("upload logs (key): {}", logupload::OFF_TEXT);
+            return self.notify(logupload::OFF_TEXT.into(), true);
         }
         info!("upload logs (key)");
         self.notify("uploading logs…".into(), false);

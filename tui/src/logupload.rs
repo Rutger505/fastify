@@ -2,7 +2,7 @@
 //! object key, limits, signing and S3 error text come from the core (`fastify_core::logupload`);
 //! this keeps the state, schedules and does the PUT.
 //!
-//! - Key: `~/.config/fastui-logs/env` ([`env_file`]), read at runtime. None → upload off.
+//! - Key: the phone app's, built in by `build.rs`. None → upload off.
 //! - State: `<state>/log_upload.json` ([`State`]): marker, recent successful automatic uploads,
 //!   last attempt, pending reasons, crashed flag. Read and written around every step (`fastify
 //!   upload-logs` can run next to the TUI).
@@ -13,7 +13,6 @@
 //!   every few seconds), the daily cap only successes. A failed automatic upload stays pending and
 //!   is retried with backoff; the marker only moves on success.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -31,8 +30,7 @@ use tracing::{debug, info, warn};
 use crate::paths::Paths;
 
 pub const VERSION: u32 = 1;
-pub const DEFAULT_BUCKET: &str = "fastui-logs";
-const PREFIX: &str = "fastui";
+const PREFIX: &str = "fastify";
 /// Oldest first, like rotation leaves them.
 pub const LOG_FILES: [&str; 2] = ["fastify.log.1", "fastify.log"];
 const LOG_FORMAT: &str = "UTC; tracing fmt: <RFC 3339 time> <LEVEL> <target>: message";
@@ -48,48 +46,17 @@ pub fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
-/// `FASTUI_LOGS_ENV`, else `$XDG_CONFIG_HOME/fastui-logs/env` (`~/.config/fastui-logs/env`).
-pub fn env_file() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("FASTUI_LOGS_ENV").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(p));
-    }
-    directories::BaseDirs::new().map(|d| d.config_dir().join("fastui-logs").join("env"))
+mod key {
+    include!(concat!(env!("OUT_DIR"), "/logs_key.rs"));
 }
 
-/// `KEY=value` lines; `export ` prefix, quotes, blank lines and `#` comments allowed.
-pub fn parse_env(text: &str) -> HashMap<String, String> {
-    let mut out = HashMap::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let line = line.strip_prefix("export ").map(str::trim_start).unwrap_or(line);
-        let Some((key, value)) = line.split_once('=') else { continue };
-        let value = value.trim();
-        let value = match value.chars().next() {
-            Some(q @ ('"' | '\'')) => value[1..].split(q).next().unwrap_or(""),
-            _ => value.split(" #").next().unwrap_or("").trim_end(),
-        };
-        out.insert(key.trim().to_string(), value.to_string());
-    }
-    out
-}
-
-/// Ok(None): no key file. A file without both keys is an error (a typo shouldn't look like "off").
-pub fn load_credentials(path: &Path) -> Result<Option<LogUploadCredentials>> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-    };
-    let mut vars = parse_env(&text);
-    let mut take = |k: &str| vars.remove(k).filter(|v| !v.is_empty());
-    let (Some(access_key), Some(secret_key)) = (take("FASTUI_LOGS_ACCESS_KEY"), take("FASTUI_LOGS_SECRET_KEY")) else {
-        bail!("{} lacks FASTUI_LOGS_ACCESS_KEY or FASTUI_LOGS_SECRET_KEY", path.display());
-    };
-    let bucket = take("FASTUI_LOGS_BUCKET").unwrap_or_else(|| DEFAULT_BUCKET.into());
-    Ok(Some(LogUploadCredentials { access_key, secret_key, bucket }))
+/// The key this binary was built with (`build.rs`); None: built without one.
+fn credentials() -> Option<LogUploadCredentials> {
+    key::KEY.map(|(access_key, secret_key, bucket)| LogUploadCredentials {
+        access_key: access_key.into(),
+        secret_key: secret_key.into(),
+        bucket: bucket.into(),
+    })
 }
 
 fn label(reasons: &[LogUploadReason]) -> String {
@@ -214,7 +181,8 @@ pub fn hostname() -> String {
 
 fn os_name() -> Option<String> {
     let text = std::fs::read_to_string("/etc/os-release").ok()?;
-    parse_env(&text).remove("PRETTY_NAME")
+    let name = text.lines().find_map(|l| l.strip_prefix("PRETTY_NAME="))?;
+    Some(name.trim().trim_matches(['"', '\'']).to_string())
 }
 
 fn kernel() -> Option<String> {
@@ -265,34 +233,18 @@ pub struct Uploader {
 }
 
 /// Why upload is off, for the status line / CLI.
-pub fn off_text() -> String {
-    match env_file() {
-        Some(p) => format!("log upload off: no key in {}", p.display()),
-        None => "log upload off: no key (no config dir)".into(),
-    }
-}
+pub const OFF_TEXT: &str = "log upload off: built without a key";
 
 impl Uploader {
     pub fn new(paths: &Paths, creds: LogUploadCredentials, info: LogUploadInfo, put: Put) -> Self {
         Self { state_file: paths.log_upload_file(), log_dir: paths.state_dir.clone(), info, creds, put, settle: SETTLE }
     }
 
-    /// Key from [`env_file`]; None (logged once) when there's none.
-    pub fn from_env(paths: &Paths, log_filter: &str) -> Option<Self> {
-        let Some(path) = env_file() else {
-            info!("log upload off: no config dir for the key file");
+    /// None (logged once): built without a key.
+    pub fn from_build(paths: &Paths, log_filter: &str) -> Option<Self> {
+        let Some(creds) = credentials() else {
+            info!("{OFF_TEXT} (README \"Log upload\")");
             return None;
-        };
-        let creds = match load_credentials(&path) {
-            Ok(Some(c)) => c,
-            Ok(None) => {
-                info!("log upload off: no key in {} (README \"Log upload\")", path.display());
-                return None;
-            }
-            Err(e) => {
-                warn!("log upload off: {e:#}");
-                return None;
-            }
         };
         let put = match http_put() {
             Ok(p) => p,
@@ -301,7 +253,7 @@ impl Uploader {
                 return None;
             }
         };
-        debug!("log upload on: key from {}, bucket {}", path.display(), creds.bucket);
+        debug!("log upload on: bucket {}", creds.bucket);
         let model = hostname();
         Some(Self::new(paths, creds, LogUploadInfo { model, about: about(log_filter), extra: None, log_format: LOG_FORMAT.into() }, put))
     }
@@ -415,7 +367,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for WarnTrigger {
 
 /// Manual upload through the worker (one upload at a time): the object key.
 pub async fn upload_now() -> Result<String, String> {
-    let Some(h) = HANDLE.get() else { return Err(off_text()) };
+    let Some(h) = HANDLE.get() else { return Err(OFF_TEXT.into()) };
     let (tx, rx) = oneshot::channel();
     h.tx.send(Cmd::Manual(tx)).map_err(|_| "log upload worker stopped".to_string())?;
     rx.await.map_err(|_| "log upload worker stopped".to_string())?
@@ -535,29 +487,6 @@ mod tests {
     use LogUploadReason::*;
 
     #[test]
-    fn parses_env_files() {
-        let text = "# key\nexport FASTUI_LOGS_ACCESS_KEY=\"AK ID\"\nFASTUI_LOGS_SECRET_KEY='s#e=c' \n\n  FASTUI_LOGS_BUCKET = b # comment\nnoequals\n";
-        let v = parse_env(text);
-        assert_eq!(v["FASTUI_LOGS_ACCESS_KEY"], "AK ID");
-        assert_eq!(v["FASTUI_LOGS_SECRET_KEY"], "s#e=c");
-        assert_eq!(v["FASTUI_LOGS_BUCKET"], "b");
-        assert_eq!(v.len(), 3);
-    }
-
-    #[test]
-    fn loads_credentials() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("env");
-        assert!(load_credentials(&p).unwrap().is_none());
-        std::fs::write(&p, "FASTUI_LOGS_ACCESS_KEY=a\nFASTUI_LOGS_SECRET_KEY=s\n").unwrap();
-        let c = load_credentials(&p).unwrap().unwrap();
-        assert_eq!((c.access_key.as_str(), c.secret_key.as_str(), c.bucket.as_str()), ("a", "s", DEFAULT_BUCKET));
-        std::fs::write(&p, "FASTUI_LOGS_ACCESS_KEY=a\n").unwrap();
-        let e = load_credentials(&p).err().unwrap().to_string();
-        assert!(e.contains("lacks") && !e.contains("=a"), "{e}");
-    }
-
-    #[test]
     fn marker_follows_rotation() {
         let mut s = State { marker: Some(Marker { file: "fastify.log".into(), offset: 42 }), ..State::default() };
         s.rotated();
@@ -643,12 +572,12 @@ mod tests {
         s.add_pending(Warn);
         s.save(&up.state_file);
         let key = up.upload(&[Warn]).await.unwrap().unwrap();
-        assert!(key.starts_with("fastui/host/") && key.ends_with("-warn.log"), "{key}");
+        assert!(key.starts_with("fastify/host/") && key.ends_with("-warn.log"), "{key}");
         let state = State::load(&up.state_file);
         assert_eq!(state.marker, Some(Marker { file: "fastify.log".into(), offset: 4 }));
         assert!(state.pending.is_empty());
         assert_eq!(state.recent.len(), 1);
-        assert!(sent.lock().unwrap()[0].0.starts_with("https://cdn.rutgerpronk.com/b/fastui/host/"));
+        assert!(sent.lock().unwrap()[0].0.starts_with("https://cdn.rutgerpronk.com/b/fastify/host/"));
         assert!(sent.lock().unwrap()[0].1.ends_with("a\nb\n"));
         // Nothing new: automatic skipped (no PUT, no attempt counted), manual still uploads.
         assert_eq!(up.upload(&[Warn]).await.unwrap(), None);
