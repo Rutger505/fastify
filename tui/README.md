@@ -194,7 +194,6 @@ Test overrides: `FASTIFY_TUI_UPDATE_URL` (manifest URL, e.g. a local HTTP server
 - State: `state.json` (last volume, written a second after it last changed and on quit; wins
   over the config's `volume` on start), `update.failed` (auto-update), `log_upload.json` (Log
   upload: marker, recent attempts, pending reasons, crash flag)
-- Log upload key: `~/.config/fastui-logs/env` (`$XDG_CONFIG_HOME`; `FASTUI_LOGS_ENV` overrides)
 - Log: `~/.local/state/fastify/fastify.log` (`fastify.log.1` = previous, rotated at 8 MB);
   `stderr.log` next to it catches anything printed to stderr while the TUI runs
 
@@ -301,8 +300,8 @@ Logs of a bug reach S3 without copying files, like Fastify's (its README "Log up
 object key, limits and SigV4 signing come from the core (`fastify_core::logupload`); the TUI keeps
 the state, schedules and does the PUT (`src/logupload.rs`), in a background task.
 
-- **Where**: private bucket `fastui-logs` on `https://cdn.rutgerpronk.com` (SeaweedFS S3),
-  path `fastui/<hostname>/<YYYY-MM-DD>/<HHMMSS>-<reasons>.log` (UTC; several reasons joined by
+- **Where**: private bucket `fastify-logs` on `https://cdn.rutgerpronk.com` (SeaweedFS S3),
+  path `fastify/<hostname>/<YYYY-MM-DD>/<HHMMSS>-<reasons>.log` (UTC; several reasons joined by
   `_`, e.g. `crash_warn`).
 - **Content**: header (version + commit, host + OS + kernel, effective log filter,
   reasons, UTC time, whether the log starts at the last upload), then only the `fastify.log.1` +
@@ -321,22 +320,15 @@ the state, schedules and does the PUT (`src/logupload.rs`), in a background task
 - **Failure**: marker and pending reasons stay; retried after 1 min, doubling up to 30 min, 6
   times (the limits still apply), then at the next trigger. A manual upload takes pending reasons
   along.
-- **Key**: write-only (can only put objects in that bucket), read at runtime from
-  `~/.config/fastui-logs/env`, never in git:
-
-  ```sh
-  FASTUI_LOGS_ACCESS_KEY=…
-  FASTUI_LOGS_SECRET_KEY=…
-  # FASTUI_LOGS_BUCKET=fastui-logs
-  ```
-
-  `export ` prefixes, quotes and comments are fine; `FASTUI_LOGS_ENV=<file>` reads another file.
-  No file → upload off (one INFO line at start; `gl` says so).
+- **Key**: write-only (can only put objects in that bucket), the same one as the phone app's, built
+  into the binary by `build.rs` (main README "Log upload": `~/.config/fastify-logs/env`, or
+  `FASTIFY_LOGS_ENV=<file>`), never in git. Built without the file → upload off (one INFO line at
+  start; `gl` says so).
 - **Logging**: start + success INFO (lines, bytes, key, ms), debounce/skip DEBUG, failure WARN
   with HTTP status + S3 `<Code>: <Message>` (never the full error body). Never the key or the
   `Authorization` header.
 - **Fetch** (MinIO client with an alias for the CDN's S3, `rcdn` on Rocky's VM):
-  `mcli ls --recursive rcdn/fastui-logs/fastui/`, `mcli cat rcdn/fastui-logs/fastui/<host>/<date>/<file>.log`.
+  `mcli ls --recursive rcdn/fastify-logs/fastify/`, `mcli cat rcdn/fastify-logs/fastify/<host>/<date>/<file>.log`.
 
 ## Caveats
 

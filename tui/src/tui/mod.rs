@@ -368,12 +368,12 @@ mod tests {
         app.on_key(key('l'));
         t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
         let s = screen(&t);
-        assert!(s.contains("log upload off: no key"), "{s}");
+        assert!(s.contains("log upload off: built without a key"), "{s}");
 
-        app.on_msg(Msg::LogsUploaded(Ok("fastui/host/2026-12-21/101500-manual.log".into())), &mut images);
+        app.on_msg(Msg::LogsUploaded(Ok("fastify/host/2026-12-21/101500-manual.log".into())), &mut images);
         t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
         let s = screen(&t);
-        assert!(s.contains("logs uploaded: fastui/host/2026-12-21/101500-manual.log"), "{s}");
+        assert!(s.contains("logs uploaded: fastify/host/2026-12-21/101500-manual.log"), "{s}");
     }
 
     #[tokio::test]

@@ -88,7 +88,7 @@ pub struct PreparedLogUpload {
     pub since_marker: bool,
 }
 
-/// Write-only key (Fastify: BuildConfig; TUI: `~/.config/fastui-logs/env`). Not Debug: never log it.
+/// Write-only key (Fastify: BuildConfig; TUI: `tui/build.rs`). Not Debug: never log it.
 #[derive(uniffi::Record, Clone)]
 pub struct LogUploadCredentials {
     pub access_key: String,
@@ -615,17 +615,17 @@ mod tests {
     #[test]
     fn named_files_with_own_prefix() {
         let dir = tempfile::tempdir().unwrap();
-        let files = ["fastui.log.1", "fastui.log"];
-        let prep = |m: Option<LogMarker>| log_upload_prepare_files(dir.path(), &files, "fastui", m, info(), vec![Manual], T).unwrap();
-        write(dir.path(), "fastui.log", "a\nb\npart");
+        let files = ["fastify.log.1", "fastify.log"];
+        let prep = |m: Option<LogMarker>| log_upload_prepare_files(dir.path(), &files, "fastify", m, info(), vec![Manual], T).unwrap();
+        write(dir.path(), "fastify.log", "a\nb\npart");
         let p = prep(None);
-        assert_eq!(p.key, "fastui/Pixel_9/2026-11-23/210409-manual.log");
+        assert_eq!(p.key, "fastify/Pixel_9/2026-11-23/210409-manual.log");
         assert_eq!(body_log(&p), "a\nb\n");
-        assert_eq!(p.marker, Some(LogMarker { file: "fastui.log".into(), offset: 4 }));
+        assert_eq!(p.marker, Some(LogMarker { file: "fastify.log".into(), offset: 4 }));
         // Rotated at startup (marker renamed along), new lines in a fresh file.
-        std::fs::rename(dir.path().join("fastui.log"), dir.path().join("fastui.log.1")).unwrap();
-        write(dir.path(), "fastui.log", "c\n");
-        let p = prep(Some(LogMarker { file: "fastui.log.1".into(), offset: 4 }));
+        std::fs::rename(dir.path().join("fastify.log"), dir.path().join("fastify.log.1")).unwrap();
+        write(dir.path(), "fastify.log", "c\n");
+        let p = prep(Some(LogMarker { file: "fastify.log.1".into(), offset: 4 }));
         assert!(p.since_marker);
         assert_eq!(body_log(&p), "part\nc\n");
         // Marker on a file that's gone: everything that's left.

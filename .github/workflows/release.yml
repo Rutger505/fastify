@@ -57,6 +57,12 @@ jobs:
       - run: sudo apt-get update -q && sudo apt-get install -yq libasound2-dev pkg-config
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@v2
+      - name: Log upload key
+        env:
+          FASTIFY_LOGS_ENV_FILE: ${{ secrets.FASTIFY_LOGS_ENV_FILE }}
+        run: |
+          printf '%s\n' "${FASTIFY_LOGS_ENV_FILE:?secret missing}" >"$RUNNER_TEMP/fastify-logs.env"
+          echo "FASTIFY_LOGS_ENV=$RUNNER_TEMP/fastify-logs.env" >>"$GITHUB_ENV"
       - run: cargo build --release --locked -p fastify-tui
       - uses: actions/upload-artifact@v7
         with:

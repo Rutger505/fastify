@@ -162,7 +162,7 @@ fn run_update_cmd(cmd: &Cmd, paths: &Paths) -> Result<Option<std::path::PathBuf>
 }
 
 fn run_cmd(cmd: Option<Cmd>, paths: Paths, config: Config, started: Instant, log_filter: &str) -> Result<()> {
-    let uploader = logupload::Uploader::from_env(&paths, log_filter);
+    let uploader = logupload::Uploader::from_build(&paths, log_filter);
     if uploader.is_some() {
         logupload::install_crash_hook(paths.log_upload_file());
     }
@@ -177,7 +177,7 @@ fn run_cmd(cmd: Option<Cmd>, paths: Paths, config: Config, started: Instant, log
         return tui::run(&rt, paths, config, tui::Options { null_sink, started, uploader });
     };
     if let Cmd::UploadLogs = cmd {
-        let uploader = uploader.with_context(logupload::off_text)?;
+        let uploader = uploader.context(logupload::OFF_TEXT)?;
         let key = rt.block_on(uploader.upload_manual()).context("log upload failed")?;
         println!("uploaded {}/{key}", uploader.bucket());
         return Ok(());

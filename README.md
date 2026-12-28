@@ -301,7 +301,7 @@ open time, trim start, warm ranges, non-zero read offsets, background download f
 
 ## Log upload
 
-Logs of a bug reach S3 without Rutger sending files. Core `logupload.rs` (body, object key, limits, S3 error text) + `sigv4.rs` (both `pub`: the TUI uses them for its own upload, `log_upload_prepare_files`, prefix `fastui/`, bucket `fastui-logs`), app `diag/LogUpload.kt` (triggers, state, PUT); ported from workstation-connect-android's `LogUpload.kt`.
+Logs of a bug reach S3 without Rutger sending files. Core `logupload.rs` (body, object key, limits, S3 error text) + `sigv4.rs` (both `pub`: the TUI uses them for its own upload, `log_upload_prepare_files`, same bucket, prefix and key), app `diag/LogUpload.kt` (triggers, state, PUT); ported from workstation-connect-android's `LogUpload.kt`.
 
 - **Where**: SigV4-signed PUT (header auth, signed payload, `us-east-1`) to Fastify's own private SeaweedFS bucket `fastify-logs` on `https://cdn.rutgerpronk.com` (homelab-infrastructure `seaweedfs` role), prefix `fastify/` (passed to `log_upload_prepare`). Write-only key that can only put objects in that bucket.
 - **Path**: `fastify/<Build.MODEL>/<YYYY-MM-DD>/<HHMMSS>-<reasons>.log` (UTC; model sanitised to `[A-Za-z0-9._-]`; several reasons joined by `_` in a fixed order, e.g. `crash_warn`).
@@ -310,7 +310,7 @@ Logs of a bug reach S3 without Rutger sending files. Core `logupload.rs` (body, 
 - **Limits** (automatic only; manual has none): triggers within 5 s become one upload, then min 5 min between attempts, failed ones too (crash excepted), max 12 successful uploads per rolling 24 h (failed attempts don't count: offline they would use up the day); still limited when the timer fires → it waits again. Nothing new since the marker → skipped (DEBUG). Pending reasons survive a restart (prefs `log_upload`).
 - **Failure**: marker and pending reasons stay; a WorkManager job retries once there's network (backoff from 1 min, 6 attempts), the next trigger also does. Uploads run on one background thread, never on the UI thread.
 - **Logging** (tag `LogUpload`): start + success INFO, debounce/skip DEBUG, failure WARN with HTTP status + S3 `<Code>: <Message>` (never the full error body). Never the key or the `Authorization` header.
-- **Key at build time**, never in git (public repo): `mobile/app/build.gradle.kts` reads `~/.config/fastify-logs/env` (`FASTIFY_LOGS_ACCESS_KEY=…`, `FASTIFY_LOGS_SECRET_KEY=…`, optional `FASTIFY_LOGS_BUCKET=…`; default bucket `fastify-logs`; `FASTIFY_LOGS_ENV` overrides the path) into `BuildConfig.LOGS_*`. The build prints only `log upload key found (<file>, bucket <bucket>)` or `MISSING`. No key → upload off: one INFO line at start, no Upload logs button. The key does end up in the APK: write-only, so worst case is junk uploads.
+- **Key at build time**, never in git (public repo): `mobile/app/build.gradle.kts` and `tui/build.rs` read `~/.config/fastify-logs/env` (`FASTIFY_LOGS_ACCESS_KEY=…`, `FASTIFY_LOGS_SECRET_KEY=…`, optional `FASTIFY_LOGS_BUCKET=…`; default bucket `fastify-logs`; `FASTIFY_LOGS_ENV` overrides the path) into `BuildConfig.LOGS_*` and the TUI binary. The Gradle build prints only `log upload key found (<file>, bucket <bucket>)` or `MISSING`. No key → upload off: one INFO line at start, no Upload logs button. The key does end up in the APK and the TUI binary: write-only, so worst case is junk uploads.
 - **Fetch** (MinIO client with an alias for the CDN's S3, `rcdn` on Rocky's VM): `mcli ls --recursive rcdn/fastify-logs/fastify/`, `mcli cp rcdn/fastify-logs/fastify/<model>/<date>/<file>.log .` (or `mcli cat`).
 
 ## Build
@@ -362,7 +362,7 @@ The app updates itself from GitHub Releases (`update/Updater.kt`), the way app s
   `update.json` (TUI). An app without changes gets the previous release's files again: its manifest still names the
   old version, so that app sees no update. A failed build of either app leaves no tag or release behind.
 - Updates only install over the same signing key: repo secret `ANDROID_KEYSTORE_BASE64`, original in
-  `~/.local/share/android/debug.keystore` on the VM. Secret `FASTIFY_LOGS_ENV_FILE` holds the log upload key.
+  `~/.local/share/android/debug.keystore` on the VM. Secret `FASTIFY_LOGS_ENV_FILE` holds the log upload key (both apps).
 - Manual install: <https://github.com/Rutger505/fastify/releases/latest/download/fastify.apk>.
 - v186 and older look at `https://cdn.rutgerpronk.com/artifacts/fastify/version.json`, which stays at v187.
 - Debug builds only update when built with `FASTIFY_UPDATE_URL=<base url>`.
