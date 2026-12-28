@@ -1,4 +1,4 @@
-//! Push trigger for the update check: a GitHub webhook posts `<action> <tag>` to a public ntfy.sh
+//! Push trigger for the update check: a GitHub webhook posts `<action> <tag>` to our own ntfy
 //! topic on every release event (same template as workstation-connect); this task streams the
 //! topic and wakes the check on `published` and on every (re)connect (covers releases missed while
 //! disconnected). The check itself stays in `listen` (a wake during a check is kept as one
@@ -64,7 +64,7 @@ pub fn next_backoff(cur: Duration) -> Duration {
 
 /// Streams the topic forever, reconnecting with backoff.
 pub async fn run(pushed: Arc<Notify>) {
-    let url = format!("https://ntfy.sh/{TOPIC}/json");
+    let url = format!("https://ntfy.rutgerpronk.com/{TOPIC}/json");
     let client = match reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .user_agent(concat!("fastify/", env!("CARGO_PKG_VERSION")))
