@@ -140,11 +140,13 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: ${{ runner.temp }}/builds
+          # Flat: a lone artifact gets no directory of its own, so per-artifact paths break when only one app changed.
+          merge-multiple: true
       - run: |
           args=()
-          if [ "$MOBILE" = true ]; then args+=(--apk "$RUNNER_TEMP/builds/apk/app-release.apk"); fi
+          if [ "$MOBILE" = true ]; then args+=(--apk "$RUNNER_TEMP/builds/app-release.apk"); fi
           if [ "$TUI" = true ]; then
-            chmod +x "$RUNNER_TEMP/builds/tui/fastify"
-            args+=(--tui "$RUNNER_TEMP/builds/tui/fastify")
+            chmod +x "$RUNNER_TEMP/builds/fastify"
+            args+=(--tui "$RUNNER_TEMP/builds/fastify")
           fi
           scripts/publish "${args[@]}"
