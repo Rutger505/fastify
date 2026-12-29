@@ -842,7 +842,7 @@ mod tests {
     }
 
     fn album() -> Option<ContextInfo> {
-        Some(ContextInfo { context: ContextRef::Album("alb".into()), title: "A".into(), subtitle: String::new(), image_url: None })
+        Some(ContextInfo { context: ContextRef::Album("alb".into()), title: "A".into(), subtitle: String::new(), image_url: None, owner: None })
     }
 
     fn id(t: Option<Track>) -> Option<String> {

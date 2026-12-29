@@ -426,7 +426,7 @@ mod tests {
 
     fn queue(ids: &[&str], start: usize) -> Queue {
         let mut q = Queue::new();
-        let ctx = ContextInfo { context: ContextRef::Playlist("p1".into()), title: "P".into(), subtitle: String::new(), image_url: None };
+        let ctx = ContextInfo { context: ContextRef::Playlist("p1".into()), title: "P".into(), subtitle: String::new(), image_url: None, owner: None };
         q.set_context(Some(ctx), ids.iter().map(|i| t(i)).collect(), Some(start), false);
         q
     }

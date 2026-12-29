@@ -55,8 +55,9 @@ fun HomeScreen() {
     val localPlayed by c.contextHistory.items.collectAsStateWithLifecycle()
     val home = state.data
     var menu by remember { mutableStateOf<TrackMenu?>(null) }
-    val jumpBackIn = remember(home?.played, localPlayed) {
-        mergePlayed(home?.played.orEmpty(), localPlayed).take(JUMP_BACK_IN).map { it.collection }
+    val username by c.username.collectAsStateWithLifecycle()
+    val jumpBackIn = remember(home, localPlayed, username) {
+        mergePlayed(home, localPlayed, username).take(JUMP_BACK_IN).map { it.collection }
     }
 
     PullToRefreshBox(

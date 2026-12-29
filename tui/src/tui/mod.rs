@@ -270,6 +270,7 @@ mod tests {
                     title: "Around the Fur".into(),
                     subtitle: "Album · Deftones".into(),
                     image_url: None,
+                    owner: None,
                 },
                 played_at: 0,
             },
@@ -831,6 +832,7 @@ mod tests {
             title: "P".into(),
             subtitle: String::new(),
             image_url: image_url.map(str::to_string),
+            owner: None,
         };
         assert_eq!(app.context_cover(&info(None)), None);
         let with_cover = |id: &str, cover: &str| crate::models::Track { image_url: Some(cover.into()), ..track(id, id) };
@@ -1020,7 +1022,7 @@ mod tests {
         let mut t = Terminal::new(TestBackend::new(120, 36)).unwrap();
         let artist = |id: &str, name: &str| crate::models::Artist { id: id.into(), name: name.into(), image_url: None };
         let album = crate::models::Album { id: "a1".into(), name: "Around the Fur".into(), artists: "Deftones".into(), image_url: None, artist_refs: vec![], year: None, album_type: String::new() };
-        let ctx = |context, title: &str| PlayedContext { info: ContextInfo { context, title: title.into(), subtitle: String::new(), image_url: None }, played_at: 0 };
+        let ctx = |context, title: &str| PlayedContext { info: ContextInfo { context, title: title.into(), subtitle: String::new(), image_url: None, owner: None }, played_at: 0 };
         let recent = vec![ctx(crate::models::ContextRef::Album("a1".into()), "Around the Fur"), ctx(crate::models::ContextRef::Artist("ar1".into()), "Deftones"), ctx(crate::models::ContextRef::Artist("ar2".into()), "Korn")];
         app.on_msg(Msg::Loaded { key: DataKey::Recent, result: Ok(Data::Recent(recent)), from_cache: false, ms: 0 }, &mut images);
         app.data.insert(DataKey::Albums, Data::Albums(vec![]));
@@ -1062,7 +1064,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, mut images, _rx, mut jobs) = edit_app(dir.path());
         let mut t = Terminal::new(TestBackend::new(120, 36)).unwrap();
-        let ctx = |context, title: &str| PlayedContext { info: ContextInfo { context, title: title.into(), subtitle: String::new(), image_url: None }, played_at: 0 };
+        let ctx = |context, title: &str| PlayedContext { info: ContextInfo { context, title: title.into(), subtitle: String::new(), image_url: None, owner: None }, played_at: 0 };
         let recent = vec![ctx(crate::models::ContextRef::Artist("ar1".into()), "Deftones"), ctx(crate::models::ContextRef::Album("a1".into()), "Around the Fur")];
         app.on_msg(Msg::Loaded { key: DataKey::Recent, result: Ok(Data::Recent(recent)), from_cache: false, ms: 0 }, &mut images);
         let deftones = crate::models::Artist { id: "ar1".into(), name: "Deftones".into(), image_url: None };

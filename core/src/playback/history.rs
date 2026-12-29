@@ -231,6 +231,19 @@ pub struct PlayedKey {
     pub key: String,
     /// Unix ms.
     pub played_at: i64,
+    /// Playlist owner's username, when known.
+    pub owner: Option<String>,
+}
+
+/// Key prefix of playlists Spotify generates.
+const GENERATED_KEY: &str = "playlist_37i9dQ";
+
+/// The rootlist as [`merge_recently_played`] needs it.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct LibraryPlaylists {
+    pub username: String,
+    /// Keys of every playlist in the rootlist.
+    pub keys: Vec<String>,
 }
 
 /// One entry of the merged list: `index` into the remote or the local one.
@@ -243,12 +256,26 @@ pub struct MergedPlay {
 
 /// Spotify's recently played merged with our own, by context, latest play wins; newest first.
 /// The remote header is kept (refetched each refresh, so fresher) with the latest time.
+/// Spotify keeps deleted playlists playable and in recently played: an own playlist missing from
+/// `library` was deleted and is left out, someone else's never had to be in it, nor the ones Spotify generates (some carry the user as
+/// owner, like the Liked Songs copy). None = library unknown.
 #[uniffi::export]
-pub fn merge_recently_played(remote: Vec<PlayedKey>, local: Vec<PlayedKey>) -> Vec<MergedPlay> {
+pub fn merge_recently_played(remote: Vec<PlayedKey>, local: Vec<PlayedKey>, library: Option<LibraryPlaylists>) -> Vec<MergedPlay> {
+    let deleted: HashSet<&str> = library.as_ref().map_or_else(HashSet::new, |l| {
+        let kept: HashSet<&str> = l.keys.iter().map(String::as_str).collect();
+        let own = remote.iter().chain(&local).filter(|p| p.owner.as_ref() == Some(&l.username) && !p.key.starts_with(GENERATED_KEY));
+        own.map(|p| p.key.as_str()).filter(|k| !kept.contains(k)).collect()
+    });
+    if !deleted.is_empty() {
+        log::debug!("recently played: left out deleted playlists {deleted:?}");
+    }
     let mut slot: HashMap<&str, usize> = HashMap::new();
     let mut out: Vec<MergedPlay> = Vec::new();
     let sides = [(true, &remote), (false, &local)];
     for (remote, i, p) in sides.iter().flat_map(|(r, list)| list.iter().enumerate().map(move |(i, p)| (*r, i, p))) {
+        if deleted.contains(p.key.as_str()) {
+            continue;
+        }
         match slot.get(p.key.as_str()) {
             Some(&s) => out[s].played_at = out[s].played_at.max(p.played_at),
             None => {
@@ -262,9 +289,9 @@ pub fn merge_recently_played(remote: Vec<PlayedKey>, local: Vec<PlayedKey>) -> V
 }
 
 /// [`merge_recently_played`] on whole entries.
-pub fn merge_played(remote: Vec<RecentContext>, local: Vec<RecentContext>) -> Vec<RecentContext> {
-    let keys = |l: &[RecentContext]| l.iter().map(|p| PlayedKey { key: p.key(), played_at: p.played_at }).collect();
-    merge_recently_played(keys(&remote), keys(&local))
+pub fn merge_played(remote: Vec<RecentContext>, local: Vec<RecentContext>, library: Option<LibraryPlaylists>) -> Vec<RecentContext> {
+    let keys = |l: &[RecentContext]| l.iter().map(|p| PlayedKey { key: p.key(), played_at: p.played_at, owner: p.info.owner.clone() }).collect();
+    merge_recently_played(keys(&remote), keys(&local), library)
         .into_iter()
         .map(|m| {
             let side = if m.remote { &remote } else { &local };
@@ -349,7 +376,7 @@ mod tests {
     }
 
     fn played(context: ContextRef, title: &str, played_at: i64) -> RecentContext {
-        RecentContext { info: ContextInfo { context, title: title.into(), subtitle: String::new(), image_url: None }, played_at }
+        RecentContext { info: ContextInfo { context, title: title.into(), subtitle: String::new(), image_url: None, owner: None }, played_at }
     }
 
     fn ids(h: &PlayHistory) -> Vec<String> {
@@ -433,8 +460,24 @@ mod tests {
     fn merge_keeps_remote_header_with_latest_time() {
         let remote = vec![played(ContextRef::Playlist("p".into()), "remote", 10), played(ContextRef::Album("a".into()), "al", 5)];
         let local = vec![played(ContextRef::Playlist("p".into()), "local", 20), played(ContextRef::Liked, "liked", 7)];
-        let m = merge_played(remote, local);
+        let m = merge_played(remote, local, None);
         assert_eq!(m.iter().map(|p| (p.info.title.as_str(), p.played_at)).collect::<Vec<_>>(), [("remote", 20), ("liked", 7), ("al", 5)]);
+    }
+
+    #[test]
+    fn merge_leaves_out_deleted_own_playlists_only() {
+        let by = |id: &str, owner: Option<&str>, at| {
+            let mut p = played(ContextRef::Playlist(id.into()), id, at);
+            p.info.owner = owner.map(Into::into);
+            p
+        };
+        let remote = vec![by("deleted", Some("me"), 9), by("kept", Some("me"), 8), by("theirs", Some("you"), 7), by("37i9dQZF1F5p3rmiWPIYgZ", Some("me"), 3)];
+        // Stored before owners were kept: the remote entry knows it.
+        let local = vec![by("deleted", None, 10), by("unknown", None, 6), by("deleted-here", Some("me"), 5), played(ContextRef::Liked, "liked", 4)];
+        let titles = |library| merge_played(remote.clone(), local.clone(), library).into_iter().map(|p| p.info.title).collect::<Vec<_>>();
+        let library = LibraryPlaylists { username: "me".into(), keys: vec!["playlist_kept".into()] };
+        assert_eq!(titles(Some(library)), ["kept", "theirs", "unknown", "liked", "37i9dQZF1F5p3rmiWPIYgZ"]);
+        assert_eq!(titles(None).len(), 7);
     }
 
     #[test]

@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -28,7 +27,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -83,7 +81,7 @@ private class LibraryViewPrefs(context: Context) {
  * Rootlist playlists + saved albums, filtered/sorted. Recent: last played (Spotify's recently
  * played + Fastify's own) first, never played after them in library order.
  */
-internal fun libraryItems(home: HomeData, local: List<PlayedCollection>, filter: LibraryFilter, sort: LibrarySort, query: String): List<Collection> {
+internal fun libraryItems(home: HomeData, local: List<PlayedCollection>, username: String?, filter: LibraryFilter, sort: LibrarySort, query: String): List<Collection> {
     val all = when (filter) {
         LibraryFilter.ALL -> home.playlists + home.albums
         LibraryFilter.PLAYLISTS -> home.playlists
@@ -94,7 +92,7 @@ internal fun libraryItems(home: HomeData, local: List<PlayedCollection>, filter:
     val collator = Collator.getInstance().apply { strength = Collator.PRIMARY }
     return when (sort) {
         LibrarySort.RECENT -> {
-            val playedAt = mergePlayed(home.played, local).associate { it.collection.cacheKey to it.playedAt }
+            val playedAt = mergePlayed(home, local, username).associate { it.collection.cacheKey to it.playedAt }
             // Stable: unplayed keep library order.
             matching.sortedByDescending { playedAt[it.cacheKey] ?: Long.MIN_VALUE }
         }
@@ -122,8 +120,9 @@ fun LibraryScreen() {
     var query by rememberSaveable { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
     val home = state.data
-    val shown = remember(home, localPlayed, filter, sort, query, searching) {
-        home?.let { libraryItems(it, localPlayed, filter, sort, if (searching) query else "") }.orEmpty()
+    val username by c.username.collectAsStateWithLifecycle()
+    val shown = remember(home, localPlayed, username, filter, sort, query, searching) {
+        home?.let { libraryItems(it, localPlayed, username, filter, sort, if (searching) query else "") }.orEmpty()
     }
     val showLiked = filter != LibraryFilter.ALBUMS && (query.isBlank() || !searching ||
         PinnedLiked.title.contains(query.trim(), ignoreCase = true))
@@ -136,19 +135,12 @@ fun LibraryScreen() {
                     if (searching) {
                         val focus = remember { FocusRequester() }
                         LaunchedEffect(Unit) { focus.requestFocus() }
-                        OutlinedTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            placeholder = { Text("Find in playlists & albums") },
-                            leadingIcon = { Icon(Icons.Default.Search, null) },
-                            trailingIcon = {
-                                IconButton(onClick = { query = ""; searching = false }) { Icon(Icons.Default.Clear, "Close search") }
-                            },
-                            singleLine = true,
-                            shape = RoundedCornerShape(8.dp),
-                            textStyle = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f).height(52.dp).focusRequester(focus),
-                        )
+                        FindField(
+                            query, { query = it }, "Find in playlists & albums",
+                            modifier = Modifier.weight(1f).focusRequester(focus),
+                        ) {
+                            IconButton(onClick = { query = ""; searching = false }) { Icon(Icons.Default.Clear, "Close search") }
+                        }
                     } else {
                         Text("Playlists & albums", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))

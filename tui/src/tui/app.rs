@@ -387,6 +387,11 @@ impl App {
                 }
                 self.data.insert(key.clone(), data);
                 self.rebuild_pages(&key);
+                if key == DataKey::Playlists && !from_cache && self.data.contains_key(&DataKey::Recent) {
+                    // A playlist deleted here or elsewhere leaves Home too.
+                    self.data.insert(DataKey::Recent, Data::Recent(self.sp.cached_recent()));
+                    self.rebuild_pages(&DataKey::Recent);
+                }
             }
             Err(e) => {
                 warn!("loading {} failed: {e}", key.label());
@@ -782,7 +787,7 @@ impl App {
             ContextRef::Artist(_) => "Artist",
             _ => "Spotify Connect",
         };
-        ContextInfo { context: c, title: kind.into(), subtitle: String::new(), image_url: None }
+        ContextInfo { context: c, title: kind.into(), subtitle: String::new(), image_url: None, owner: None }
     }
 
     pub fn on_player(&mut self, ev: &PlayerEvent) {
@@ -1505,6 +1510,7 @@ impl App {
                     title: t.album.clone(),
                     subtitle: format!("Album · {}", t.artists),
                     image_url: t.image_url.clone(),
+                    owner: None,
                 };
                 self.open_context(info, false, Some((t.id.clone(), None)));
             }
@@ -1516,7 +1522,7 @@ impl App {
         let Some(t) = self.target_track() else { return };
         match t.artist_refs.first() {
             Some(a) => {
-                let info = ContextInfo { context: ContextRef::Artist(a.id.clone()), title: a.name.clone(), subtitle: "Artist".into(), image_url: None };
+                let info = ContextInfo { context: ContextRef::Artist(a.id.clone()), title: a.name.clone(), subtitle: "Artist".into(), image_url: None, owner: None };
                 self.open_context(info, false, None);
             }
             None => self.notify(format!("no artist id for {}", t.title), true),
@@ -1726,7 +1732,7 @@ impl App {
         if context == ContextRef::Liked {
             return Some(ContextInfo::liked());
         }
-        Some(ContextInfo { context, title: title.unwrap_or_else(|| label.into()), subtitle: label.into(), image_url: None })
+        Some(ContextInfo { context, title: title.unwrap_or_else(|| label.into()), subtitle: label.into(), image_url: None, owner: None })
     }
 
     fn remote_sink(&self) -> remote::Sink {
@@ -2404,7 +2410,7 @@ fn clamp_move(sel: usize, delta: isize, len: usize) -> usize {
 }
 
 fn search_ctx(q: &str) -> ContextInfo {
-    ContextInfo { context: ContextRef::Search(q.to_string()), title: format!("Search \"{q}\""), subtitle: "Search".into(), image_url: None }
+    ContextInfo { context: ContextRef::Search(q.to_string()), title: format!("Search \"{q}\""), subtitle: "Search".into(), image_url: None, owner: None }
 }
 
 /// The last snapshot of `key`, no network (blocking file read: run off the UI thread).

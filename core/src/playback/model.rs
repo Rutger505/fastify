@@ -77,11 +77,14 @@ pub struct ContextInfo {
     pub subtitle: String,
     #[serde(default)]
     pub image_url: Option<String>,
+    /// Playlist owner's username, None when unknown (and for everything else).
+    #[serde(default)]
+    pub owner: Option<String>,
 }
 
 impl ContextInfo {
     pub fn liked() -> Self {
-        Self { context: ContextRef::Liked, title: "Liked Songs".into(), subtitle: "Collection · Your favourite songs".into(), image_url: None }
+        Self { context: ContextRef::Liked, title: "Liked Songs".into(), subtitle: "Collection · Your favourite songs".into(), image_url: None, owner: None }
     }
 }
 

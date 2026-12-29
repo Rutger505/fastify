@@ -145,6 +145,7 @@ impl Playlist {
             title: self.name.clone(),
             subtitle: format!("Playlist · {by}"),
             image_url: self.image_url.clone(),
+            owner: Some(self.owner.clone()).filter(|o| !o.is_empty()),
         }
     }
 }
@@ -156,6 +157,7 @@ impl Album {
             title: self.name.clone(),
             subtitle: format!("Album · {}", self.artists),
             image_url: self.image_url.clone(),
+            owner: None,
         }
     }
 }
@@ -176,6 +178,7 @@ impl Artist {
             title: if self.is_placeholder() { format!("… {}", self.id) } else { self.name.clone() },
             subtitle: if self.is_placeholder() { "Artist · loading".into() } else { "Artist".into() },
             image_url: self.image_url.clone(),
+            owner: None,
         }
     }
 }
