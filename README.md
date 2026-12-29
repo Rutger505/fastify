@@ -238,7 +238,7 @@ them), UI in `JamSheet` (player bottom bar, Group icon), state in `JamController
   scans while in a Jam.
 - Picker: a device hosting a Jam shows "Join <host>'s Jam" and opens the join confirm (Jam sheet)
   instead of transferring; Jams on no device of ours get "Nearby Jams" rows. A new Jam with `nudge`
-  (or from an invite) gets a top banner "Join X's Jam?" (Not now = never for that join token).
+  (or from an invite) gets a banner "Join X's Jam?" (dismissed = never for that join token).
   Join = `jam_join_as(discovered_device)`; host approval -> "Waiting for X to accept", polled every
   5 s + join request pushes, max 5 min.
 - Nearby, host (`JamNearbyHost`): "Auto-invite people nearby" switch in the sheet, saved and
@@ -249,7 +249,7 @@ them), UI in `JamSheet` (player bottom bar, Group icon), state in `JamController
   push; the saved choice is re-applied there once per Jam + device (other device: request names
   its device id, unverified). Broadcast ON + mdns token -> NSD registers
   `_spotify-social-listening._tcp` TXT `token` (dropped on off / Jam end / process death). Join
-  requests: list in the sheet (Accept / Reject / Reject all) + top banner.
+  requests: list in the sheet (Accept / Reject / Reject all) + banner (dismissed = still in the list).
 - Bluetooth social radar (`BleSocialRadar`, Spotify's format, foreground only): service
   `3E1D50CD-…`, advert = service data uint16 LE bitmask (1 Device ID, 2 Readable Token, 4 inbox
   Close/Far), BALANCED/LOW tx, connectable, no name. Guest (Nearby Jams on, not in a Jam): bits 5,
@@ -282,6 +282,7 @@ All-Time Top Songs, Discover Weekly, Release Radar, Daily Mixes; found by search
 - Page/back transitions slide (pages horizontally, player/lyrics vertically), also for predictive back. No scaling.
 - Track menu, first item: "Add to Liked Songs" likes, closes the menu and confirms with a toast; an already liked track shows "Saved to Liked Songs" (green check), which opens the "Edit playlist" page, where the Liked Songs row un-likes. The player's add button likes and opens that page at once. In one of your own playlists the "Edit playlist" item is called "Remove from playlist"; it opens the same page, so the track can be removed from Liked Songs and other playlists too. That page lists Liked Songs first, then the playlists that have the track, then the rest, both in library order; tapping a row doesn't move it. Taps only change the ticks: when the sheet closes, whatever way, the differences with the known state are written (failure = toast), so off and on again writes nothing and the track keeps its place in the list.
 - Queue sheet (`QueueSheet`): upcoming tracks have a drag handle (`DragReorder`). The header a track is dropped under decides what it becomes: "Next in queue" = hand-queued, "Next up" = context, "Recommended" = autoplay (`moved_origin` keeps the sections in that order). Works while shuffling (only the shuffle order changes, the context's own order stays), on a Connect device and as a Jam guest (both `set_queue`).
+- Jam banners (`JamBanners`): right above the mini player (above the keyboard when open; over the cover in the player, so the buttons stay free). Follow the finger; swiping left, right or down dismisses, same as the X.
 - Like button (`LikeButton`), left of the ⋮ on track rows (not in the queue) and left of play/pause in the mini player: outlined + likes, green check opens the "Edit playlist" page (never un-likes directly). Liked Songs is refreshed when the app comes to the foreground.
 
 ## Logging

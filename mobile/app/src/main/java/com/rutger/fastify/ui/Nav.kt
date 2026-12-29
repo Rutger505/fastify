@@ -19,7 +19,9 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.unit.IntOffset
 import androidx.navigation.NavBackStackEntry
@@ -296,10 +298,11 @@ fun FastifyNavHost() {
                 }
                 composable("lyrics") { LyricsScreen(onClose = { nav.popBackStack() }) }
             }
+            // Stays above the mini player and tabs, and above the keyboard when that is open.
+            Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) { JamBanners(fullScreen = !showChrome) }
         }
         if (stealth) StealthLoader(onCancel = shazam::stop)
         if (jamSheet) JamSheet()
-        JamBanners()
       }
     }
 }

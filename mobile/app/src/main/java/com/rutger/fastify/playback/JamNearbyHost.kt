@@ -341,7 +341,10 @@ class JamNearbyHost(
         else if (_banner.value?.let { b -> requests.none { it.username == b.username } } == true) _banner.value = null
     }
 
-    fun dismissBanner() { _banner.value = null }
+    fun dismissBanner() {
+        _banner.value = null
+        AppLog.i(TAG, "join request banner dismissed")
+    }
 
     fun accept(username: String) = answer("accept join request", username) { core().jamAcceptJoinRequest(username) }
     fun reject(username: String) = answer("reject join request", username) { core().jamRejectJoinRequest(username) }
