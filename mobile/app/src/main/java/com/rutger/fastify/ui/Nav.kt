@@ -298,8 +298,8 @@ fun FastifyNavHost() {
                 }
                 composable("lyrics") { LyricsScreen(onClose = { nav.popBackStack() }) }
             }
-            // Above the mini player / tabs (system bar when full screen), above the keyboard when that is open.
-            Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) { JamBanners() }
+            // Stays above the mini player and tabs, and above the keyboard when that is open.
+            Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) { JamBanners(fullScreen = !showChrome) }
         }
         if (stealth) StealthLoader(onCancel = shazam::stop)
         if (jamSheet) JamSheet()

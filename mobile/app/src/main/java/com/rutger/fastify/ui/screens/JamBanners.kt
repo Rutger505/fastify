@@ -38,9 +38,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -62,12 +64,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
- * App-wide banners just above the mini player: "Join X's Jam?" for a newly found nearby Jam (guest)
+ * App-wide banners just above the mini player (over the cover in the player): "Join X's Jam?" for a newly found nearby Jam (guest)
  * and "X wants to join your Jam" (host approval). Swipe away or X = not now. Hidden while the Jam
  * sheet is open.
  */
 @Composable
-fun BoxScope.JamBanners() {
+fun BoxScope.JamBanners(fullScreen: Boolean) {
     val c = LocalContext.current.container
     val nudge by c.nearbyJams.nudge.collectAsStateWithLifecycle()
     val request by c.jamHost.banner.collectAsStateWithLifecycle()
@@ -75,7 +77,7 @@ fun BoxScope.JamBanners() {
     val jam by c.jam.state.collectAsStateWithLifecycle()
     val shownNudge = nudge.takeIf { !sheet && jam.jam == null && jam.waitingFor == null }
     val shownRequest = request.takeIf { !sheet }
-    val modifier = Modifier.align(Alignment.BottomCenter).padding(BANNER_MARGIN)
+    val modifier = Modifier.align(if (fullScreen) OVER_COVER else Alignment.BottomCenter).padding(BANNER_MARGIN)
     // Keep the last content while sliding out.
     val lastNudge = remember { arrayOfNulls<NearbyJam>(1) }.also { if (shownNudge != null) it[0] = shownNudge }
     val lastRequest = remember { arrayOfNulls<JamJoinRequest>(1) }.also { if (shownRequest != null) it[0] = shownRequest }
@@ -115,6 +117,10 @@ fun BoxScope.JamBanners() {
 }
 
 private val BANNER_MARGIN = 8.dp
+/** In the player the bottom holds the playback buttons: cover the artwork instead. */
+private val OVER_COVER = BiasAlignment(0f, -0.3f)
+/** Lighter than the cards and mini player it floats over. */
+private val BANNER_COLOR = Color(0xFF383838)
 private const val DISMISS_FRACTION = 0.3f
 private const val DISMISS_VELOCITY = 1500f
 
@@ -130,7 +136,8 @@ private fun Banner(
     Surface(
         Modifier.fillMaxWidth().swipeAway(onDismiss),
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = BANNER_COLOR,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         shadowElevation = 8.dp,
     ) {
         Column(Modifier.padding(start = 12.dp)) {
