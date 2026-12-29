@@ -9,3 +9,6 @@
 /mobile/.kotlin/
 *.apk
 .idea/
+
+# Core dumps
+/core.[0-9]*

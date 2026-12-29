@@ -46,7 +46,8 @@ pinned to 9.0.6 in Cargo.lock (9.1 breaks librespot's build.rs). Auto-updates re
 - **Sidebar**: tabs (Home, Search, Liked Songs, Playlists, Albums, Artists, Made For You,
   Queue) over the library (Liked Songs + your playlists, ♪ = playing).
 - **Main**: the tab or an opened playlist/album/artist page (page history: `h` goes back).
-  Home = recently played playlists/albums/Liked Songs (any device) plus artists played here.
+  Home = recently played playlists/albums/Liked Songs (any device) plus artists played here,
+  without your own playlists you deleted.
   Rows have covers (kitty graphics in Ghostty/kitty, sixel/iTerm2 elsewhere, halfblocks
   otherwise). Playlists without an uploaded picture get a 2x2 of their first album covers,
   like Spotify (one cover when there are fewer than 4 albums).

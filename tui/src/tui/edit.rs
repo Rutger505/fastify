@@ -290,7 +290,7 @@ mod tests {
     }
 
     fn page(id: &str) -> PageKind {
-        PageKind::Context(ContextInfo { context: ContextRef::Playlist(id.into()), title: id.to_uppercase(), subtitle: String::new(), image_url: None })
+        PageKind::Context(ContextInfo { context: ContextRef::Playlist(id.into()), title: id.to_uppercase(), subtitle: String::new(), image_url: None, owner: None })
     }
 
     fn row(t: &Track, i: usize) -> Item {
@@ -330,7 +330,7 @@ mod tests {
         assert!(removal(&page("theirs"), Some(&row(&tracks[0], 0)), &tracks, &lib, me).unwrap_err().contains("isn't yours"));
         assert!(removal(&page("mine"), Some(&row(&tracks[0], 0)), &tracks, &lib, None).is_err());
 
-        let ctx = |id: &str| Item::Context { info: ContextInfo { context: ContextRef::Playlist(id.into()), title: id.into(), subtitle: String::new(), image_url: None }, played_at: None };
+        let ctx = |id: &str| Item::Context { info: ContextInfo { context: ContextRef::Playlist(id.into()), title: id.into(), subtitle: String::new(), image_url: None, owner: None }, played_at: None };
         let drop = |id| removal(&PageKind::Tab(Tab::Playlists), Some(&ctx(id)), &[], &lib, me);
         assert!(matches!(drop("mine"), Ok(Removal::Edit(Edit::Drop { own: true, .. }))));
         assert!(matches!(drop("theirs"), Ok(Removal::Edit(Edit::Drop { own: false, .. }))));
@@ -356,7 +356,7 @@ mod tests {
     }
 
     fn info(context: ContextRef) -> ContextInfo {
-        ContextInfo { context, title: "Name".into(), subtitle: String::new(), image_url: None }
+        ContextInfo { context, title: "Name".into(), subtitle: String::new(), image_url: None, owner: None }
     }
 
     #[test]

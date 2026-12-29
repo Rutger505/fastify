@@ -283,7 +283,7 @@ async fn play(sp: Arc<Spotify>, paths: &Paths, opts: PlayerOptions, uris: &[Stri
                 k => bail!("can't play a {k}"),
             };
             let tracks = sp.context_tracks(&ctx).await?;
-            let info = ContextInfo { context: ctx.clone(), title: ctx.key(), subtitle: String::new(), image_url: None };
+            let info = ContextInfo { context: ctx.clone(), title: ctx.key(), subtitle: String::new(), image_url: None, owner: None };
             (Some(info), tracks)
         }
         _ => {

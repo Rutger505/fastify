@@ -1,6 +1,7 @@
 package com.rutger.fastify.data
 
 import com.rutger.fastify.core.PlayedKey
+import com.rutger.fastify.core.LibraryPlaylists
 import com.rutger.fastify.core.mergeRecentlyPlayed
 import com.rutger.fastify.core.LyricsSource
 import com.rutger.fastify.core.LyricsSync
@@ -138,11 +139,13 @@ data class PlayedCollection(val collection: Collection, val playedAt: Long)
 
 /**
  * Spotify's recently played ([HomeData.played]) merged with Fastify's own ([ContextHistory]), by
- * collection, latest play wins; newest first.
+ * collection, latest play wins; newest first. Without the playlists [username] deleted.
  */
-fun mergePlayed(remote: List<PlayedCollection>, local: List<PlayedCollection>): List<PlayedCollection> {
-    fun keys(list: List<PlayedCollection>) = list.map { PlayedKey(it.collection.cacheKey, it.playedAt) }
-    return mergeRecentlyPlayed(keys(remote), keys(local)).map { m ->
+fun mergePlayed(home: HomeData?, local: List<PlayedCollection>, username: String?): List<PlayedCollection> {
+    val remote = home?.played.orEmpty()
+    fun keys(list: List<PlayedCollection>) = list.map { PlayedKey(it.collection.cacheKey, it.playedAt, it.collection.owner) }
+    val library = if (home != null && username != null) LibraryPlaylists(username, home.playlists.map { it.cacheKey }) else null
+    return mergeRecentlyPlayed(keys(remote), keys(local), library).map { m ->
         PlayedCollection((if (m.remote) remote else local)[m.index.toInt()].collection, m.playedAt)
     }
 }

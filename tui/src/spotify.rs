@@ -19,7 +19,7 @@ use serde::de::DeserializeOwned;
 use tracing::{debug, info, warn};
 
 use crate::covers::{COVERS_LIMIT_BYTES, Covers};
-use crate::history::{ContextHistory, PlayHistory, merge_played};
+use crate::history::{ContextHistory, LibraryPlaylists, PlayHistory, merge_played};
 use crate::models::{
     Album, AlbumPage, Artist, ArtistPage, ContextInfo, ContextRef, Lyrics, PlayedContext, Playlist, SearchResults, Track,
 };
@@ -143,7 +143,15 @@ impl Spotify {
 
     /// Last remote list merged with our own played contexts.
     pub fn cached_recent(&self) -> Vec<PlayedContext> {
-        merge_played(liked_mirrors_as_liked(self.snaps.get("recent_remote").unwrap_or_default()), self.played.items())
+        self.merge_recent(liked_mirrors_as_liked(self.snaps.get("recent_remote").unwrap_or_default()))
+    }
+
+    fn merge_recent(&self, remote: Vec<PlayedContext>) -> Vec<PlayedContext> {
+        let library = self.cached_username().zip(self.cached_playlists()).map(|(username, playlists)| LibraryPlaylists {
+            username,
+            keys: playlists.into_iter().map(|p| ContextRef::Playlist(p.id).key()).collect(),
+        });
+        merge_played(remote, self.played.items(), library)
     }
 
     /// Spotify's recently-played (any device) with headers, merged with our own.
@@ -181,7 +189,7 @@ impl Spotify {
         debug!("recent: {}/{total} contexts with headers in {} ms", list.len(), t.elapsed().as_millis());
         let list = liked_mirrors_as_liked(list);
         self.snaps.put("recent_remote", list.clone());
-        Ok(merge_played(list, self.played.items()))
+        Ok(self.merge_recent(list))
     }
 
     // --- library ---
@@ -582,7 +590,7 @@ mod tests {
     }
 
     fn played(context: ContextRef, image: Option<&str>, at: i64) -> PlayedContext {
-        PlayedContext { info: ContextInfo { context, title: "x".into(), subtitle: String::new(), image_url: image.map(Into::into) }, played_at: at }
+        PlayedContext { info: ContextInfo { context, title: "x".into(), subtitle: String::new(), image_url: image.map(Into::into), owner: None }, played_at: at }
     }
 
     #[test]

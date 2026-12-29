@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,9 +53,11 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.RemoveCircleOutline
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -451,6 +454,23 @@ fun ArtistShelf(title: String, artists: List<ArtistItem>, onOpen: (ArtistItem) -
     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp)) {
         items(artists, key = { it.id }) { a -> ArtistCard(a, onClick = { onOpen(a) }) }
     }
+}
+
+/** Compact filter field in a top bar. The height is a minimum: a fixed one clips the text at larger font sizes. */
+@Composable
+fun FindField(query: String, onQueryChange: (String) -> Unit, hint: String, modifier: Modifier = Modifier, trailing: @Composable () -> Unit) {
+    val style = MaterialTheme.typography.bodyMedium
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        placeholder = { Text(hint, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        leadingIcon = { Icon(Icons.Default.Search, null) },
+        trailingIcon = trailing,
+        singleLine = true,
+        shape = RoundedCornerShape(8.dp),
+        textStyle = style,
+        modifier = modifier.heightIn(min = 52.dp),
+    )
 }
 
 @Composable
