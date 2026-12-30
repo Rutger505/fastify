@@ -316,7 +316,7 @@ fn draw_rows(f: &mut Frame, app: &App, img: &mut Images, area: Rect, focused: bo
             Item::Track { track, role, note } => {
                 let playing = playing_id == Some(track.id.as_str()) && !matches!(role, TrackRole::Queued(_) | TrackRole::Upcoming(_) | TrackRole::RemoteNext(_));
                 let liked = show_liked && app.liked.contains(&track.id);
-                draw_track_row(f, img, row, track, RowFlags { selected, focused, playing, liked, album: show_album }, *note);
+                draw_track_row(f, img, row, track, RowFlags { selected, focused, playing, liked, album: show_album }, note.as_deref());
             }
             Item::Context { info, played_at } => {
                 if info.image_url.is_none()

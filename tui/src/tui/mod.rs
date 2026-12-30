@@ -1069,7 +1069,7 @@ mod tests {
         app.on_msg(Msg::Loaded { key: DataKey::Recent, result: Ok(Data::Recent(recent)), from_cache: false, ms: 0 }, &mut images);
         let deftones = crate::models::Artist { id: "ar1".into(), name: "Deftones".into(), image_url: None };
         let fur = crate::models::Album { id: "a1".into(), name: "Around the Fur".into(), artists: "Deftones".into(), image_url: None, artist_refs: vec![], year: None, album_type: String::new() };
-        let artist_page = crate::models::ArtistPage { artist: deftones, biography: None, monthly_listeners: Some(1), followed: None, top_tracks: vec![track("t1", "Change")], albums: vec![fur.clone()], related: vec![] };
+        let artist_page = crate::models::ArtistPage { artist: deftones, biography: None, monthly_listeners: Some(1), followed: None, top_tracks: vec![track("t1", "Change")], top_playcounts: [("t1".to_string(), 1_234_567)].into(), albums: vec![fur.clone()], related: vec![] };
         app.data.insert(DataKey::Artist("ar1".into()), Data::Artist(artist_page));
         app.data.insert(DataKey::Album("a1".into()), Data::Album(crate::models::AlbumPage { album: fur, tracks: vec![track("t2", "Rickets")] }));
         app.data.insert(DataKey::Albums, Data::Albums(vec![]));
@@ -1078,6 +1078,7 @@ mod tests {
         app.on_key(enter());
         t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
         assert!(matches!(app.top().selected(), Some(pages::Item::Track { .. })), "a Popular track is selected");
+        assert!(screen(&t).contains("1,234,567 streams"));
         app.on_key(key('S'));
         assert_eq!(written(&mut jobs), edit::Edit::FollowArtist { artist_id: "ar1".into(), name: "Deftones".into(), follow: true });
 

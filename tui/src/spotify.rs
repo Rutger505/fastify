@@ -343,6 +343,7 @@ impl Spotify {
             monthly_listeners: p.monthly_listeners,
             followed: p.followed,
             top_tracks: p.top_tracks,
+            top_playcounts: p.top_playcounts,
             albums: p.albums.into_iter().map(Album::from).collect(),
             related: p.related.into_iter().map(Artist::from).collect(),
         };
