@@ -1,5 +1,7 @@
 //! Serialisable models: the core's, and the TUI's own (snapshots) converted from core records.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 pub use fastify_core::playback::history::RecentContext as PlayedContext;
@@ -59,6 +61,9 @@ pub struct ArtistPage {
     pub monthly_listeners: Option<u64>,
     pub followed: Option<bool>,
     pub top_tracks: Vec<Track>,
+    /// Total streams per top track id; empty when Spotify didn't provide them.
+    #[serde(default)]
+    pub top_playcounts: HashMap<String, u64>,
     /// Albums, singles, compilations, newest first.
     pub albums: Vec<Album>,
     pub related: Vec<Artist>,

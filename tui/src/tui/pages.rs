@@ -1,6 +1,7 @@
 //! Pages (tabs, opened playlists/albums/artists, now playing) as flat item lists with
 //! selection, scroll and filter, built from loaded data.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use tracing::debug;
@@ -126,7 +127,7 @@ pub enum TrackRole {
 pub enum Item {
     Header(String),
     Info(String),
-    Track { track: Track, role: TrackRole, note: Option<&'static str> },
+    Track { track: Track, role: TrackRole, note: Option<Cow<'static, str>> },
     Context { info: ContextInfo, played_at: Option<i64> },
 }
 
@@ -440,7 +441,10 @@ pub fn build(kind: &PageKind, data: &Data) -> (Vec<Item>, Vec<Track>, Option<Con
             }
             if !p.top_tracks.is_empty() {
                 items.push(Item::Header("Popular".into()));
-                items.extend(track_rows(&p.top_tracks));
+                items.extend(p.top_tracks.iter().enumerate().map(|(i, t)| {
+                    let note = p.top_playcounts.get(&t.id).map(|n| format!("{} streams", group_thousands(*n)).into());
+                    Item::Track { track: t.clone(), role: TrackRole::Context(i), note }
+                }));
             }
             if !p.albums.is_empty() {
                 items.push(Item::Header("Releases".into()));
@@ -497,7 +501,7 @@ pub fn queue_items(q: &Queue) -> (Vec<Item>, String) {
             Some(Origin::Autoplay) => Some("autoplay"),
             _ => None,
         };
-        items.push(Item::Track { track: t.clone(), role: TrackRole::Current, note });
+        items.push(Item::Track { track: t.clone(), role: TrackRole::Current, note: note.map(Cow::from) });
     }
     let queued = q.user_queue().count();
     let context = q.upcoming_len() - queued;
@@ -525,7 +529,7 @@ pub fn queue_items(q: &Queue) -> (Vec<Item>, String) {
             context_i += 1;
             (TrackRole::Upcoming(context_i - 1), (it.origin == Origin::Autoplay).then_some("autoplay"))
         };
-        items.push(Item::Track { track: it.track.clone(), role, note });
+        items.push(Item::Track { track: it.track.clone(), role, note: note.map(Cow::from) });
     }
     if context > MAX_UPCOMING {
         items.push(Item::Info(format!("… and {} more", context - MAX_UPCOMING)));
@@ -546,7 +550,7 @@ pub fn remote_queue_items(current: Option<QueueEntry>, next: Vec<QueueEntry>, on
             "autoplay" => Some("autoplay"),
             _ => None,
         };
-        items.push(Item::Track { track: c.track, role: TrackRole::Current, note });
+        items.push(Item::Track { track: c.track, role: TrackRole::Current, note: note.map(Cow::from) });
     } else {
         items.push(Item::Info(format!("Nothing playing on {on}.")));
     }
@@ -560,7 +564,7 @@ pub fn remote_queue_items(current: Option<QueueEntry>, next: Vec<QueueEntry>, on
             items.push(Item::Header("Next up".into()));
         }
         let note = (e.provider == "autoplay").then_some("autoplay");
-        items.push(Item::Track { track: e.track, role: TrackRole::RemoteNext(i), note });
+        items.push(Item::Track { track: e.track, role: TrackRole::RemoteNext(i), note: note.map(Cow::from) });
     }
     if total > MAX_UPCOMING {
         items.push(Item::Info(format!("… and {} more", total - MAX_UPCOMING)));

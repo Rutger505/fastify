@@ -50,7 +50,8 @@ pinned to 9.0.6 in Cargo.lock (9.1 breaks librespot's build.rs). Auto-updates re
   without your own playlists you deleted.
   Rows have covers (kitty graphics in Ghostty/kitty, sixel/iTerm2 elsewhere, halfblocks
   otherwise). Playlists without an uploaded picture get a 2x2 of their first album covers,
-  like Spotify (one cover when there are fewer than 4 albums).
+  like Spotify (one cover when there are fewer than 4 albums). An artist's Popular tracks show
+  their total streams.
 - **Now playing bar**: cover, title, artists, album, progress, shuffle/repeat/volume, ♥.
 - **Now playing view** (`i`): big cover + lyrics (synced ones follow the song).
 - Starts from the cached snapshots (no network for the first frame), refreshes in the
