@@ -280,11 +280,11 @@ impl Controller {
         }
     }
 
-    pub fn remove_queued(&mut self, index: usize) {
-        if let Some(t) = self.queue.remove_queued(index) {
-            info!("removed {} from the queue", t.id);
-            self.after_change();
-        }
+    pub fn remove_queued(&mut self, index: usize) -> Option<Track> {
+        let t = self.queue.remove_queued(index)?;
+        info!("removed {} from the queue", t.id);
+        self.after_change();
+        Some(t)
     }
 
     /// One step up or down. Returns its new position in the upcoming list; None: nowhere to go.

@@ -418,12 +418,40 @@ mod tests {
         app.on_msg(Msg::UpdateInstalled("0123456789abcdef0123456789abcdef01234567".into()), &mut images);
         t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
         let s = screen(&t);
-        assert!(s.contains("new version installed (0123456): restart fastify to use it"), "{s}");
-        assert!(s.contains("new version installed: restart · ? help"), "{s}");
+        for want in ["Restart needed", "A new version of Fastify is installed. Quit (<C-c>)", "New version installed: quit and start fastify again  ? help"] {
+            assert!(s.contains(want), "missing {want:?} in\n{s}");
+        }
 
-        app.notice = None;
+        // A notice covers it for a moment; Esc closes the notice first.
+        app.notify_done("liked Change".into());
         t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
-        assert!(screen(&t).contains("new version installed: restart · ? help"));
+        let s = screen(&t);
+        assert!(s.contains("│ ✓ liked Change │") && !s.contains("Restart needed"), "{s}");
+        app.on_key(KeyEvent::from(KeyCode::Esc));
+        t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
+        assert!(screen(&t).contains("Restart needed"));
+        app.on_key(KeyEvent::from(KeyCode::Esc));
+        t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
+        let s = screen(&t);
+        assert!(!s.contains("Restart needed") && s.contains("New version installed: quit and start fastify again"), "{s}");
+    }
+
+    #[tokio::test]
+    async fn popup_wraps_and_fits_small_terminals() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut images, _rx) = test_app(dir.path());
+        for (w, h) in [(120, 36), (80, 24), (40, 14), (20, 10)] {
+            let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+            app.notify(format!("adding Change failed: {} {}", "x".repeat(200), "timeout ".repeat(60)), true);
+            for k in ['i', 'i'] {
+                t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
+                if w >= 80 {
+                    let s = screen(&t);
+                    assert!(s.contains(" Error ") && s.contains('…'), "{s}");
+                }
+                app.on_key(key(k));
+            }
+        }
     }
 
     fn remote_state() -> fastify_core::RemoteState {
@@ -501,11 +529,16 @@ mod tests {
             [RemoteCommand::AddToQueue { track_id }] => assert!(selected.unwrap().contains(track_id.as_str())),
             c => panic!("{c:?}"),
         }
+        assert!(app.notice.as_ref().unwrap().text.ends_with("to the queue on Pixel 9…"));
+        let msg = crate::remote::RemoteMsg::CmdDone { label: out.label, to: out.to, done: Some("added Change to the queue on Pixel 9".into()), result: Ok(()) };
+        app.on_msg(Msg::Remote(msg), &mut images);
+        t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
+        assert!(screen(&t).contains("│ ✓ added Change to the queue on Pixel 9 │"));
     }
 
     fn command(job: crate::remote::Job) -> crate::remote::Outgoing {
         match job {
-            crate::remote::Job::Command(out) => out,
+            crate::remote::Job::Command { out, .. } => out,
             j => panic!("{j:?}"),
         }
     }
@@ -909,7 +942,7 @@ mod tests {
         app.on_key(esc());
         assert!(app.playlist_picker.is_none());
         app.on_msg(Msg::Edited { edit: edit::Edit::Create { name: "X".into() }, result: Err("500".into()) }, &mut images);
-        assert!(app.notice.as_ref().is_some_and(|n| n.error && n.text == "creating X failed: 500"));
+        assert!(app.notice.as_ref().is_some_and(|n| n.kind == app::NoticeKind::Error && n.text == "creating X failed: 500"));
     }
 
     #[tokio::test]
@@ -1109,8 +1142,9 @@ mod tests {
         app.on_key(key('j'));
         assert_eq!(app.top().selected_key().as_deref(), Some("t:q1"));
         app.on_key(key('d'));
-        let out = command(sent.try_recv().unwrap());
+        let crate::remote::Job::Command { out, done } = sent.try_recv().unwrap() else { panic!("no command") };
         assert!(matches!(out.cmds[..], [fastify_core::RemoteCommand::SetQueue { .. }]), "{:?}", out.cmds);
+        assert_eq!(done.as_deref(), Some("removed Digital Bath from the queue on Pixel 9"));
         assert!(jobs.try_recv().is_err());
         assert!(app.prompt.is_none());
     }

@@ -43,7 +43,8 @@ pub fn from_env() -> Remote {
 pub enum RemoteMsg {
     State(Box<RemoteState>),
     Meta { ids: Vec<String>, result: Result<Vec<Track>, String> },
-    CmdDone { label: String, to: String, result: Result<(), String> },
+    /// `done`: what to tell the user when it worked.
+    CmdDone { label: String, to: String, done: Option<String>, result: Result<(), String> },
     Transferred { id: u64, result: Result<(), String> },
     /// jam_get result; `cause` names what triggered the read (logs).
     Jam { cause: String, result: Result<Option<JamInfo>, String> },
@@ -124,7 +125,7 @@ pub fn spawn_jam_watch(core: Arc<FastifyCore>, sink: Sink) {
 
 #[derive(Debug)]
 pub enum Job {
-    Command(Outgoing),
+    Command { out: Outgoing, done: Option<String> },
     Transfer(Transfer),
 }
 
@@ -140,9 +141,9 @@ impl Commander {
         tokio::spawn(async move {
             while let Some(job) = rx.recv().await {
                 let msg = match job {
-                    Job::Command(out) => {
+                    Job::Command { out, done } => {
                         let result = send_commands(&core, &out).await;
-                        RemoteMsg::CmdDone { label: out.label, to: out.to, result }
+                        RemoteMsg::CmdDone { label: out.label, to: out.to, done, result }
                     }
                     Job::Transfer(t) => RemoteMsg::Transferred { id: t.id, result: send_transfer(&core, &t).await },
                 };
@@ -161,9 +162,9 @@ impl Commander {
         (Self { tx }, rx)
     }
 
-    pub fn send(&self, out: Outgoing, source: &'static str) {
+    pub fn send(&self, out: Outgoing, source: &'static str, done: Option<String>) {
         info!("remote {} on {} ({source}, {})", out.label, out.to, if out.jam.is_some() { "through the Jam" } else { "to the device" });
-        self.push(Job::Command(out));
+        self.push(Job::Command { out, done });
     }
 
     pub fn transfer(&self, t: Transfer) {

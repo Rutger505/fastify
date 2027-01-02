@@ -166,9 +166,19 @@ pub enum Input {
     LibraryFilter,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeKind {
+    /// The action worked.
+    Done,
+    /// Progress, or why nothing happened.
+    Info,
+    Error,
+}
+
+/// Pop-up with the result of an action.
 pub struct Notice {
     pub text: String,
-    pub error: bool,
+    pub kind: NoticeKind,
     pub until: Instant,
 }
 
@@ -219,6 +229,8 @@ pub struct App {
     pub connect_error: Option<String>,
     /// Commit of a newer build installed while running (status line asks for a restart).
     pub update_installed: Option<String>,
+    /// The restart pop-up is up: until Esc, under any notice.
+    pub update_popup: bool,
     /// Remote control (Connect devices, Jam): which target the playback keys control.
     pub remote: Remote,
     pub(crate) commander: Option<Commander>,
@@ -270,6 +282,7 @@ impl App {
             liked: HashSet::new(),
             notice: None,
             update_installed: None,
+            update_popup: false,
             help: None,
             status: Status::default(),
             status_at: Instant::now(),
@@ -629,11 +642,12 @@ impl App {
             Msg::ConnectRequest(req) => self.on_connect_request(*req),
             Msg::Mpris(cmd) => self.on_mpris(cmd),
             Msg::UpdateInstalled(commit) => {
-                self.notify(format!("new version installed ({}): restart fastify to use it", crate::update::short(&commit)), false);
                 self.update_installed = Some(commit);
+                self.update_popup = true;
+                self.dirty = true;
             }
             Msg::LogsUploaded(r) => match r {
-                Ok(key) => self.notify(format!("logs uploaded: {key}"), false),
+                Ok(key) => self.notify_done(format!("logs uploaded: {key}")),
                 Err(e) => self.notify(format!("log upload failed: {e}"), true),
             },
             Msg::Connected(r) => {
@@ -895,8 +909,17 @@ impl App {
     }
 
     pub fn notify(&mut self, text: String, error: bool) {
-        let keep = if error { Duration::from_secs(15) } else { Duration::from_secs(4) };
-        self.notice = Some(Notice { text, error, until: Instant::now() + keep });
+        self.show_notice(text, if error { NoticeKind::Error } else { NoticeKind::Info });
+    }
+
+    /// The action worked.
+    pub fn notify_done(&mut self, text: String) {
+        self.show_notice(text, NoticeKind::Done);
+    }
+
+    fn show_notice(&mut self, text: String, kind: NoticeKind) {
+        let keep = if kind == NoticeKind::Error { Duration::from_secs(15) } else { Duration::from_secs(4) };
+        self.notice = Some(Notice { text, kind, until: Instant::now() + keep });
         self.dirty = true;
     }
 
@@ -1420,7 +1443,9 @@ impl App {
                 } else if self.focus == Pane::Library && self.lib_filter.is_some() {
                     self.clear_library_filter();
                 }
-                self.notice = None;
+                if self.notice.take().is_none() {
+                    self.update_popup = false;
+                }
             }
             Quit => self.quit = true,
         }
@@ -1597,16 +1622,18 @@ impl App {
     }
 
     fn control_local(&mut self, c: Control, source: &'static str) {
+        if self.ctl.is_none() {
+            debug!("playback {c:?} ({source}) ignored: player not ready");
+            self.notify("player not ready".into(), true);
+            return;
+        }
         match c {
             Control::PlayPause => return self.play_pause(source),
             Control::SeekBy(d) => return self.seek(d, source),
             Control::VolumeBy(d) => return self.volume(d, source),
             _ => {}
         }
-        let Some(ctl) = &mut self.ctl else {
-            self.notify("player not ready".into(), true);
-            return;
-        };
+        let Some(ctl) = &mut self.ctl else { return };
         match c {
             Control::PlayPause | Control::SeekBy(_) | Control::VolumeBy(_) => unreachable!("handled above"),
             Control::Next => ctl.next(source),
@@ -1614,15 +1641,15 @@ impl App {
             Control::Shuffle => {
                 ctl.toggle_shuffle(source);
                 let on = ctl.queue.shuffle();
-                self.notify(format!("shuffle {}", if on { "on" } else { "off" }), false);
+                self.notify_done(format!("shuffle {}", if on { "on" } else { "off" }));
             }
             Control::Repeat => {
                 let r = ctl.cycle_repeat(source);
-                self.notify(format!("repeat {}", format!("{r:?}").to_lowercase()), false);
+                self.notify_done(format!("repeat {}", match r { Repeat::Off => "off", Repeat::Context => "all", Repeat::Track => "one" }));
             }
             Control::Queue(t) => {
                 ctl.add_to_queue(t.clone());
-                self.notify(format!("queued {}", t.title), false);
+                self.notify_done(format!("added {} to the queue", t.display_title()));
             }
             Control::Play { info, tracks, start } => {
                 ctl.play_context(info.clone(), tracks, start, source);
@@ -1636,7 +1663,13 @@ impl App {
             Control::PlayItem(TrackRole::Current) => ctl.player().seek(0, source),
             Control::PlayItem(TrackRole::Queued(i)) => ctl.play_queued(i, source),
             Control::PlayItem(TrackRole::Upcoming(i)) => ctl.skip_to_context(i, source),
-            Control::RemoveItem(TrackRole::Queued(i)) => ctl.remove_queued(i),
+            Control::RemoveItem(TrackRole::Queued(i)) => match ctl.remove_queued(i) {
+                Some(t) => self.notify_done(format!("removed {} from the queue", t.display_title())),
+                None => {
+                    debug!("queued track {i} is gone, nothing removed");
+                    self.notify("the queue changed meanwhile, try again".into(), false);
+                }
+            },
             Control::MoveItem { item: role @ (TrackRole::Queued(i) | TrackRole::Upcoming(i)), down } => {
                 let item = if matches!(role, TrackRole::Queued(_)) { Upcoming::Queued(i) } else { Upcoming::Context(i) };
                 let to = ctl.move_item(item, down);
@@ -1652,6 +1685,17 @@ impl App {
     fn control_remote(&mut self, c: Control, source: &'static str) {
         use remote::RemoteAction as A;
         let mut moved_to = None;
+        // (while sending, once it worked) without the target's name.
+        let texts = match &c {
+            Control::Queue(t) => Some((format!("adding {} to the queue", t.display_title()), format!("added {} to the queue", t.display_title()))),
+            Control::RemoveItem(TrackRole::RemoteNext(i)) => self
+                .remote
+                .queue()
+                .1
+                .get(*i)
+                .map(|e| (format!("removing {} from the queue", e.track.display_title()), format!("removed {} from the queue", e.track.display_title()))),
+            _ => None,
+        };
         let a = match c {
             Control::PlayPause => A::PlayPause,
             Control::Next => A::Next,
@@ -1684,13 +1728,19 @@ impl App {
         let quiet = matches!(a, A::PlayPause | A::Next | A::Previous | A::SeekBy { .. } | A::SeekTo { .. } | A::SkipTo { .. } | A::Move { .. });
         match self.remote.command(a, remote::now_ms()) {
             Ok(out) => {
-                if !quiet {
-                    self.notify(format!("{} on {}", out.label, out.to), false);
+                match &texts {
+                    Some((sending, _)) => self.notify(format!("{sending} on {}…", out.to), false),
+                    None if !quiet => self.notify(format!("{} on {}", out.label, out.to), false),
+                    None => {}
                 }
                 match &self.commander {
-                    Some(c) => c.send(out, source),
+                    Some(c) => {
+                        let done = texts.map(|(_, done)| format!("{done} on {}", out.to));
+                        c.send(out, source, done);
+                    }
                     None => {
                         warn!("remote {} not sent: no command worker (not connected)", out.label);
+                        self.notify(format!("{} on {}: not connected", out.label, out.to), true);
                         self.remote.command_done(Err("not connected".into()), &out.label);
                     }
                 }
@@ -1814,9 +1864,11 @@ impl App {
                 }
                 self.refresh_queue_page();
             }
-            RemoteMsg::CmdDone { label, to, result } => {
-                if let Err(e) = &result {
-                    self.notify(format!("{label} on {to}: {e}"), true);
+            RemoteMsg::CmdDone { label, to, done, result } => {
+                match (&result, done) {
+                    (Err(e), _) => self.notify(format!("{label} on {to}: {e}"), true),
+                    (Ok(()), Some(done)) => self.notify_done(done),
+                    (Ok(()), None) => {}
                 }
                 self.remote.command_done(result, &label);
                 self.refresh_queue_page();
@@ -2110,7 +2162,7 @@ impl App {
         let v = (ctl.player().volume() as i16 + delta).clamp(0, 100) as u8;
         ctl.player().set_volume(v);
         info!("volume {v}% ({source})");
-        self.notify(format!("volume {v}%"), false);
+        self.notify_done(format!("volume {v}%"));
     }
 
     fn add_selected_to_queue(&mut self) {
@@ -2330,7 +2382,7 @@ impl App {
             self.notify(format!("{} failed: {e}", edit.what()), true);
             return;
         }
-        self.notify(edit.done(), false);
+        self.notify_done(edit.done());
         if let Edit::Drop { playlist_id, .. } = &edit
             && self.stack.iter().any(|p| p.data_key() == Some(DataKey::Playlist(playlist_id.clone())))
         {
@@ -2383,7 +2435,7 @@ impl App {
         } else {
             self.liked.remove(&track.id);
         }
-        self.notify(format!("{} {}", if liked { "liked" } else { "unliked" }, track.title), false);
+        self.notify_done(format!("{} {}", if liked { "liked" } else { "unliked" }, track.title));
         let (sp, tx) = (self.sp.clone(), self.tx.clone());
         tokio::spawn(async move {
             let result = sp.set_liked(&track, liked).await.map_err(|e| format!("{e:#}"));
