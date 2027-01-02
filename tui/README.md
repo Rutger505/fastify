@@ -60,7 +60,7 @@ pinned to 9.0.6 in Cargo.lock (9.1 breaks librespot's build.rs). Auto-updates re
 - **Pop-up** under the selected row (above it without room below, above the bar while that has
   the focus): the result of every action that isn't visible by
   itself (queue, like, save, playlist edits, shuffle, repeat, volume, …). Green with ✓ = it
-  worked, grey = busy or why nothing happened; gone after 2 s. Errors are red, top right in the
+  worked, grey = busy or why nothing happened; gone after 1 s. Errors are red, top right in the
   main pane, for 15 s. Esc closes it. On another device "adding …" turns into "added …" once Spotify accepted it.
 
 Keys (vim notation; `<C-h>` = Ctrl+h). Only Ctrl+h/j/k/l move focus between panes (also while
