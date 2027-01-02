@@ -3,11 +3,13 @@
 
 use std::sync::Arc;
 
+use anyhow::Context;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 use super::app::Msg;
 use super::pages::{DataKey, Item, PageKind, Tab, TrackRole};
+use super::playlist_picker::Row;
 use crate::models::{Album, Artist, ContextInfo, ContextRef, Playlist, Track};
 use crate::spotify::Spotify;
 
@@ -24,17 +26,22 @@ pub fn editable(library: &[Playlist], user: Option<&str>) -> Vec<Playlist> {
     library.iter().filter(|p| is_editable(p, user)).cloned().collect()
 }
 
-/// Which copy (0-based) of its track row `i` of `tracks` is.
-pub fn occurrence(tracks: &[Track], i: usize) -> u32 {
-    let Some(t) = tracks.get(i) else { return 0 };
-    tracks[..i].iter().filter(|o| o.id == t.id).count() as u32
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaylistRef {
+    pub id: String,
+    pub name: String,
+}
+
+fn names(list: &[PlaylistRef]) -> String {
+    list.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Edit {
-    Add { playlist_id: String, playlist: String, track_id: String, title: String },
-    RemoveTrack { playlist_id: String, playlist: String, track_id: String, title: String, occurrence: u32 },
-    Create { name: String },
+    /// What the "Edit playlists" overlay changed. Removing takes every copy of the track.
+    Playlists { track: Track, add: Vec<PlaylistRef>, remove: Vec<PlaylistRef> },
+    /// `add`: goes into the new playlist.
+    Create { name: String, add: Option<Track> },
     Rename { playlist_id: String, from: String, name: String },
     /// Own playlist: delete it; someone else's: unfollow it.
     Drop { playlist_id: String, name: String, own: bool },
@@ -46,9 +53,13 @@ impl Edit {
     /// Notice after it worked.
     pub fn done(&self) -> String {
         match self {
-            Edit::Add { playlist, title, .. } => format!("added {title} to {playlist}"),
-            Edit::RemoveTrack { playlist, title, .. } => format!("removed {title} from {playlist}"),
-            Edit::Create { name } => format!("created {name}"),
+            Edit::Playlists { track, add, remove } => match (add.is_empty(), remove.is_empty()) {
+                (false, true) => format!("added {} to {}", track.title, names(add)),
+                (true, _) => format!("removed {} from {}", track.title, names(remove)),
+                (false, false) => format!("{}: added to {}, removed from {}", track.title, names(add), names(remove)),
+            },
+            Edit::Create { name, add: None } => format!("created {name}"),
+            Edit::Create { name, add: Some(t) } => format!("created {name}, added {}", t.title),
             Edit::Rename { from, name, .. } => format!("renamed {from} to {name}"),
             Edit::Drop { name, own: true, .. } => format!("deleted {name}"),
             Edit::Drop { name, own: false, .. } => format!("removed {name} from the library"),
@@ -60,9 +71,12 @@ impl Edit {
     /// "<what> failed: …" on errors.
     pub fn what(&self) -> String {
         match self {
-            Edit::Add { playlist, title, .. } => format!("adding {title} to {playlist}"),
-            Edit::RemoveTrack { playlist, title, .. } => format!("removing {title} from {playlist}"),
-            Edit::Create { name } => format!("creating {name}"),
+            Edit::Playlists { track, add, remove } => match (add.is_empty(), remove.is_empty()) {
+                (false, true) => format!("adding {} to {}", track.title, names(add)),
+                (true, _) => format!("removing {} from {}", track.title, names(remove)),
+                (false, false) => format!("editing the playlists of {}", track.title),
+            },
+            Edit::Create { name, .. } => format!("creating {name}"),
             Edit::Rename { from, .. } => format!("renaming {from}"),
             Edit::Drop { name, own: true, .. } => format!("deleting {name}"),
             Edit::Drop { name, own: false, .. } => format!("removing {name} from the library"),
@@ -83,10 +97,19 @@ impl Edit {
     /// What to reload from the network once it's done.
     pub fn refresh(&self) -> Vec<DataKey> {
         match self {
-            Edit::Add { playlist_id, .. } | Edit::RemoveTrack { playlist_id, .. } => vec![DataKey::Playlists, DataKey::Playlist(playlist_id.clone())],
+            Edit::Playlists { add, remove, .. } => std::iter::once(DataKey::Playlists).chain(add.iter().chain(remove).map(|p| DataKey::Playlist(p.id.clone()))).collect(),
             Edit::Create { .. } | Edit::Rename { .. } | Edit::Drop { .. } => vec![DataKey::Playlists],
             Edit::SaveAlbum { .. } => vec![DataKey::Albums],
             Edit::FollowArtist { .. } => vec![DataKey::Artists],
+        }
+    }
+
+    /// Several writes: a failure can leave some of them done.
+    pub fn is_partial(&self) -> bool {
+        match self {
+            Edit::Playlists { add, remove, .. } => add.len() + remove.len() > 1,
+            Edit::Create { add, .. } => add.is_some(),
+            _ => false,
         }
     }
 }
@@ -113,29 +136,25 @@ pub fn check_rename(p: &Playlist, user: Option<&str>) -> Result<(), String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Removal {
     Queue(TrackRole),
+    /// Asked in the "Edit playlists" overlay, starting on this row.
+    Track(Track, Row),
     Edit(Edit),
 }
 
 /// `d` on the main pane: a queued track leaves the queue, a track on an editable playlist's
-/// page leaves the playlist, a Playlists tab row leaves the library.
-pub fn removal(kind: &PageKind, item: Option<&Item>, tracks: &[Track], library: &[Playlist], user: Option<&str>) -> Result<Removal, String> {
+/// page or in Liked Songs opens the "Edit playlists" overlay, a Playlists tab row leaves the library.
+pub fn removal(kind: &PageKind, item: Option<&Item>, library: &[Playlist], user: Option<&str>) -> Result<Removal, String> {
     let find = |id: &str| library.iter().find(|p| p.id == id);
     match (kind, item) {
         (_, Some(Item::Track { role: role @ (TrackRole::Queued(_) | TrackRole::RemoteNext(_)), .. })) => Ok(Removal::Queue(*role)),
         (PageKind::Tab(Tab::Queue), _) => Err("only queued tracks can be removed from the queue".into()),
-        (PageKind::Context(info), Some(Item::Track { track, role: TrackRole::Context(i), .. })) => {
+        (PageKind::Context(info), Some(Item::Track { track, role: TrackRole::Context(_), .. })) => {
             let ContextRef::Playlist(id) = &info.context else { return Err(format!("can't remove tracks from {}", info.title)) };
             if user.is_none() {
                 return Err(NO_USER.into());
             }
             match find(id) {
-                Some(p) if is_editable(p, user) => Ok(Removal::Edit(Edit::RemoveTrack {
-                    playlist_id: p.id.clone(),
-                    playlist: p.name.clone(),
-                    track_id: track.id.clone(),
-                    title: track.title.clone(),
-                    occurrence: occurrence(tracks, *i),
-                })),
+                Some(p) if is_editable(p, user) => Ok(Removal::Track(track.clone(), Row::Playlist(p.id.clone()))),
                 _ => Err(format!("{} isn't yours: can't remove tracks", info.title)),
             }
         }
@@ -146,8 +165,8 @@ pub fn removal(kind: &PageKind, item: Option<&Item>, tracks: &[Track], library: 
             },
             _ => Err(format!("can't remove {}", info.title)),
         },
-        (PageKind::Tab(Tab::Liked), _) => Err("unlike with x/X".into()),
-        _ => Err("nothing to remove here (Queue, own playlists, Playlists tab)".into()),
+        (PageKind::Tab(Tab::Liked), Some(Item::Track { track, .. })) => Ok(Removal::Track(track.clone(), Row::Liked)),
+        _ => Err("nothing to remove here (Queue, own playlists, Liked Songs, Playlists tab)".into()),
     }
 }
 
@@ -206,7 +225,7 @@ pub enum Job {
 }
 
 /// Runs edits one after the other (two writes on one playlist would race on its revision);
-/// `Containing` reads run beside them.
+/// `Containing` reads start after the writes before them, so they see those, and run beside later ones.
 #[derive(Clone)]
 pub struct Editor {
     tx: mpsc::UnboundedSender<Job>,
@@ -228,6 +247,17 @@ impl Editor {
                     Job::Containing { track_id, playlist_ids } => {
                         let (sp, out) = (sp.clone(), out.clone());
                         tokio::spawn(async move {
+                            let (snaps, ids, id) = (sp.clone(), playlist_ids.clone(), track_id.clone());
+                            let cached = tokio::task::spawn_blocking(move || {
+                                let has = |p: &String| snaps.cached_playlist(p).is_some_and(|l| l.iter().any(|t| t.id == id));
+                                ids.into_iter().filter(has).collect()
+                            });
+                            match cached.await {
+                                Ok(ids) => {
+                                    let _ = out.send(Msg::ContainingCached { track_id: track_id.clone(), ids });
+                                }
+                                Err(e) => warn!("reading playlist snapshots failed: {e}"),
+                            }
                             let result = sp.playlists_containing(playlist_ids, &track_id).await.map_err(|e| format!("{e:#}"));
                             let _ = out.send(Msg::Containing { track_id, result });
                         });
@@ -267,9 +297,28 @@ impl Editor {
 
 async fn run(sp: &Spotify, edit: &Edit) -> anyhow::Result<()> {
     match edit {
-        Edit::Add { playlist_id, track_id, .. } => sp.playlist_add(playlist_id, track_id).await,
-        Edit::RemoveTrack { playlist_id, track_id, occurrence, .. } => sp.playlist_remove(playlist_id, track_id, *occurrence).await,
-        Edit::Create { name } => sp.playlist_create(name).await.map(|_| ()),
+        Edit::Playlists { track, add, remove } => {
+            let mut failed = Vec::new();
+            for p in add {
+                if let Err(e) = sp.playlist_add(&p.id, track).await {
+                    failed.push(format!("{}: {e:#}", p.name));
+                }
+            }
+            for p in remove {
+                if let Err(e) = sp.playlist_remove_all(&p.id, &track.id).await {
+                    failed.push(format!("{}: {e:#}", p.name));
+                }
+            }
+            anyhow::ensure!(failed.is_empty(), "{}", failed.join("; "));
+            Ok(())
+        }
+        Edit::Create { name, add } => {
+            let id = sp.playlist_create(name).await?;
+            match add {
+                Some(t) => sp.playlist_add(&id, t).await.context("created, but still empty"),
+                None => Ok(()),
+            }
+        }
         Edit::Rename { playlist_id, name, .. } => sp.playlist_rename(playlist_id, name).await,
         Edit::Drop { playlist_id, .. } => sp.remove_playlist_from_library(playlist_id).await.map(|_| ()),
         Edit::SaveAlbum { album_id, saved, .. } => sp.set_album_saved(album_id, *saved).await,
@@ -307,44 +356,48 @@ mod tests {
     }
 
     #[test]
-    fn occurrence_counts_earlier_copies() {
-        let t = vec![tr("a"), tr("b"), tr("a"), tr("a")];
-        assert_eq!([0, 1, 2, 3].map(|i| occurrence(&t, i)), [0, 0, 1, 2]);
-    }
-
-    #[test]
     fn d_means_queue_track_or_playlist_by_page() {
         let lib = vec![pl("mine", "me", false), pl("theirs", "sam", false), pl("shared", "sam", true)];
         let me = Some("me");
-        let tracks = vec![tr("a"), tr("b"), tr("a")];
+        let tracks = [tr("a"), tr("b"), tr("a")];
         let queued = Item::Track { track: tr("a"), role: TrackRole::Queued(2), note: None };
-        assert_eq!(removal(&PageKind::Tab(Tab::Queue), Some(&queued), &[], &lib, me), Ok(Removal::Queue(TrackRole::Queued(2))));
+        assert_eq!(removal(&PageKind::Tab(Tab::Queue), Some(&queued), &lib, me), Ok(Removal::Queue(TrackRole::Queued(2))));
         let current = Item::Track { track: tr("a"), role: TrackRole::Current, note: None };
-        assert!(removal(&PageKind::Tab(Tab::Queue), Some(&current), &[], &lib, me).is_err());
+        assert!(removal(&PageKind::Tab(Tab::Queue), Some(&current), &lib, me).is_err());
 
-        match removal(&page("mine"), Some(&row(&tracks[2], 2)), &tracks, &lib, me) {
-            Ok(Removal::Edit(Edit::RemoveTrack { playlist_id, track_id, occurrence, .. })) => assert_eq!((playlist_id.as_str(), track_id.as_str(), occurrence), ("mine", "a", 1)),
-            r => panic!("{r:?}"),
-        }
-        assert!(matches!(removal(&page("shared"), Some(&row(&tracks[0], 0)), &tracks, &lib, me), Ok(Removal::Edit(Edit::RemoveTrack { .. }))));
-        assert!(removal(&page("theirs"), Some(&row(&tracks[0], 0)), &tracks, &lib, me).unwrap_err().contains("isn't yours"));
-        assert!(removal(&page("mine"), Some(&row(&tracks[0], 0)), &tracks, &lib, None).is_err());
+        assert_eq!(removal(&page("mine"), Some(&row(&tracks[2], 2)), &lib, me), Ok(Removal::Track(tr("a"), Row::Playlist("mine".into()))));
+        assert!(matches!(removal(&page("shared"), Some(&row(&tracks[0], 0)), &lib, me), Ok(Removal::Track(..))));
+        assert_eq!(removal(&PageKind::Tab(Tab::Liked), Some(&row(&tracks[0], 0)), &lib, me), Ok(Removal::Track(tr("a"), Row::Liked)));
+        assert!(removal(&page("theirs"), Some(&row(&tracks[0], 0)), &lib, me).unwrap_err().contains("isn't yours"));
+        assert!(removal(&page("mine"), Some(&row(&tracks[0], 0)), &lib, None).is_err());
 
         let ctx = |id: &str| Item::Context { info: ContextInfo { context: ContextRef::Playlist(id.into()), title: id.into(), subtitle: String::new(), image_url: None, owner: None }, played_at: None };
-        let drop = |id| removal(&PageKind::Tab(Tab::Playlists), Some(&ctx(id)), &[], &lib, me);
+        let drop = |id| removal(&PageKind::Tab(Tab::Playlists), Some(&ctx(id)), &lib, me);
         assert!(matches!(drop("mine"), Ok(Removal::Edit(Edit::Drop { own: true, .. }))));
         assert!(matches!(drop("theirs"), Ok(Removal::Edit(Edit::Drop { own: false, .. }))));
         assert!(drop("gone").is_err());
-        assert!(removal(&PageKind::Tab(Tab::MadeForYou), Some(&ctx("mine")), &[], &lib, me).is_err(), "only the Playlists tab drops playlists");
+        assert!(removal(&PageKind::Tab(Tab::MadeForYou), Some(&ctx("mine")), &lib, me).is_err(), "only the Playlists tab drops playlists");
     }
 
     #[test]
     fn only_drops_ask_first_and_only_own_renames() {
         assert!(Edit::Drop { playlist_id: "p".into(), name: "P".into(), own: true }.confirm().unwrap().contains("Delete playlist P"));
         assert!(Edit::Drop { playlist_id: "p".into(), name: "P".into(), own: false }.confirm().unwrap().contains("Remove P from your library"));
-        assert_eq!(Edit::Create { name: "N".into() }.confirm(), None);
+        assert_eq!(Edit::Create { name: "N".into(), add: None }.confirm(), None);
         assert!(check_rename(&pl("mine", "me", false), Some("me")).is_ok());
         assert!(check_rename(&pl("shared", "sam", true), Some("me")).is_err());
+    }
+
+    #[test]
+    fn playlist_edits_say_what_changed() {
+        let p = |n: &str| PlaylistRef { id: n.to_lowercase(), name: n.into() };
+        let edit = |add, remove| Edit::Playlists { track: tr("a"), add, remove };
+        assert_eq!(edit(vec![p("A"), p("B")], vec![]).done(), "added Ta to A, B");
+        assert_eq!(edit(vec![], vec![p("C")]).done(), "removed Ta from C");
+        let both = edit(vec![p("A")], vec![p("C")]);
+        assert_eq!(both.done(), "Ta: added to A, removed from C");
+        assert_eq!(both.refresh(), [DataKey::Playlists, DataKey::Playlist("a".into()), DataKey::Playlist("c".into())]);
+        assert!(both.is_partial() && !edit(vec![p("A")], vec![]).is_partial());
     }
 
     fn album(id: &str) -> Album {
