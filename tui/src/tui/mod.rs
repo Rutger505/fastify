@@ -13,6 +13,7 @@ pub mod focus;
 pub mod images;
 pub mod keys;
 pub mod pages;
+pub mod playlist_picker;
 pub mod term;
 pub mod ui;
 
@@ -951,47 +952,118 @@ mod tests {
         assert!(matches!(&app.top().kind, pages::PageKind::Context(i) if i.title == "Nu Metal"));
     }
 
+    fn pref(id: &str, name: &str) -> edit::PlaylistRef {
+        edit::PlaylistRef { id: id.into(), name: name.into() }
+    }
+
+    fn asked(jobs: &mut mpsc::UnboundedReceiver<edit::Job>) -> (String, Vec<String>) {
+        match jobs.try_recv() {
+            Ok(edit::Job::Containing { track_id, playlist_ids }) => (track_id, playlist_ids),
+            j => panic!("{j:?}"),
+        }
+    }
+
     #[tokio::test]
-    async fn add_to_playlist_picker_lists_editable_playlists() {
+    async fn edit_playlists_saves_on_close() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, mut images, _rx, mut jobs) = edit_app(dir.path());
         let mut t = Terminal::new(TestBackend::new(120, 36)).unwrap();
         open_nu_metal(&mut app);
         app.on_key(key('A'));
-        match jobs.try_recv() {
-            Ok(edit::Job::Containing { track_id, playlist_ids }) => assert_eq!((track_id.as_str(), playlist_ids), ("t1", vec!["p1".to_string(), "p3".into()])),
-            j => panic!("{j:?}"),
-        }
-        let names: Vec<_> = app.playlist_picker.as_ref().unwrap().playlists.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["Nu Metal", "Shared"], "own and collaborative only");
+        assert_eq!(asked(&mut jobs), ("t1".into(), vec!["p1".to_string(), "p3".into()]), "own and collaborative only");
         t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
         let s = screen(&t);
-        assert!(s.contains("Add Change to (Enter add · Esc close)") && s.contains("checking which have it"), "{s}");
+        for want in ["Edit playlists · Change", "+ New playlist", "○ ♥ Liked Songs", "✓ Nu Metal", "○ Shared", "checking which have it", "Esc save and close"] {
+            assert!(s.contains(want), "missing {want:?} in\n{s}");
+        }
 
+        // On and off again: nothing to save.
         app.on_msg(Msg::Containing { track_id: "t1".into(), result: Ok(vec!["p1".into()]) }, &mut images);
-        t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
-        assert!(screen(&t).contains("✓ Nu Metal · has it"));
+        app.on_key(key('G'));
         app.on_key(enter());
-        assert!(app.playlist_picker.is_none());
-        assert!(jobs.try_recv().is_err(), "already there: nothing written");
-        assert!(app.notice.as_ref().unwrap().text.contains("Change is already in Nu Metal"));
+        app.on_key(key(' '));
+        app.on_key(esc());
+        assert!(app.playlist_picker.is_none() && jobs.try_recv().is_err());
 
         app.on_key(key('A'));
-        let _ = jobs.try_recv();
-        app.on_key(key('j'));
+        let _ = asked(&mut jobs);
+        app.on_key(key('G'));
         app.on_key(enter());
+        assert!(jobs.try_recv().is_err(), "not before it closes");
+        t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
+        assert!(screen(&t).contains("will be added"));
+        app.on_key(esc());
         let e = written(&mut jobs);
-        assert_eq!(e, edit::Edit::Add { playlist_id: "p3".into(), playlist: "Shared".into(), track_id: "t1".into(), title: "Change".into() });
+        assert_eq!(e, edit::Edit::Playlists { track: track("t1", "Change"), add: vec![pref("p3", "Shared")], remove: vec![] });
         app.loading.clear();
         app.on_msg(Msg::Edited { edit: e, result: Ok(()) }, &mut images);
         assert_eq!(app.notice.as_ref().unwrap().text, "added Change to Shared");
         assert!(app.loading.contains(&DataKey::Playlists), "Playlists refetched");
 
+        // A new playlist from the overlay gets the track; the other ticks are saved too.
         app.on_key(key('A'));
+        let _ = asked(&mut jobs);
+        app.on_key(key('j'));
+        app.on_key(enter());
+        app.on_key(key('N'));
         app.on_key(esc());
-        assert!(app.playlist_picker.is_none());
-        app.on_msg(Msg::Edited { edit: edit::Edit::Create { name: "X".into() }, result: Err("500".into()) }, &mut images);
+        assert!(app.playlist_picker.is_some(), "Esc only leaves the name");
+        app.on_key(key('N'));
+        app.on_key(key('G'));
+        t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
+        assert!(screen(&t).contains("│ G█"));
+        app.on_key(enter());
+        assert!(app.playlist_picker.is_none() && app.prompt.is_none());
+        assert!(matches!(written(&mut jobs), edit::Edit::Playlists { add, remove, .. } if add.is_empty() && remove == [pref("p1", "Nu Metal")]));
+        assert_eq!(written(&mut jobs), edit::Edit::Create { name: "G".into(), add: Some(track("t1", "Change")) });
+
+        app.on_msg(Msg::Edited { edit: edit::Edit::Create { name: "X".into(), add: None }, result: Err("500".into()) }, &mut images);
         assert!(app.notice.as_ref().is_some_and(|n| n.kind == app::NoticeKind::Error && n.text == "creating X failed: 500"));
+    }
+
+    #[tokio::test]
+    async fn d_on_a_playlist_track_opens_edit_playlists_on_that_playlist() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut images, _rx, mut jobs) = edit_app(dir.path());
+        let mut t = Terminal::new(TestBackend::new(120, 36)).unwrap();
+        open_nu_metal(&mut app);
+        app.on_key(key('d'));
+        let _ = asked(&mut jobs);
+        app.on_key(esc());
+        assert!(jobs.try_recv().is_err(), "d and Esc change nothing");
+
+        app.on_key(key('d'));
+        let _ = asked(&mut jobs);
+        app.on_key(key('d'));
+        t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
+        let s = screen(&t);
+        assert!(s.lines().any(|l| l.contains("○ Nu Metal") && l.contains("will be removed")), "{s}");
+        let (y, line) = s.lines().enumerate().find(|(_, l)| l.contains("Edit playlists ·")).unwrap();
+        let (left, right) = (line.chars().position(|c| c == 'E').unwrap(), line.chars().count());
+        assert!(y > 8 && left > 20 && left < right / 2, "centred: {left},{y}");
+        app.on_key(esc());
+        let e = written(&mut jobs);
+        assert_eq!(e, edit::Edit::Playlists { track: track("t1", "Change"), add: vec![], remove: vec![pref("p1", "Nu Metal")] });
+        app.on_msg(Msg::Edited { edit: e, result: Ok(()) }, &mut images);
+        assert_eq!(app.notice.as_ref().unwrap().text, "removed Change from Nu Metal");
+        assert_eq!(app.top().tracks, [track("t2", "Digital Bath")], "every copy is gone right away");
+    }
+
+    #[tokio::test]
+    async fn x_never_unlikes_directly() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _images, _rx, mut jobs) = edit_app(dir.path());
+        open_nu_metal(&mut app);
+        app.on_key(key('X'));
+        assert!(app.liked.contains("t1") && app.playlist_picker.is_none());
+        app.on_key(key('X'));
+        assert!(app.liked.contains("t1"));
+        assert_eq!(app.playlist_picker.as_ref().unwrap().selected(), playlist_picker::Row::Liked);
+        let _ = asked(&mut jobs);
+        app.on_key(enter());
+        assert!(app.liked.contains("t1"), "not before it closes");
+        app.on_key(esc());
+        assert!(!app.liked.contains("t1") && jobs.try_recv().is_err());
     }
 
     #[tokio::test]
@@ -1004,11 +1076,11 @@ mod tests {
             app.on_key(key(c));
         }
         t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
-        assert!(screen(&t).contains("New playlist: Gym j█"));
+        assert!(screen(&t).contains("│ Gym j█"));
         app.on_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
         app.on_key(enter());
         assert!(app.prompt.is_none());
-        assert_eq!(written(&mut jobs), edit::Edit::Create { name: "Gym".into() });
+        assert_eq!(written(&mut jobs), edit::Edit::Create { name: "Gym".into(), add: None });
 
         app.on_key(key('N'));
         app.on_key(esc());
@@ -1018,7 +1090,7 @@ mod tests {
         app.on_key(key('4'));
         app.on_key(key('e'));
         t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
-        assert!(screen(&t).contains("Rename Nu Metal: Nu Metal█"));
+        assert!(screen(&t).contains("│ Nu Metal█"));
         app.on_key(ctrl('w'));
         for c in "Core".chars() {
             app.on_key(key(c));
@@ -1038,7 +1110,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn d_on_a_playlist_asks_first_and_on_its_tracks_removes_right_away() {
+    async fn d_on_a_playlist_asks_first() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, mut images, _rx, mut jobs) = edit_app(dir.path());
         let mut t = Terminal::new(TestBackend::new(120, 36)).unwrap();
@@ -1046,55 +1118,61 @@ mod tests {
         app.on_key(key('j'));
         app.on_key(key('d'));
         t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
-        assert!(screen(&t).contains("Remove Their Mix from your library? y/n"));
+        assert!(screen(&t).contains("Remove Their Mix from your library?"));
         app.on_key(key('n'));
         assert!(app.prompt.is_none() && jobs.try_recv().is_err());
 
         app.on_key(key('k'));
         app.on_key(key('d'));
         t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
-        assert!(screen(&t).contains("Delete playlist Nu Metal? y/n"));
+        assert!(screen(&t).contains("Delete playlist Nu Metal?"));
         app.on_key(key('y'));
         let e = written(&mut jobs);
         assert_eq!(e, edit::Edit::Drop { playlist_id: "p1".into(), name: "Nu Metal".into(), own: true });
         app.on_msg(Msg::Edited { edit: e, result: Ok(()) }, &mut images);
         assert_eq!(app.notice.as_ref().unwrap().text, "deleted Nu Metal");
 
-        // A track of an own playlist: the selected copy goes, no question.
         open_nu_metal(&mut app);
-        app.on_key(key('G'));
-        app.on_key(key('d'));
-        assert!(app.prompt.is_none());
-        assert_eq!(written(&mut jobs), edit::Edit::RemoveTrack { playlist_id: "p1".into(), playlist: "Nu Metal".into(), track_id: "t1".into(), title: "Change".into(), occurrence: 1 });
         // The playlist left the library while its page was open: back to Playlists.
         app.on_msg(Msg::Edited { edit: edit::Edit::Drop { playlist_id: "p1".into(), name: "Nu Metal".into(), own: true }, result: Ok(()) }, &mut images);
         assert_eq!(app.top().kind, pages::PageKind::Tab(pages::Tab::Playlists));
     }
 
     #[tokio::test]
-    async fn prompts_keep_typed_text_and_y_n_on_a_narrow_screen() {
+    async fn prompts_sit_at_the_cursor_and_fit_narrow_screens() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, mut images, _rx, _jobs) = edit_app(dir.path());
-        let mut t = Terminal::new(TestBackend::new(60, 24)).unwrap();
-        let last_line = |t: &Terminal<TestBackend>| screen(t).lines().last().unwrap().to_string();
+        let mut draw = |app: &mut App, w, h| {
+            let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+            t.draw(|f| ui::draw(f, app, &mut images)).unwrap();
+            screen(&t)
+        };
+        let line_of = |s: &str, text: &str| s.lines().position(|l| l.contains(text)).unwrap_or_else(|| panic!("missing {text:?} in\n{s}"));
+        app.on_key(key('4'));
         app.on_key(key('N'));
-        for c in "A rather long playlist name that goes on and on".chars() {
+        let s = draw(&mut app, 120, 36);
+        assert_eq!(line_of(&s, " New playlist "), line_of(&s, " Playlists ") + 4, "under the first row: {s}");
+        for c in "A rather long playlist name that goes on and on and on".chars() {
             app.on_key(key(c));
         }
-        t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
-        let l = last_line(&t);
-        assert!(l.starts_with(" New playlist: …") && l.contains("goes on and on█") && !l.contains("help"), "{l}");
+        assert!(draw(&mut app, 60, 24).contains("goes on and on and on█"));
         app.on_key(esc());
 
-        app.on_key(key('4'));
+        // In the sidebar: under the Library row.
+        app.on_key(ctrl('h'));
         app.on_key(key('j'));
-        app.on_key(key('d'));
-        t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
-        assert!(last_line(&t).contains("Remove Their Mix from your library? y/n"), "{}", last_line(&t));
-        let mut t = Terminal::new(TestBackend::new(30, 24)).unwrap();
-        t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
-        let l = last_line(&t);
-        assert!(l.contains("Remove Their") && l.contains("… y/n"), "{l}");
+        for (k, title) in [('e', "Rename Nu Metal"), ('d', "Are you sure?")] {
+            let before = draw(&mut app, 120, 36);
+            let row = before.lines().position(|l| l.starts_with("│ Nu Metal")).unwrap();
+            app.on_key(key(k));
+            let s = draw(&mut app, 120, 36);
+            let top = s.lines().position(|l| l.contains(title)).unwrap_or_else(|| panic!("{s}"));
+            assert!(top == row + 1 || top + 3 == row, "{title} at {top}, row {row}: {s}");
+            for (w, h) in [(60, 24), (30, 12), (16, 9)] {
+                draw(&mut app, w, h);
+            }
+            app.on_key(esc());
+        }
     }
 
     #[tokio::test]

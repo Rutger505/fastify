@@ -438,24 +438,38 @@ impl Spotify {
         Ok(())
     }
 
-    pub async fn playlist_add(&self, playlist_id: &str, track_id: &str) -> Result<()> {
-        self.core
+    /// Adds the track unless it's in there already; the playlist's snapshot is updated right away.
+    pub async fn playlist_add(&self, playlist_id: &str, track: &Track) -> Result<()> {
+        let id = &track.id;
+        let added = self
+            .core
             .clone()
-            .playlist_add(playlist_id.to_string(), vec![track_id.to_string()])
+            .playlist_add(playlist_id.to_string(), vec![id.clone()])
             .await
-            .with_context(|| format!("add {track_id} to playlist {playlist_id}"))?;
-        info!("added {track_id} to playlist {playlist_id}");
+            .with_context(|| format!("add {id} to playlist {playlist_id}"))?;
+        info!("added {id} to playlist {playlist_id}{}", if added == 0 { ": already in it" } else { "" });
+        if let Some(mut list) = self.cached_playlist(playlist_id)
+            && !list.iter().any(|t| t.id == *id)
+        {
+            list.push(track.clone());
+            self.snaps.put(&format!("playlist_{playlist_id}"), list);
+        }
         Ok(())
     }
 
-    /// Removes one row: the `occurrence`-th copy (0-based) of the track.
-    pub async fn playlist_remove(&self, playlist_id: &str, track_id: &str, occurrence: u32) -> Result<()> {
-        self.core
+    /// Removes every copy of the track; the playlist's snapshot is updated right away.
+    pub async fn playlist_remove_all(&self, playlist_id: &str, track_id: &str) -> Result<()> {
+        let removed = self
+            .core
             .clone()
-            .playlist_remove(playlist_id.to_string(), track_id.to_string(), occurrence)
+            .playlist_remove_all(playlist_id.to_string(), track_id.to_string())
             .await
             .with_context(|| format!("remove {track_id} from playlist {playlist_id}"))?;
-        info!("removed {track_id} (copy {occurrence}) from playlist {playlist_id}");
+        info!("removed {track_id} ({removed} copies) from playlist {playlist_id}");
+        if let Some(mut list) = self.cached_playlist(playlist_id) {
+            list.retain(|t| t.id != track_id);
+            self.snaps.put(&format!("playlist_{playlist_id}"), list);
+        }
         Ok(())
     }
 

@@ -85,15 +85,15 @@ typing in the search box; Escape is never needed for that): plain `h`/`l` never 
 - `a`: add the selected track to the queue
 - `J`/`K` (Queue tab): play the selected upcoming track later/sooner. Moving across the "Next in queue"
   header takes it into or out of the queue; also works on a remote device and in a Jam
-- `d`: remove: a queued track (Queue tab), the selected track from an own or collaborative
-  playlist (its page), or the selected playlist from the library (Playlists tab or the Library
-  pane: deletes your own, unfollows others'; asks y/n first)
-- `A`: add the selected (else playing) track to one of your own or collaborative playlists
-  (picker; ✓ marks the ones that already have it)
+- `d`: remove: a queued track (Queue tab); a track of an own or collaborative playlist or of
+  Liked Songs: opens Edit playlists on that row; or the selected playlist from the library
+  (Playlists tab or the Library pane: deletes your own, unfollows others'; asks y/n first)
+- `A`: Edit playlists for the selected (else playing) track
 - `N`: new playlist (type its name, Enter creates, Esc cancels); `e`: rename the selected or
-  open own playlist
+  open own playlist. These questions show under the selected row, like the pop-ups
 - `c`: devices: move playback to another device or here, leave a Jam
-- `x`: like/unlike the playing track; `X`: the selected track, or save/unsave the selected album
+- `x`: like the playing track; `X`: the selected track (already liked: opens Edit playlists on
+  Liked Songs, nothing un-likes directly), or save/unsave the selected album
   and follow/unfollow the selected artist (on an album/artist page without a selected row: that
   album/artist). Liked tracks, saved albums and followed artists get a ♥
 - `S`: save/unsave the open album, follow/unfollow the open artist (whatever row is selected);
@@ -101,6 +101,13 @@ typing in the search box; Escape is never needed for that): plain `h`/`l` never 
 - `ga`/`gr`: album/artist of the selected (else playing) track; `gp`: what's playing
 - `gl`: upload the log now (Log upload); a pop-up shows the object key or the error
 - `i`: now playing view; `1`-`8`: tabs; `R`: reload the page; `?`: all keys, grouped by category (`/` in there filters by key, description or category); `q`/Esc: close the now playing view, help or a picker; `<C-c>`: quit
+
+**Edit playlists** (centred, same as the app's): New playlist (creates it with the track in it),
+Liked Songs, then your own and collaborative playlists, the ones that have the track first.
+`Enter`/`Space` (also `l`, `d`) ticks a row, which then says "will be added" or "will be removed".
+Nothing is written until it closes (`Esc`, `q`, `h`, `A`), and then only what differs: off and on
+again keeps the track's place. Unticking removes every copy from that playlist. `<C-c>` quits
+without saving.
 
 ## MPRIS (media keys, playerctl, bars)
 

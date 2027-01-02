@@ -296,11 +296,11 @@ actions! {
         Devices "devices" "Devices: move playback to another device or here, control a Jam" ["c"];
     }
     "Library" {
-        Like "like" "Like/unlike the playing track" ["x"];
-        LikeSelected "like_selected" "Like/unlike the selected track, save/unsave an album, follow/unfollow an artist" ["X"];
+        Like "like" "Like the playing track (already liked: edit its playlists, unlike there)" ["x"];
+        LikeSelected "like_selected" "Like the selected track (already liked: edit its playlists), save/unsave an album, follow/unfollow an artist" ["X"];
         SavePage "save_page" "Save/unsave the open album, follow/unfollow the open artist (else the selected album/artist)" ["S"];
-        AddToPlaylist "add_to_playlist" "Add the selected (or playing) track to one of your playlists" ["A"];
-        Remove "remove" "Remove: a queued track (Queue), a track from an own playlist, a playlist from the library (Playlists, asks first)" ["d"];
+        AddToPlaylist "add_to_playlist" "Edit playlists: tick which playlists have the selected (or playing) track, saved on close" ["A"];
+        Remove "remove" "Remove: a queued track (Queue), a track from playlists (edit playlists), a playlist (asks first)" ["d"];
         NewPlaylist "new_playlist" "Create a playlist (asks for its name)" ["N"];
         RenamePlaylist "rename_playlist" "Rename the selected or open own playlist" ["e"];
     }

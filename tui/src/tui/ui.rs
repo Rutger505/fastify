@@ -14,6 +14,7 @@ use super::app::{App, Help, Input, LyricsState, NoticeKind, PickerEntry, Prompt}
 use super::focus::Pane;
 use super::images::Images;
 use super::keys::{Action, format_keys};
+use super::playlist_picker::Row;
 use super::pages::{DataKey, Item, PageKind, Tab, TrackRole, format_age, format_ms, scroll_offset};
 use crate::covers::CoverSize;
 use crate::models::{ContextRef, Track};
@@ -54,13 +55,15 @@ pub fn draw(f: &mut Frame, app: &mut App, img: &mut Images) {
     if app.picker.is_some() {
         draw_picker(f, app, area);
     }
-    if app.playlist_picker.is_some() {
-        draw_playlist_picker(f, app, area);
-    }
+    let picked = draw_playlist_picker(f, app, area);
     if let Some(help) = &app.help {
         draw_help(f, app, help, area);
     }
     draw_popup(f, app, img, body, main);
+    if let Some(prompt) = &app.prompt {
+        let (row, bounds) = picked.map_or_else(|| (cursor_row(app, img, main), body), |r| (r, area));
+        draw_prompt(f, prompt, row, bounds);
+    }
 }
 
 fn block(title: impl Into<Line<'static>>, focused: bool) -> Block<'static> {
@@ -669,40 +672,65 @@ fn draw_picker(f: &mut Frame, app: &App, area: Rect) {
     }
 }
 
-fn draw_playlist_picker(f: &mut Frame, app: &App, area: Rect) {
-    let Some(p) = &app.playlist_picker else { return };
+/// "Edit playlists", centred; returns the selected row.
+fn draw_playlist_picker(f: &mut Frame, app: &App, area: Rect) -> Option<Rect> {
+    let p = app.playlist_picker.as_ref()?;
+    let liked = app.liked.contains(&p.track.id);
     let w = area.width.saturating_sub(8).min(72);
-    let h = (p.playlists.len() as u16 + 4).min(area.height.saturating_sub(2));
+    let h = (p.row_count() as u16 + 4).min(area.height.saturating_sub(2));
     let rect = Rect::new(area.x + (area.width.saturating_sub(w)) / 2, area.y + (area.height.saturating_sub(h)) / 2, w, h);
     f.render_widget(Clear, rect);
-    let b = block(format!(" Add {} to (Enter add · Esc close) ", fit(&p.track.title, w.saturating_sub(30) as usize)), true);
+    let b = block(format!(" Edit playlists · {} ", fit(&p.track.title, w.saturating_sub(22) as usize)), true)
+        .title_bottom(Line::styled(" Enter/Space tick · Esc save and close ", Style::default().fg(DIM)));
     let inner = b.inner(rect);
     f.render_widget(b, rect);
     let buf = f.buffer_mut();
     let tw = inner.width.saturating_sub(2);
-    let rows = inner.height.saturating_sub(1) as usize;
+    let rows = inner.height.saturating_sub(2) as usize;
     let first = (p.sel + 1).saturating_sub(rows);
-    for (i, pl) in p.playlists.iter().enumerate().skip(first).take(rows) {
-        let y = inner.y + (i - first) as u16;
-        let has = p.containing.as_ref().is_some_and(|c| c.contains(&pl.id));
-        let mut style = if has { Style::default().fg(FAINT) } else { Style::default() };
+    let mut selected = None;
+    for i in (first..p.row_count()).take(rows) {
+        let line = Rect::new(inner.x, inner.y + (i - first) as u16, inner.width, 1);
         if i == p.sel {
-            style = style.bg(SEL_FOCUSED);
-            buf.set_style(Rect::new(inner.x, y, inner.width, 1), Style::default().bg(SEL_FOCUSED));
+            buf.set_style(line, Style::default().bg(SEL_FOCUSED));
+            selected = Some(Rect::new(inner.x + 1, line.y, tw, 1));
         }
-        let x = put(buf, inner.x + 1, y, if has { "✓ " } else { "  " }, 2, Style::default().fg(ACCENT));
-        let text = if has { format!("{} · has it", pl.name) } else { pl.name.clone() };
-        put(buf, x, y, &text, tw.saturating_sub(2), style);
+        let row = p.row(i);
+        let name = match &row {
+            Row::New => "New playlist",
+            Row::Liked => "♥ Liked Songs",
+            Row::Playlist(_) => p.playlists[i - 2].name.as_str(),
+        };
+        let (mark, color) = match &row {
+            Row::New => ("+ ", ACCENT),
+            r if p.ticked(r, liked) => ("✓ ", ACCENT),
+            _ => ("○ ", FAINT),
+        };
+        let right = inner.right().saturating_sub(1);
+        let end = match p.pending(&row, liked) {
+            Some(true) => put_right(buf, right, line.y, "will be added", Style::default().fg(ACCENT)).saturating_sub(1),
+            Some(false) => put_right(buf, right, line.y, "will be removed", Style::default().fg(ERROR)).saturating_sub(1),
+            None => right,
+        };
+        let x = put(buf, inner.x + 1, line.y, mark, 2, Style::default().fg(color));
+        put(buf, x, line.y, name, end.saturating_sub(x), Style::default());
     }
-    if p.containing.is_none() {
-        put(buf, inner.x + 1, inner.bottom().saturating_sub(1), "checking which have it…", tw, Style::default().fg(DIM));
-    }
+    let (status, color) = match (p.pending_count(liked), &p.error) {
+        (_, Some(e)) => (format!("checking which have it failed: {e}"), ERROR),
+        (_, None) if p.checking => ("checking which have it…".to_string(), DIM),
+        (0, None) => ("no changes".to_string(), DIM),
+        (1, None) => ("1 change, saved when this closes".to_string(), DIM),
+        (n, None) => (format!("{n} changes, saved when this closes"), DIM),
+    };
+    put(buf, inner.x + 1, inner.bottom().saturating_sub(1), &status, tw, Style::default().fg(color));
+    selected
 }
 
 // --- pop-up ---
 
 const POPUP_W: u16 = 64;
 const POPUP_LINES: usize = 6;
+const PROMPT_W: u16 = 48;
 
 /// The selected row (or the now playing bar) and the columns its pop-up may use. Those stay clear
 /// of the covers: a cover that's partly drawn over leaves remains behind in kitty.
@@ -728,6 +756,42 @@ fn cursor_row(app: &App, img: &Images, main: Rect) -> Rect {
         }
         _ if app.focus == Pane::Main => Rect::new(text.x, main.y + 1, text.width, 1),
         _ => Rect::new(text.x, main.bottom(), text.width, BAR_H),
+    }
+}
+
+/// A box right under `row`, above it when there's no room.
+fn at_row(row: Rect, w: u16, h: u16, bounds: Rect) -> Rect {
+    let y = if row.bottom() + h <= bounds.bottom() { row.bottom() } else { row.y.saturating_sub(h).max(bounds.y) };
+    Rect::new(row.x, y, w, h).intersection(bounds)
+}
+
+/// A playlist name being typed, or a y/n question, at the row it's about.
+fn draw_prompt(f: &mut Frame, prompt: &Prompt, row: Rect, bounds: Rect) {
+    let w = row.width.min(PROMPT_W);
+    if w < 8 {
+        return;
+    }
+    let tw = w as usize - 4;
+    let (title, lines, hint, color) = match prompt {
+        Prompt::Name { text, rename, .. } => {
+            let title = rename.as_ref().map_or_else(|| "New playlist".to_string(), |p| format!("Rename {}", p.name));
+            (title, vec![fit_end(&format!("{text}█"), tw)], " Enter ok · Esc cancel ", ACCENT)
+        }
+        Prompt::Confirm(edit) => ("Are you sure?".to_string(), wrap(&edit.confirm().unwrap_or_default(), tw), " y yes · n no ", ERROR),
+    };
+    let rect = at_row(row, w, lines.len() as u16 + 2, bounds);
+    f.render_widget(Clear, rect);
+    let style = Style::default().fg(color);
+    let b = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(style)
+        .title(Line::styled(format!(" {} ", fit(&title, tw)), style.add_modifier(Modifier::BOLD)))
+        .title_bottom(Line::styled(hint, Style::default().fg(DIM)));
+    let inner = b.inner(rect);
+    f.render_widget(b, rect);
+    for (i, l) in lines.iter().enumerate().take(inner.height as usize) {
+        put(f.buffer_mut(), rect.x + 2, inner.y + i as u16, l, tw as u16, Style::default());
     }
 }
 
@@ -768,8 +832,7 @@ fn draw_popup(f: &mut Frame, app: &App, img: &Images, body: Rect, main: Rect) {
     let inner_w = lines.iter().map(|l| l.width()).max().unwrap_or(0).max(title.width());
     let (w, h) = (inner_w as u16 + 4, lines.len() as u16 + 2);
     let rect = if at_cursor {
-        let y = if row.bottom() + h <= body.bottom() { row.bottom() } else { row.y.saturating_sub(h).max(body.y) };
-        Rect::new(row.x, y, w, h)
+        at_row(row, w, h, body)
     } else {
         Rect::new(main.right() - 1 - w, main.y + 1, w, h)
     };
@@ -812,11 +875,6 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 
 fn draw_status(f: &mut Frame, app: &App, img: &Images, area: Rect) {
     let buf = f.buffer_mut();
-    if let Some(prompt) = &app.prompt {
-        let w = area.width.saturating_sub(2);
-        put(buf, area.x + 1, area.y, &prompt_line(prompt, w as usize), w, Style::default().fg(ACCENT));
-        return;
-    }
     let mut right = String::from("? help");
     if let Some(u) = &app.username {
         right.push_str(&format!(" · {u}"));
@@ -841,25 +899,6 @@ fn draw_status(f: &mut Frame, app: &App, img: &Images, area: Rect) {
     } else if let Some(e) = &app.connect_error {
         put(buf, area.x + 1, area.y, &format!("offline: {e}"), w, Style::default().fg(ERROR));
     }
-}
-
-/// The prompt in `width` columns: the end of what's typed (with the cursor) and y/n stay
-/// visible; the key hint goes first, then the label is cut.
-fn prompt_line(prompt: &Prompt, width: usize) -> String {
-    let (label, typed, hint) = match prompt {
-        Prompt::Name { text, rename: None } => ("New playlist: ".to_string(), format!("{text}█"), "   Enter create · Esc cancel"),
-        Prompt::Name { text, rename: Some(p) } => (format!("Rename {}: ", p.name), format!("{text}█"), "   Enter rename · Esc cancel"),
-        Prompt::Confirm(edit) => (edit.confirm().unwrap_or_default(), " y/n".to_string(), ""),
-    };
-    let (lw, tw) = (label.width(), typed.width());
-    if lw + tw + hint.width() <= width {
-        return format!("{label}{typed}{hint}");
-    }
-    if lw + tw <= width {
-        return format!("{label}{typed}");
-    }
-    let label = fit(&label, width.saturating_sub(tw).max(width / 2));
-    format!("{label}{}", fit_end(&typed, width.saturating_sub(label.width())))
 }
 
 /// Like `fit`, but keeps the end: "…" + the last columns.

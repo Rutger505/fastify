@@ -15,6 +15,7 @@ use super::edit::{self, Edit, Editor, Removal, Toggle};
 use super::focus::{self, Dir, Pane};
 use super::images::ImgKey;
 use super::keys::{Action, Chord, Code, Feed, Keymap};
+use super::playlist_picker::{PlaylistPicker, Row};
 use super::pages::{self, Data, DataKey, Item, Page, PageKind, SelectionMemory, Tab, TrackRole, Want};
 use crate::connect;
 use crate::controller::Controller;
@@ -51,7 +52,9 @@ pub enum Msg {
     LikeDone { track: Track, liked: bool, result: Result<(), String> },
     /// A playlist edit ran (`edit::Editor`).
     Edited { edit: Edit, result: Result<(), String> },
-    /// Which playlists of the add-to-playlist picker already have the track.
+    /// Which playlists of the "Edit playlists" overlay have the track, by their snapshots.
+    ContainingCached { track_id: String, ids: Vec<String> },
+    /// The same, fresh from Spotify.
     Containing { track_id: String, result: Result<Vec<String>, String> },
     Connected(Result<String, String>),
     Remote(RemoteMsg),
@@ -120,19 +123,10 @@ impl PickerEntry {
     }
 }
 
-/// The add-to-playlist popup (`A`): the editable playlists for one track.
-pub struct PlaylistPicker {
-    pub track: Track,
-    pub playlists: Vec<Playlist>,
-    pub sel: usize,
-    /// Ids of the playlists that already have the track; None while checking.
-    pub containing: Option<HashSet<String>>,
-}
-
-/// One-line prompt in the status line.
+/// A question at the selected row.
 pub enum Prompt {
-    /// Playlist name: a new playlist, or a new name for `rename`.
-    Name { text: String, rename: Option<Playlist> },
+    /// Playlist name: a new playlist (`add` goes into it), or a new name for `rename`.
+    Name { text: String, rename: Option<Playlist>, add: Option<Track> },
     /// y runs the edit, any other key cancels.
     Confirm(Edit),
 }
@@ -628,18 +622,20 @@ impl App {
             },
             Msg::Edited { edit, result } => self.on_edited(edit, result),
             Msg::Containing { track_id, result } => {
-                let Some(p) = self.playlist_picker.as_mut().filter(|p| p.track.id == track_id) else {
-                    debug!("playlists containing {track_id}: picker closed, ignored");
-                    return;
-                };
-                p.containing = Some(match result {
-                    Ok(ids) => ids.into_iter().collect(),
-                    Err(e) => {
-                        warn!("which playlists have {track_id}: {e}");
-                        HashSet::new()
-                    }
-                });
+                if let Err(e) = &result {
+                    warn!("which playlists have {track_id}: {e}");
+                }
+                match self.playlist_picker.as_mut().filter(|p| p.track.id == track_id) {
+                    Some(p) => p.on_checked(result),
+                    None => debug!("playlists containing {track_id}: overlay closed, ignored"),
+                }
                 self.dirty = true;
+            }
+            Msg::ContainingCached { track_id, ids } => {
+                if let Some(p) = self.playlist_picker.as_mut().filter(|p| p.track.id == track_id) {
+                    p.on_cached(ids);
+                    self.dirty = true;
+                }
             }
             Msg::Remote(m) => self.on_remote(m),
             Msg::ConnectRequest(req) => self.on_connect_request(*req),
@@ -1402,15 +1398,17 @@ impl App {
             MoveTrackDown => self.move_selected(true),
             MoveTrackUp => self.move_selected(false),
             Remove => self.remove_selected(),
-            AddToPlaylist => self.open_playlist_picker(),
+            AddToPlaylist => match self.target_track() {
+                Some(t) => self.open_playlist_picker(t, Row::Liked),
+                None => self.notify("select or play a track to edit its playlists".into(), false),
+            },
             NewPlaylist => {
-                debug!("new playlist: asking for the name");
-                self.prompt = Some(Prompt::Name { text: String::new(), rename: None });
+                self.ask_new_playlist(None);
             }
             RenamePlaylist => self.rename_playlist(),
             Devices => self.open_picker(),
             Like => match self.current_track() {
-                Some(t) => self.toggle_like(t),
+                Some(t) => self.like_or_edit(t),
                 None => self.notify("nothing playing".into(), false),
             },
             LikeSelected => self.toggle_selected(),
@@ -2210,12 +2208,13 @@ impl App {
             },
             Pane::Main => {
                 let p = self.top();
-                edit::removal(&p.kind, p.selected(), &p.tracks, self.library(), user)
+                edit::removal(&p.kind, p.selected(), self.library(), user)
             }
             _ => Err("nothing to remove here".into()),
         };
         match r {
             Ok(Removal::Queue(role)) => self.control(Control::RemoveItem(role)),
+            Ok(Removal::Track(t, row)) => self.open_playlist_picker(t, row),
             Ok(Removal::Edit(e)) => self.request(e),
             Err(e) => {
                 debug!("remove refused: {e}");
@@ -2254,7 +2253,7 @@ impl App {
         match edit::check_rename(&p, self.username.as_deref()) {
             Ok(()) => {
                 debug!("rename playlist {}: asking for the name", p.id);
-                self.prompt = Some(Prompt::Name { text: p.name.clone(), rename: Some(p) });
+                self.prompt = Some(Prompt::Name { text: p.name.clone(), rename: Some(p), add: None });
             }
             Err(e) => {
                 debug!("rename refused: {e}");
@@ -2263,30 +2262,31 @@ impl App {
         }
     }
 
-    fn open_playlist_picker(&mut self) {
-        let Some(track) = self.target_track() else {
-            self.notify("select or play a track to add it to a playlist".into(), false);
-            return;
-        };
+    fn ask_new_playlist(&mut self, add: Option<Track>) {
+        debug!("new playlist: asking for the name");
+        self.prompt = Some(Prompt::Name { text: String::new(), rename: None, add });
+    }
+
+    /// Opens "Edit playlists" for `track`, with the cursor on `start`.
+    fn open_playlist_picker(&mut self, track: Track, start: Row) {
         if self.username.is_none() {
             self.notify(edit::NO_USER.into(), false);
             return;
         }
         let playlists = edit::editable(self.library(), self.username.as_deref());
-        if playlists.is_empty() {
-            self.notify("no playlists you can add to: N creates one".into(), false);
-            return;
-        }
-        debug!("add {} to a playlist: {} editable", track.id, playlists.len());
+        let has = |p: &&Playlist| matches!(self.data.get(&DataKey::Playlist(p.id.clone())), Some(Data::Tracks(l)) if l.iter().any(|t| t.id == track.id));
+        let containing: HashSet<String> = playlists.iter().filter(has).map(|p| p.id.clone()).collect();
+        debug!("edit playlists of {}: {} editable, {} loaded ones have it", track.id, playlists.len(), containing.len());
         if let Some(e) = &self.editor {
             e.containing(track.id.clone(), playlists.iter().map(|p| p.id.clone()).collect());
         }
-        self.playlist_picker = Some(PlaylistPicker { track, playlists, sel: 0, containing: None });
+        self.notice = None;
+        self.playlist_picker = Some(PlaylistPicker::new(track, playlists, containing, &start));
     }
 
     fn playlist_picker_key(&mut self, ch: Chord) {
         let Some(p) = &mut self.playlist_picker else { return };
-        let last = p.playlists.len().saturating_sub(1);
+        let last = p.row_count() - 1;
         match self.keymap.lookup(ch) {
             Some(Action::Down) => p.sel = (p.sel + 1).min(last),
             Some(Action::Up) => p.sel = p.sel.saturating_sub(1),
@@ -2294,22 +2294,40 @@ impl App {
             Some(Action::HalfPageUp | Action::PageUp) => p.sel = p.sel.saturating_sub(10),
             Some(Action::Top) => p.sel = 0,
             Some(Action::Bottom) => p.sel = last,
-            Some(Action::Activate | Action::Open) => self.pick_playlist(),
-            Some(Action::Cancel | Action::Back | Action::AddToPlaylist) => self.playlist_picker = None,
-            Some(Action::Quit) => self.quit = true,
+            Some(Action::Activate | Action::Open | Action::PlayPause | Action::Remove) => match p.selected() {
+                Row::New => {
+                    let track = p.track.clone();
+                    self.ask_new_playlist(Some(track));
+                }
+                row => {
+                    let liked = self.liked.contains(&p.track.id);
+                    p.toggle(row, liked);
+                }
+            },
+            Some(Action::NewPlaylist) => {
+                let track = p.track.clone();
+                self.ask_new_playlist(Some(track));
+            }
+            Some(Action::Cancel | Action::Back | Action::AddToPlaylist) => self.close_playlist_picker(),
+            Some(Action::Quit) => {
+                info!("edit playlists: quit, {} changes not saved", p.pending_count(self.liked.contains(&p.track.id)));
+                self.quit = true;
+            }
             _ => {}
         }
     }
 
-    fn pick_playlist(&mut self) {
+    /// Closing is the confirmation: writes what was ticked differently.
+    fn close_playlist_picker(&mut self) {
         let Some(p) = self.playlist_picker.take() else { return };
-        let Some(pl) = p.playlists.get(p.sel) else { return };
-        if p.containing.as_ref().is_some_and(|c| c.contains(&pl.id)) {
-            debug!("{} is already in playlist {}, not added", p.track.id, pl.id);
-            self.notify(format!("{} is already in {}", p.track.title, pl.name), false);
-            return;
+        let changes = p.changes(self.liked.contains(&p.track.id));
+        info!("edit playlists closed: track={} like={:?} {}", p.track.id, changes.like, changes.edit.as_ref().map_or_else(|| "playlists unchanged".into(), Edit::what));
+        if changes.like.is_some() {
+            self.toggle_like(p.track);
         }
-        self.submit(Edit::Add { playlist_id: pl.id.clone(), playlist: pl.name.clone(), track_id: p.track.id.clone(), title: p.track.title.clone() });
+        if let Some(e) = changes.edit {
+            self.submit(e);
+        }
     }
 
     fn prompt_key(&mut self, ch: Chord) {
@@ -2346,15 +2364,18 @@ impl App {
     }
 
     fn submit_name(&mut self) {
-        let Some(Prompt::Name { text, rename }) = self.prompt.take() else { return };
+        let Some(Prompt::Name { text, rename, add }) = self.prompt.take() else { return };
         let name = text.trim().to_string();
         if name.is_empty() {
             debug!("playlist name prompt: empty name, still asking");
-            self.prompt = Some(Prompt::Name { text, rename });
+            self.prompt = Some(Prompt::Name { text, rename, add });
             return;
         }
         match rename {
-            None => self.submit(Edit::Create { name }),
+            None => {
+                self.close_playlist_picker();
+                self.submit(Edit::Create { name, add });
+            }
             Some(p) if p.name == name => debug!("rename playlist {}: same name, nothing to do", p.id),
             Some(p) => self.submit(Edit::Rename { playlist_id: p.id, from: p.name, name }),
         }
@@ -2383,15 +2404,56 @@ impl App {
     fn on_edited(&mut self, edit: Edit, result: Result<(), String>) {
         if let Err(e) = result {
             self.notify(format!("{} failed: {e}", edit.what()), true);
+            if edit.is_partial() {
+                self.refresh_edited(&edit);
+            }
             return;
         }
-        self.notify_done(edit.done());
+        // An error that came up since the edit was sent (a like from the same overlay) stays.
+        if self.notice.as_ref().is_some_and(|n| n.kind == NoticeKind::Error) {
+            debug!("{}: no pop-up, an error is showing", edit.done());
+        } else {
+            self.notify_done(edit.done());
+        }
+        self.show_edited(&edit);
         if let Edit::Drop { playlist_id, .. } = &edit
             && self.stack.iter().any(|p| p.data_key() == Some(DataKey::Playlist(playlist_id.clone())))
         {
             debug!("playlist {playlist_id} left the library: its page closes");
             self.switch_tab(Tab::Playlists);
         }
+        self.refresh_edited(&edit);
+    }
+
+    /// Open pages show the edit right away; the refetch after it takes a moment.
+    fn show_edited(&mut self, edit: &Edit) {
+        match edit {
+            Edit::Playlists { track, add, remove } => {
+                for (p, on) in add.iter().map(|p| (p, true)).chain(remove.iter().map(|p| (p, false))) {
+                    let key = DataKey::Playlist(p.id.clone());
+                    let Some(Data::Tracks(list)) = self.data.get_mut(&key) else { continue };
+                    if !on {
+                        list.retain(|t| t.id != track.id);
+                    } else if !list.iter().any(|t| t.id == track.id) {
+                        list.push(track.clone());
+                    }
+                    self.rebuild_pages(&key);
+                }
+            }
+            Edit::Rename { playlist_id, name, .. } => {
+                for p in &mut self.stack {
+                    if let PageKind::Context(i) = &mut p.kind
+                        && i.context == ContextRef::Playlist(playlist_id.clone())
+                    {
+                        i.title = name.clone();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn refresh_edited(&mut self, edit: &Edit) {
         for key in edit.refresh() {
             if key == DataKey::Playlists || self.data.contains_key(&key) {
                 self.ensure(key, true);
@@ -2420,7 +2482,7 @@ impl App {
 
     fn apply_toggle(&mut self, toggle: Result<Toggle, String>) {
         match toggle {
-            Ok(Toggle::Like(t)) => self.toggle_like(t),
+            Ok(Toggle::Like(t)) => self.like_or_edit(t),
             Ok(Toggle::Edit(e)) => self.request(e),
             Ok(Toggle::Unknown(key)) => {
                 debug!("X: {} not loaded yet, nothing toggled", key.label());
@@ -2428,6 +2490,15 @@ impl App {
                 self.ensure(key, false);
             }
             Err(e) => self.notify(e, false),
+        }
+    }
+
+    /// x/X: likes; a liked track opens the overlay instead, one key never un-likes (like the app).
+    fn like_or_edit(&mut self, track: Track) {
+        if self.liked.contains(&track.id) {
+            self.open_playlist_picker(track, Row::Liked);
+        } else {
+            self.toggle_like(track);
         }
     }
 
