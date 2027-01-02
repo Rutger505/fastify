@@ -921,7 +921,7 @@ impl App {
     }
 
     fn show_notice(&mut self, text: String, kind: NoticeKind) {
-        let keep = if kind == NoticeKind::Error { Duration::from_secs(15) } else { Duration::from_secs(2) };
+        let keep = if kind == NoticeKind::Error { Duration::from_secs(15) } else { Duration::from_secs(1) };
         self.notice = Some(Notice { text, kind, until: Instant::now() + keep });
         self.dirty = true;
     }
