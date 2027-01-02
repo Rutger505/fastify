@@ -56,7 +56,11 @@ pinned to 9.0.6 in Cargo.lock (9.1 breaks librespot's build.rs). Auto-updates re
 - **Now playing view** (`i`): big cover + lyrics (synced ones follow the song).
 - Starts from the cached snapshots (no network for the first frame), refreshes in the
   background (at most every 5 min per page, `R` forces); covers pop in when loaded. Errors show
-  as they are on the page and in the status line.
+  as they are on the page and in a pop-up.
+- **Pop-up** (top right in the main pane): the result of every action that isn't visible by
+  itself (queue, like, save, playlist edits, shuffle, repeat, volume, …). Green with ✓ = it
+  worked, grey = busy or why nothing happened, red = error. Gone after 4 s (errors 15 s) or with
+  Esc. On another device "adding …" turns into "added …" once Spotify accepted it.
 
 Keys (vim notation; `<C-h>` = Ctrl+h). Only Ctrl+h/j/k/l move focus between panes (also while
 typing in the search box; Escape is never needed for that): plain `h`/`l` never leave the pane.
@@ -94,7 +98,7 @@ typing in the search box; Escape is never needed for that): plain `h`/`l` never 
 - `S`: save/unsave the open album, follow/unfollow the open artist (whatever row is selected);
   on other pages the selected album/artist row
 - `ga`/`gr`: album/artist of the selected (else playing) track; `gp`: what's playing
-- `gl`: upload the log now (Log upload); the status line shows the object key or the error
+- `gl`: upload the log now (Log upload); a pop-up shows the object key or the error
 - `i`: now playing view; `1`-`8`: tabs; `R`: reload the page; `?`: all keys, grouped by category (`/` in there filters by key, description or category); `q`/Esc: close the now playing view, help or a picker; `<C-c>`: quit
 
 ## MPRIS (media keys, playerctl, bars)
@@ -162,8 +166,8 @@ manifest, so nothing updates here.
   cargo's default root (CARGO_INSTALL_ROOT, CARGO_HOME, `~/.cargo`). Already up to date: says so,
   exit 0. One at a time (`~/.cache/fastify/update.lock`; a second one waits, then usually finds
   nothing to do). A running TUI keeps running the old binary, but notices the new build (its
-  binary's mtime, checked every 30 s, then `--build-commit`): a notice plus `new version installed:
-  restart` on the right of the status line. A newer release that isn't installed yet shows nothing.
+  binary's mtime, checked every 30 s, then `--build-commit`): a "Restart needed" pop-up that stays
+  until Esc, plus `New version installed: quit and start fastify again` in the status line. A newer release that isn't installed yet shows nothing.
 - `fastify update-listen`: the checker, run by the systemd user unit `fastify-update`. Check = the
   latest release's commit vs the commit of the installed binary (`<root>/bin/fastify
   --build-commit`); any difference updates, so a local dev build in the cargo root gets replaced.

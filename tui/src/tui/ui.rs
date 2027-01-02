@@ -10,7 +10,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear};
 use ratatui_image::Image;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::app::{App, Help, Input, LyricsState, PickerEntry, Prompt};
+use super::app::{App, Help, Input, LyricsState, NoticeKind, PickerEntry, Prompt};
 use super::focus::Pane;
 use super::images::Images;
 use super::keys::{Action, format_keys};
@@ -59,6 +59,7 @@ pub fn draw(f: &mut Frame, app: &mut App, img: &mut Images) {
     if let Some(help) = &app.help {
         draw_help(f, app, help, area);
     }
+    draw_popup(f, app, main);
 }
 
 fn block(title: impl Into<Line<'static>>, focused: bool) -> Block<'static> {
@@ -696,6 +697,76 @@ fn draw_playlist_picker(f: &mut Frame, app: &App, area: Rect) {
     }
 }
 
+// --- pop-up ---
+
+const POPUP_W: u16 = 64;
+const POPUP_LINES: usize = 6;
+
+/// The last notice, else the restart request: top right in the main pane. Stays right of the
+/// covers: a cover that's partly drawn over leaves remains behind in kitty.
+fn draw_popup(f: &mut Frame, app: &App, main: Rect) {
+    let (title, text, color) = if let Some(n) = &app.notice {
+        match n.kind {
+            NoticeKind::Done => ("", format!("✓ {}", n.text), ACCENT),
+            NoticeKind::Info => ("", n.text.clone(), Color::Gray),
+            NoticeKind::Error => (" Error ", n.text.clone(), ERROR),
+        }
+    } else if app.update_popup {
+        let key = |a| app.keymap.keys_for(a).into_iter().next().unwrap_or_else(|| "(unbound)".into());
+        let text = format!("A new version of Fastify is installed. Quit ({}) and start fastify again to use it. {} closes this message.", key(Action::Quit), key(Action::Cancel));
+        (" Restart needed ", text, ACCENT)
+    } else {
+        return;
+    };
+    let covers = if app.top().kind == PageKind::NowPlaying { main.width * 55 / 100 + 3 } else { 8 };
+    let max_w = main.width.saturating_sub(covers + 1).min(POPUP_W);
+    if max_w < 8 || main.height < 4 {
+        return;
+    }
+    let mut lines = wrap(&text, max_w as usize - 4);
+    let max_lines = POPUP_LINES.min(main.height as usize - 3);
+    if lines.len() > max_lines {
+        let rest = lines.split_off(max_lines - 1).join(" ");
+        lines.push(fit(&rest, max_w as usize - 4));
+    }
+    let inner_w = lines.iter().map(|l| l.width()).max().unwrap_or(0).max(title.width());
+    let (w, h) = (inner_w as u16 + 4, lines.len() as u16 + 2);
+    let rect = Rect::new(main.right() - 1 - w, main.y + 1, w, h);
+    f.render_widget(Clear, rect);
+    let style = Style::default().fg(color).add_modifier(Modifier::BOLD);
+    let b = Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).border_style(Style::default().fg(color)).title(Line::styled(title, style));
+    f.render_widget(b, rect);
+    let text_style = if app.notice.as_ref().is_some_and(|n| n.kind == NoticeKind::Error) { Style::default().fg(ERROR) } else { Style::default() };
+    for (i, l) in lines.iter().enumerate() {
+        put(f.buffer_mut(), rect.x + 2, rect.y + 1 + i as u16, l, w - 4, text_style);
+    }
+}
+
+/// Word wrap to `width` columns; longer words are split.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    let mut w = 0;
+    for word in text.split_whitespace() {
+        if w > 0 && w + 1 + word.width() > width {
+            lines.push(String::new());
+            w = 0;
+        } else if w > 0 {
+            lines.last_mut().unwrap().push(' ');
+            w += 1;
+        }
+        for c in word.chars() {
+            let cw = c.width().unwrap_or(0);
+            if w > 0 && w + cw > width {
+                lines.push(String::new());
+                w = 0;
+            }
+            lines.last_mut().unwrap().push(c);
+            w += cw;
+        }
+    }
+    lines
+}
+
 // --- status line, help ---
 
 fn draw_status(f: &mut Frame, app: &App, img: &Images, area: Rect) {
@@ -714,13 +785,11 @@ fn draw_status(f: &mut Frame, app: &App, img: &Images, area: Rect) {
     }
     let mut rx = put_right(buf, area.right().saturating_sub(1), area.y, &right, Style::default().fg(FAINT));
     if app.update_installed.is_some() {
-        rx = put_right(buf, rx.saturating_sub(1), area.y, "new version installed: restart ·", Style::default().fg(ACCENT));
+        rx = put_right(buf, rx.saturating_sub(1), area.y, " New version installed: quit and start fastify again ", Style::default().fg(Color::Black).bg(ACCENT));
     }
     let w = rx.saturating_sub(area.x + 2);
     let pending = app.keymap.pending();
-    if let Some(n) = &app.notice {
-        put(buf, area.x + 1, area.y, &n.text, w, Style::default().fg(if n.error { ERROR } else { Color::Gray }));
-    } else if !pending.is_empty() {
+    if !pending.is_empty() {
         put(buf, area.x + 1, area.y, &format!("{}…", format_keys(pending)), w, Style::default().fg(Color::Gray));
     } else if let Some(mode) = app.input {
         let hint = match mode {

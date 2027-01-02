@@ -306,7 +306,7 @@ actions! {
     }
     "General" {
         Help "help" "Help (this list)" ["?"];
-        UploadLogs "upload_logs" "Upload the log since the last upload (bug report; status line shows the object key)" ["gl"];
+        UploadLogs "upload_logs" "Upload the log since the last upload (bug report; a pop-up shows the object key)" ["gl"];
         Cancel "cancel" "Close view/overlay, leave input, clear filter" ["<Esc>", "q"];
         Quit "quit" "Quit" ["<C-c>"];
     }
