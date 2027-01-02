@@ -44,6 +44,7 @@ pub fn draw(f: &mut Frame, app: &mut App, img: &mut Images) {
     let nav_h = (Tab::ALL.len() as u16 + 2).min(side.height / 2);
     let [nav, lib] = Layout::vertical([Constraint::Length(nav_h), Constraint::Min(3)]).areas(side);
     app.panes = vec![(Pane::Nav, nav), (Pane::Library, lib), (Pane::Main, main), (Pane::Player, bar)];
+    app.list_area = None;
 
     draw_nav(f, app, nav);
     draw_library(f, app, lib);
@@ -59,7 +60,7 @@ pub fn draw(f: &mut Frame, app: &mut App, img: &mut Images) {
     if let Some(help) = &app.help {
         draw_help(f, app, help, area);
     }
-    draw_popup(f, app, main);
+    draw_popup(f, app, img, body, main);
 }
 
 fn block(title: impl Into<Line<'static>>, focused: bool) -> Block<'static> {
@@ -283,6 +284,7 @@ fn draw_filter_line(buf: &mut Buffer, area: Rect, y: u16, filter: &str, editing:
 
 fn draw_list(f: &mut Frame, app: &mut App, img: &mut Images, area: Rect, focused: bool, pos_y: u16) {
     let first = app.top_mut().scroll_into_view(area.height);
+    app.list_area = Some(area);
     let missing = draw_rows(f, app, img, area, focused, pos_y, first);
     app.want_mosaics(missing);
 }
@@ -702,9 +704,36 @@ fn draw_playlist_picker(f: &mut Frame, app: &App, area: Rect) {
 const POPUP_W: u16 = 64;
 const POPUP_LINES: usize = 6;
 
-/// The last notice, else the restart request: top right in the main pane. Stays right of the
-/// covers: a cover that's partly drawn over leaves remains behind in kitty.
-fn draw_popup(f: &mut Frame, app: &App, main: Rect) {
+/// The selected row (or the now playing bar) and the columns its pop-up may use. Those stay clear
+/// of the covers: a cover that's partly drawn over leaves remains behind in kitty.
+fn cursor_row(app: &App, img: &Images, main: Rect) -> Rect {
+    let pane = |p| app.panes.iter().find(|(q, _)| *q == p).map_or(main, |(_, r)| *r);
+    let sidebar_row = |r: Rect, i: usize| Rect::new(r.x + 1, r.y + 1 + i as u16, r.width.saturating_sub(2), 1);
+    let covers = if img.enabled { img.row_cols } else { 0 };
+    let text = Rect::new(main.x + covers + 2, main.y, main.width.saturating_sub(covers + 3), main.height);
+    match app.focus {
+        Pane::Nav => return sidebar_row(pane(Pane::Nav), app.nav_sel),
+        Pane::Library => return sidebar_row(pane(Pane::Library), app.lib_sel.saturating_sub(app.lib_offset)),
+        Pane::Main | Pane::Player => {}
+    }
+    let page = app.top();
+    if page.kind == PageKind::NowPlaying {
+        let cover = main.width * 55 / 100 + 3;
+        return Rect::new(main.x + cover, main.bottom(), main.width.saturating_sub(cover + 1), BAR_H);
+    }
+    match app.list_area {
+        Some(list) if app.focus == Pane::Main => {
+            let above: u16 = page.view[page.offset.min(page.sel)..page.sel].iter().map(|&i| page.items[i].height()).sum();
+            Rect::new(text.x, list.y + above, text.width, page.selected().map_or(1, |i| i.height()))
+        }
+        _ if app.focus == Pane::Main => Rect::new(text.x, main.y + 1, text.width, 1),
+        _ => Rect::new(text.x, main.bottom(), text.width, BAR_H),
+    }
+}
+
+/// The last notice, else the restart request. Results show right under the selected row (above it
+/// when there's no room), errors and the restart request top right in the main pane.
+fn draw_popup(f: &mut Frame, app: &App, img: &Images, body: Rect, main: Rect) {
     let (title, text, color) = if let Some(n) = &app.notice {
         match n.kind {
             NoticeKind::Done => ("", format!("✓ {}", n.text), ACCENT),
@@ -718,8 +747,15 @@ fn draw_popup(f: &mut Frame, app: &App, main: Rect) {
     } else {
         return;
     };
-    let covers = if app.top().kind == PageKind::NowPlaying { main.width * 55 / 100 + 3 } else { 8 };
-    let max_w = main.width.saturating_sub(covers + 1).min(POPUP_W);
+    // An overlay hides the selected row.
+    let at_cursor = app.notice.as_ref().is_some_and(|n| n.kind != NoticeKind::Error) && app.picker.is_none() && app.playlist_picker.is_none() && app.help.is_none();
+    let row = cursor_row(app, img, main);
+    let max_w = if at_cursor {
+        row.width.min(POPUP_W)
+    } else {
+        let covers = if app.top().kind == PageKind::NowPlaying { main.width * 55 / 100 + 3 } else { 8 };
+        main.width.saturating_sub(covers + 1).min(POPUP_W)
+    };
     if max_w < 8 || main.height < 4 {
         return;
     }
@@ -731,7 +767,12 @@ fn draw_popup(f: &mut Frame, app: &App, main: Rect) {
     }
     let inner_w = lines.iter().map(|l| l.width()).max().unwrap_or(0).max(title.width());
     let (w, h) = (inner_w as u16 + 4, lines.len() as u16 + 2);
-    let rect = Rect::new(main.right() - 1 - w, main.y + 1, w, h);
+    let rect = if at_cursor {
+        let y = if row.bottom() + h <= body.bottom() { row.bottom() } else { row.y.saturating_sub(h).max(body.y) };
+        Rect::new(row.x, y, w, h)
+    } else {
+        Rect::new(main.right() - 1 - w, main.y + 1, w, h)
+    };
     f.render_widget(Clear, rect);
     let style = Style::default().fg(color).add_modifier(Modifier::BOLD);
     let b = Block::default().borders(Borders::ALL).border_type(BorderType::Rounded).border_style(Style::default().fg(color)).title(Line::styled(title, style));

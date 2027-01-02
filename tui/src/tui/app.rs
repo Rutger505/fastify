@@ -198,6 +198,8 @@ pub struct App {
     pub focus: Pane,
     /// Pane rectangles of the last frame (spatial focus).
     pub panes: Vec<(Pane, Rect)>,
+    /// Rows of the main pane's list in the last frame (None: no list).
+    pub list_area: Option<Rect>,
     pub stack: Vec<Page>,
     pub nav_sel: usize,
     /// Row in `library_view()`.
@@ -265,6 +267,7 @@ impl App {
             keymap,
             focus: Pane::Main,
             panes: Vec::new(),
+            list_area: None,
             stack: vec![Page::new(PageKind::Tab(Tab::Home))],
             nav_sel: 0,
             lib_sel: 0,
@@ -918,7 +921,7 @@ impl App {
     }
 
     fn show_notice(&mut self, text: String, kind: NoticeKind) {
-        let keep = if kind == NoticeKind::Error { Duration::from_secs(15) } else { Duration::from_secs(4) };
+        let keep = if kind == NoticeKind::Error { Duration::from_secs(15) } else { Duration::from_secs(2) };
         self.notice = Some(Notice { text, kind, until: Instant::now() + keep });
         self.dirty = true;
     }
