@@ -437,15 +437,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn results_pop_up_at_the_selected_row_and_errors_top_right() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut images, _rx) = test_app(dir.path());
+        let recent = (0..40)
+            .map(|i| PlayedContext {
+                info: ContextInfo { context: crate::models::ContextRef::Album(format!("a{i}")), title: format!("Album {i}"), subtitle: format!("by {i}"), image_url: None, owner: None },
+                played_at: 0,
+            })
+            .collect();
+        app.data.insert(DataKey::Recent, Data::Recent(recent));
+        app.switch_tab(pages::Tab::Liked);
+        app.switch_tab(pages::Tab::Home);
+        let mut t = Terminal::new(TestBackend::new(120, 36)).unwrap();
+        let mut find = |app: &mut App, text: &str| {
+            t.draw(|f| ui::draw(f, app, &mut images)).unwrap();
+            let s = screen(&t);
+            let (y, line) = s.lines().enumerate().find(|(_, l)| l.contains(text)).unwrap_or_else(|| panic!("missing {text:?} in\n{s}"));
+            (line[..line.find(text).unwrap()].chars().count(), y)
+        };
+        app.notify_done("liked it".into());
+        let (row, popup) = (find(&mut app, "Album 0"), find(&mut app, "✓ liked it"));
+        assert_eq!(popup, (row.0 + 1, row.1 + 3), "under the two-line row, left aligned");
+
+        // The last row has no room below it.
+        app.on_key(key('G'));
+        let (row, popup) = (find(&mut app, "Album 39"), find(&mut app, "✓ liked it"));
+        assert_eq!(popup, (row.0 + 1, row.1 - 2));
+
+        app.notify("it failed".into(), true);
+        let popup = find(&mut app, "it failed");
+        assert!(popup.0 > 80 && popup.1 == 2, "{popup:?}");
+
+        app.on_key(ctrl('h'));
+        app.notify_done("removed it".into());
+        let (row, popup) = (find(&mut app, "♥ Liked Songs"), find(&mut app, "✓ removed it"));
+        assert_eq!(popup, (row.0 + 1, row.1 + 2));
+
+        app.on_key(ctrl('l'));
+        app.on_key(ctrl('j'));
+        app.notify_done("volume 50%".into());
+        let (bar, popup) = (find(&mut app, " Now Playing "), find(&mut app, "✓ volume 50%"));
+        assert_eq!(popup.1, bar.1 - 2, "right above the bar");
+    }
+
+    #[tokio::test]
     async fn popup_wraps_and_fits_small_terminals() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, mut images, _rx) = test_app(dir.path());
         for (w, h) in [(120, 36), (80, 24), (40, 14), (20, 10)] {
             let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
             app.notify(format!("adding Change failed: {} {}", "x".repeat(200), "timeout ".repeat(60)), true);
-            for k in ['i', 'i'] {
+            for (k, error) in [('i', true), ('i', true), ('i', false), ('i', false)] {
+                if !error {
+                    app.notify("busy ".repeat(90), false);
+                }
                 t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
-                if w >= 80 {
+                if w >= 80 && error {
                     let s = screen(&t);
                     assert!(s.contains(" Error ") && s.contains('…'), "{s}");
                 }
@@ -497,6 +545,7 @@ mod tests {
         }
 
         app.on_key(key('8'));
+        app.notice = None;
         t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
         let s = screen(&t);
         for want in ["Now playing on Pixel 9", "Next in queue", "Digital Bath", "Next up", "Passenger", "1 queued · 1 up next"] {
@@ -1070,6 +1119,7 @@ mod tests {
         assert!(app.loading.contains(&DataKey::Albums), "Albums refetched");
 
         app.on_msg(Msg::Loaded { key: DataKey::Albums, result: Ok(Data::Albums(vec![album])), from_cache: false, ms: 0 }, &mut images);
+        app.notice = None;
         t.draw(|f| ui::draw(f, &mut app, &mut images)).unwrap();
         let s = screen(&t);
         assert!(s.contains("Around the Fur ♥") && s.contains("Deftones ♥") && !s.contains("Korn ♥"), "{s}");

@@ -57,10 +57,11 @@ pinned to 9.0.6 in Cargo.lock (9.1 breaks librespot's build.rs). Auto-updates re
 - Starts from the cached snapshots (no network for the first frame), refreshes in the
   background (at most every 5 min per page, `R` forces); covers pop in when loaded. Errors show
   as they are on the page and in a pop-up.
-- **Pop-up** (top right in the main pane): the result of every action that isn't visible by
+- **Pop-up** under the selected row (above it without room below, above the bar while that has
+  the focus): the result of every action that isn't visible by
   itself (queue, like, save, playlist edits, shuffle, repeat, volume, …). Green with ✓ = it
-  worked, grey = busy or why nothing happened, red = error. Gone after 4 s (errors 15 s) or with
-  Esc. On another device "adding …" turns into "added …" once Spotify accepted it.
+  worked, grey = busy or why nothing happened; gone after 2 s. Errors are red, top right in the
+  main pane, for 15 s. Esc closes it. On another device "adding …" turns into "added …" once Spotify accepted it.
 
 Keys (vim notation; `<C-h>` = Ctrl+h). Only Ctrl+h/j/k/l move focus between panes (also while
 typing in the search box; Escape is never needed for that): plain `h`/`l` never leave the pane.
@@ -166,7 +167,7 @@ manifest, so nothing updates here.
   cargo's default root (CARGO_INSTALL_ROOT, CARGO_HOME, `~/.cargo`). Already up to date: says so,
   exit 0. One at a time (`~/.cache/fastify/update.lock`; a second one waits, then usually finds
   nothing to do). A running TUI keeps running the old binary, but notices the new build (its
-  binary's mtime, checked every 30 s, then `--build-commit`): a "Restart needed" pop-up that stays
+  binary's mtime, checked every 30 s, then `--build-commit`): a "Restart needed" pop-up (top right) that stays
   until Esc, plus `New version installed: quit and start fastify again` in the status line. A newer release that isn't installed yet shows nothing.
 - `fastify update-listen`: the checker, run by the systemd user unit `fastify-update`. Check = the
   latest release's commit vs the commit of the installed binary (`<root>/bin/fastify
